@@ -1,0 +1,59 @@
+{
+  "card_id": "support-30167",
+  "card_title_ja": "[Hello my clover]",
+  "source_urls": [
+    "https://gametora.com/zh-tw/umamusume/supports/30167-fine-motion",
+    "https://gametora.com/ja/umamusume/supports/30167-fine-motion"
+  ],
+  "source_notes": [
+    "美妙姿勢 SSR [Hello my clover]，本次目标档位 Lv50。GameTora 卡页内嵌 eventData.zh_tw 与 eventData.ja 的事件 ID、顺序、选项和效果已对照。",
+    "采用社区卡表基础效果。台服无人岛实机结算、事件触发时点及发生率未知。"
+  ],
+  "chain": [
+    {
+      "title": "特雷森學園的Psychic？",
+      "title_ja": "トレセン学園のPsychic?",
+      "gametora_event_id": 932,
+      "choices": [
+        {"label": "无选项", "effect": {"card_bond": 5, "stats": [10, 0, 0, 0, 0]}}
+      ]
+    },
+    {
+      "title": "Psychic會看什麼？",
+      "title_ja": "Psychicは何を見る？",
+      "gametora_event_id": 933,
+      "choices": [
+        {"label": "聊两人的交情", "effect": {"hp": 10, "card_bond": 5}},
+        {"label": "问庆祝安排", "effect": {"card_bond": 5, "stats": [5, 0, 5, 0, 0]}}
+      ]
+    },
+    {
+      "title": "妳是我的Psychic",
+      "title_ja": "キミは私のPsychic",
+      "gametora_event_id": 934,
+      "choices": [
+        {"label": "无选项", "effect": {"hint": ["绰绰有余", 1], "card_bond": 5, "stats": [15, 0, 0, 0, 0]}}
+      ]
+    }
+  ],
+  "random": [
+    {
+      "title": "心跳加速運動鞋",
+      "title_ja": "ときめきシューズ",
+      "gametora_event_id": 51,
+      "choices": [
+        {"label": "选轻鞋", "effect": {"pt": 10, "card_bond": 5, "stats": [5, 0, 0, 0, 0]}},
+        {"label": "选训练鞋", "effect": {"hp": -10, "pt": 20, "card_bond": 5, "stats": [0, 5, 0, 0, 0]}}
+      ]
+    },
+    {
+      "title": "回憶的三葉草",
+      "title_ja": "思い出クローバー",
+      "gametora_event_id": 52,
+      "choices": [
+        {"label": "末弯跑法", "effect": {"hint": ["コーナー巧者◯", 1], "card_bond": 5}},
+        {"label": "最后直线", "effect": {"card_bond": 5, "stats": [0, 0, 0, 15, 0]}}
+      ]
+    }
+  ]
+}

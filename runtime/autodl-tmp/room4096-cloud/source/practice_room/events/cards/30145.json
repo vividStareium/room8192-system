@@ -1,0 +1,106 @@
+{
+  "card_id": "support-30145",
+  "card_title_ja": "[Welcome to Umayuru]",
+  "source_urls": [
+    "https://gametora.com/zh-tw/umamusume/supports/30145-tanino-gimlet",
+    "https://gametora.com/ja/umamusume/supports/30145-tanino-gimlet",
+    "https://xn--gck1f423k.xn--1bvt37a.tools/supports/30145/event"
+  ],
+  "source_notes": [
+    "谷水琴蕾 SSR [Welcome to Umayuru]，本次目标档位 Lv50。GameTora 卡页内嵌 eventData.zh_tw 与 eventData.ja 的事件 ID、顺序、选项和效果已对照。",
+    "采用社区卡表基础效果。台服无人岛实机结算、事件触发时点及发生率未知。"
+  ],
+  "chain": [
+    {
+      "title": "如同偉大的藝術家……",
+      "title_ja": "偉大なる芸術家の如く……",
+      "gametora_event_id": 794,
+      "choices": [
+        {
+          "label": "无选项",
+          "effect": {},
+          "outcome_kind": "random",
+          "outcomes": [
+            {
+              "label": "较高收益",
+              "effect": {
+                "pt": 15,
+                "card_bond": 5,
+                "stats": [0, 0, 15, 0, 0]
+              },
+              "probability": null
+            },
+            {
+              "label": "较低收益",
+              "effect": {
+                "pt": 10,
+                "card_bond": 5
+              },
+              "probability": null
+            }
+          ]
+        }
+      ],
+      "note": "来源列出两种结果，实际概率及适用条件未知。练习房在所选选项内等概率抽取。"
+    },
+    {
+      "title": "如同北國罪人……",
+      "title_ja": "北国の罪人の如く……",
+      "gametora_event_id": 795,
+      "choices": [
+        {
+          "label": "无选项",
+          "effect": {},
+          "outcome_kind": "random",
+          "outcomes": [
+            {
+              "label": "较高收益",
+              "effect": {
+                "card_bond": 5,
+                "stats": [0, 15, 15, 0, 0]
+              },
+              "probability": null
+            },
+            {
+              "label": "较低收益",
+              "effect": {
+                "card_bond": 5,
+                "stats": [0, 0, 10, 0, 0]
+              },
+              "probability": null
+            }
+          ]
+        }
+      ],
+      "note": "来源列出两种结果，实际概率及适用条件未知。练习房在所选选项内等概率抽取。"
+    },
+    {
+      "title": "如同葡萄酒之神……",
+      "title_ja": "葡萄酒の神の如く……",
+      "gametora_event_id": 796,
+      "choices": [
+        {"label": "无选项", "effect": {"hint": ["疾风怒涛", 1], "card_bond": 5, "stats": [0, 10, 10, 0, 0]}}
+      ]
+    }
+  ],
+  "random": [
+    {
+      "title": "享受破壞的喜悅……！！",
+      "title_ja": "破壊の喜びを……！！",
+      "gametora_event_id": 155,
+      "choices": [
+        {"label": "选择再生", "effect": {"hp": 15, "card_bond": 5}},
+        {"label": "选择破坏", "effect": {"pt": 30, "card_bond": 5}}
+      ]
+    },
+    {
+      "title": "活在鮮明的當下……！！",
+      "title_ja": "鮮烈なる今を……！！",
+      "gametora_event_id": 156,
+      "choices": [
+        {"label": "发挥力量", "effect": {"pt": 5, "card_bond": 5, "stats": [0, 0, 10, 0, 0]}},
+        {"label": "发挥头脑", "effect": {"hint": ["后追的诀窍○", 1], "card_bond": 5}}
+      ]
+    }
+  ]
+}

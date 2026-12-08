@@ -1,0 +1,11 @@
+{
+  "workers": 16,
+  "episodes_per_batch": 120,
+  "update_blas_threads": 4,
+  "gpu_option_batch": 512,
+  "ppo_batch_size": 720,
+  "ppo_epochs": 2,
+  "ppo_tf32": false,
+  "rollout_wait_ms": 1,
+  "measured_round": 196
+}

@@ -1,0 +1,58 @@
+{
+  "card_id": "support-30255",
+  "card_title_ja": "[いつか深まる若草]",
+  "source_urls": [
+    "https://gametora.com/zh-tw/umamusume/supports/30255-air-messiah",
+    "https://gametora.com/ja/umamusume/supports/30255-air-messiah"
+  ],
+  "source_notes": [
+    "空中彌賽亞 SSR [いつか深まる若草]，本次目标档位 Lv50。GameTora 卡页内嵌 eventData.zh_tw 与 eventData.ja 的事件 ID、顺序、选项和效果已对照。",
+    "采用社区卡表基础效果。台服无人岛实机结算、事件触发时点及发生率未知。"
+  ],
+  "chain": [
+    {
+      "title": "跟小小生物的邂逅",
+      "title_ja": "小さきものとの邂逅",
+      "gametora_event_id": 1179,
+      "choices": [
+        {"label": "无选项", "effect": {"card_bond": 5, "stats": [0, 0, 0, 0, 5]}}
+      ]
+    },
+    {
+      "title": "不知不覺間轉變成了愛情",
+      "title_ja": "いつしか変わる、愛情へ",
+      "gametora_event_id": 1180,
+      "choices": [
+        {"label": "无选项", "effect": {"card_bond": 5, "stats": [0, 0, 0, 0, 10]}}
+      ]
+    },
+    {
+      "title": "因愛情而做的抉擇",
+      "title_ja": "愛情がもたらす決断",
+      "gametora_event_id": 1181,
+      "choices": [
+        {"label": "无选项", "effect": {"hint": ["百万冲劲", 1], "card_bond": 5, "stats": [0, 0, 0, 0, 15]}}
+      ]
+    }
+  ],
+  "random": [
+    {
+      "title": "互相贈與的親情",
+      "title_ja": "贈り贈られ、親子の絆",
+      "gametora_event_id": 235,
+      "choices": [
+        {"label": "称赞亲情", "effect": {"card_bond": 5, "stats": [0, 0, 0, 0, 20]}},
+        {"label": "期待今后表现", "effect": {"card_bond": 5, "stats": [0, 0, 10, 10, 0]}}
+      ]
+    },
+    {
+      "title": "教導、連繫，前往未來",
+      "title_ja": "教え、繋ぐ。未来へ",
+      "gametora_event_id": 236,
+      "choices": [
+        {"label": "提议当训练员", "effect": {"pt": 15, "card_bond": 5}},
+        {"label": "展望学生入学", "effect": {"hint": ["差し切り体勢", 1], "card_bond": 5}}
+      ]
+    }
+  ]
+}

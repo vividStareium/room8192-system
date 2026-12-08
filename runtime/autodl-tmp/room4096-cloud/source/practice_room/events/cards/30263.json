@@ -1,0 +1,59 @@
+{
+  "card_id": "support-30263",
+  "card_title_ja": "[極上スマイルはっし～ん♪]",
+  "source_urls": [
+    "https://gametora.com/zh-tw/umamusume/supports/30263-vivlos",
+    "https://gametora.com/ja/umamusume/supports/30263-vivlos"
+  ],
+  "source_notes": [
+    "比布魯斯 SSR [極上スマイルはっし～ん♪]，本次目标档位 Lv50。GameTora 卡页内嵌 eventData.zh_tw 与 eventData.ja 的事件 ID、顺序、选项和效果已对照。",
+    "采用 GameTora 同级基础与条件固有效果。台服无人岛实机结算、事件触发时点及发生率未知。"
+  ],
+  "chain": [
+    {
+      "title": "與超名流賽馬娘的相遇！？",
+      "title_ja": "超セレブなウマ娘との出会い！？",
+      "gametora_event_id": 1195,
+      "choices": [
+        {"label": "无选项", "effect": {"card_bond": 5, "stats": [0, 0, 10, 0, 0]}}
+      ]
+    },
+    {
+      "title": "心跳加速☆無人島求生戰！",
+      "title_ja": "ドキドキ☆無人島サバイバル！",
+      "gametora_event_id": 1196,
+      "choices": [
+        {"label": "保持这份纯真", "effect": {"card_bond": 5, "stats": [0, 0, 10, 0, 0]}},
+        {"label": "长大了呢", "effect": {"hp": 10, "card_bond": 5}}
+      ]
+    },
+    {
+      "title": "激鬥！整顆椰子！",
+      "title_ja": "激闘！ガチココナッツ！",
+      "gametora_event_id": 1197,
+      "choices": [
+        {"label": "无选项", "effect": {"hint": ["势如破竹", 1], "card_bond": 5, "stats": [0, 0, 15, 0, 0]}}
+      ]
+    }
+  ],
+  "random": [
+    {
+      "title": "不知不覺進入甜美時光♪",
+      "title_ja": "いつの間にかあまーい時間♪",
+      "gametora_event_id": 181,
+      "choices": [
+        {"label": "也帮了我的忙", "effect": {"hp": -5, "card_bond": 5, "stats": [0, 0, 25, 0, 0]}},
+        {"label": "什么请求都尽管说", "effect": {"card_bond": 5, "stats": [0, 0, 0, 15, 0]}}
+      ]
+    },
+    {
+      "title": "總有一天成為閃亮名流♪",
+      "title_ja": "いつの日にかキラキラセレブ♪",
+      "gametora_event_id": 182,
+      "choices": [
+        {"label": "朝梦想笔直前进", "effect": {"hint": ["居中直线○", 1], "card_bond": 5}},
+        {"label": "提升名流力", "effect": {"card_bond": 5, "stats": [0, 0, 10, 0, 0]}}
+      ]
+    }
+  ]
+}

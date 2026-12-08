@@ -1,0 +1,57 @@
+{
+  "card_id": "support-30217",
+  "card_title_ja": "[慈恵のMother Sea]",
+  "source_urls": [
+    "https://gametora.com/zh-tw/umamusume/supports/30217-cesario",
+    "https://gamewith.jp/uma-musume/article/show/464370",
+    "https://game8.jp/umamusume/640107"
+  ],
+  "source_note": "智力 SSR Lv50。事件標題採 GameTora 繁中卡頁，選項為日文簡譯。羈絆均屬西薩里奧。三段連續事件均無選項，兩個普通事件各有兩項，各項只列一種結果。資料未列滿體力替代效果、體力上限變更、狀態或提前中止。台服實際結算與發生率未驗證。",
+  "source_disagreement": "普通事件「認真狀態」下選項，GameWith 卡頁將回復量標為未知。GameTora 和 Game8 同列體力 +20，練習採 +20。",
+  "chain": [
+    {
+      "title": "深夜的訪客",
+      "title_ja": "真夜中の来訪者",
+      "gametora_event_id": 1085,
+      "choices": [
+        {"label": "無選項", "effect": {"stats": [0, 0, 0, 0, 15], "card_bond": 5}}
+      ]
+    },
+    {
+      "title": "西薩里奧的便當",
+      "title_ja": "シーザリオのお弁当",
+      "gametora_event_id": 1086,
+      "choices": [
+        {"label": "無選項", "effect": {"stats": [5, 0, 0, 0, 10], "card_bond": 5}}
+      ]
+    },
+    {
+      "title": "引導者們的假日",
+      "title_ja": "導く者たちの休日",
+      "gametora_event_id": 1087,
+      "choices": [
+        {"label": "無選項", "effect": {"stats": [5, 0, 0, 0, 10], "pt": 10, "hint": ["光芒円刃", 1], "card_bond": 5}}
+      ]
+    }
+  ],
+  "random": [
+    {
+      "title": "認真狀態",
+      "title_ja": "オンステージ",
+      "gametora_event_id": 213,
+      "choices": [
+        {"label": "我會提醒自己別太自信！", "effect": {"stats": [0, 0, 0, 0, 20], "card_bond": 5}},
+        {"label": "我時刻提醒自己要自律", "effect": {"hp": 20, "card_bond": 5}}
+      ]
+    },
+    {
+      "title": "放鬆狀態",
+      "title_ja": "オフステージ",
+      "gametora_event_id": 214,
+      "choices": [
+        {"label": "謝謝，幫了大忙", "effect": {"mood": 1, "stats": [10, 0, 0, 0, 0], "card_bond": 5}},
+        {"label": "好，這下開會也能順利了！", "effect": {"hint": ["会心の一歩", 1], "card_bond": 5}}
+      ]
+    }
+  ]
+}

@@ -1,0 +1,53 @@
+{
+  "source_commit": "4cbd36d9ab1efc493156207b3e96fdd3dc4cdbbb",
+  "files": [
+    {
+      "path": "Game/Mujinto.cpp",
+      "sha256": "7fb606045ca3e03469174f0515f5c77bccc0d560dd8c93565af3c4822f5cd4df",
+      "bytes": 24324,
+      "source_url": "https://raw.githubusercontent.com/Akkarriin/UmaAi/4cbd36d9ab1efc493156207b3e96fdd3dc4cdbbb/UmaSimulator/Game/Mujinto.cpp"
+    },
+    {
+      "path": "Game/Game.cpp",
+      "sha256": "90c2257c50895ea455a985def6212030dd1f099544762fe0fafb3513a64db467",
+      "bytes": 38832,
+      "source_url": "https://raw.githubusercontent.com/Akkarriin/UmaAi/4cbd36d9ab1efc493156207b3e96fdd3dc4cdbbb/UmaSimulator/Game/Game.cpp"
+    },
+    {
+      "path": "Game/Game.h",
+      "sha256": "71b7d054d25b036bd7dff6747983651a6f76ad80b793f9e4b2fd540ec8abd77e",
+      "bytes": 19438,
+      "source_url": "https://raw.githubusercontent.com/Akkarriin/UmaAi/4cbd36d9ab1efc493156207b3e96fdd3dc4cdbbb/UmaSimulator/Game/Game.h"
+    },
+    {
+      "path": "Game/Person.h",
+      "sha256": "37374ffcfa554ed5682fe1dd0edc7536ca58b27a078e00c97f009f28a87878f0",
+      "bytes": 2353,
+      "source_url": "https://raw.githubusercontent.com/Akkarriin/UmaAi/4cbd36d9ab1efc493156207b3e96fdd3dc4cdbbb/UmaSimulator/Game/Person.h"
+    },
+    {
+      "path": "GameDatabase/GameConstants.h",
+      "sha256": "c4ccfd30dbfa9a326179f1060a993917e30214b1bddbcde1db564ccea37f3532",
+      "bytes": 3335,
+      "source_url": "https://raw.githubusercontent.com/Akkarriin/UmaAi/4cbd36d9ab1efc493156207b3e96fdd3dc4cdbbb/UmaSimulator/GameDatabase/GameConstants.h"
+    },
+    {
+      "path": "SupportCard/SupportCard.h",
+      "sha256": "48f0ea9e263d124212bd2b6ad28a96a01076865e345a31055f39ca1c3751a7fb",
+      "bytes": 3581,
+      "source_url": "https://raw.githubusercontent.com/Akkarriin/UmaAi/4cbd36d9ab1efc493156207b3e96fdd3dc4cdbbb/UmaSimulator/SupportCard/SupportCard.h"
+    },
+    {
+      "path": "GameDatabase/KnownSupportCards.cpp",
+      "sha256": "bcb0ca17b2abc2b9c69372cb1faa4c219c3d4b31c0abb34c3bc4c5fb3ed1c64c",
+      "bytes": 11060,
+      "source_url": "https://raw.githubusercontent.com/Akkarriin/UmaAi/4cbd36d9ab1efc493156207b3e96fdd3dc4cdbbb/UmaSimulator/GameDatabase/KnownSupportCards.cpp"
+    }
+  ],
+  "license_file": "../../licenses/mujinto-baseline-MIT.txt",
+  "license_sha256": "002c2696d92b5c8cf956c11072baa58eaf9f6ade995c031ea635c6a1ee342ad1",
+  "candidate_only": false,
+  "scope": "fixed explicit participant island training preview; no RNG or transition simulation",
+  "installed_scope": "offline_source_port_TW_unverified",
+  "candidate_manifest_sha256": "e840a3a3af5cf2f3615a56df3ed7083ae49a196aab1ba3a467e84c3b26731552"
+}

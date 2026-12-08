@@ -1,0 +1,92 @@
+[
+  {
+    "id": "chrono-genesis-goals",
+    "source_ids": [
+      "baseline",
+      "chrono-community"
+    ],
+    "goals": [
+      {
+        "id": "debut",
+        "legacy_rule_id": "debut",
+        "turn": 12,
+        "name": "闪耀出道战",
+        "legacy_max_rank": 18,
+        "distance_m": 1800,
+        "distance_type": "一哩"
+      },
+      {
+        "id": "hanshin_jf",
+        "legacy_rule_id": "hanshin_jf",
+        "turn": 23,
+        "name": "阪神新手级赛马娘赛",
+        "legacy_max_rank": 5,
+        "distance_m": 1600,
+        "distance_type": "一哩"
+      },
+      {
+        "id": "oka_sho",
+        "legacy_rule_id": "oka_sho",
+        "turn": 31,
+        "name": "樱花赏",
+        "legacy_max_rank": 5,
+        "distance_m": 1600,
+        "distance_type": "一哩"
+      },
+      {
+        "id": "oaks",
+        "legacy_rule_id": "oaks",
+        "turn": 34,
+        "name": "奥克斯（橡树大赛）",
+        "legacy_max_rank": 5,
+        "distance_m": 2400,
+        "distance_type": "中距离"
+      },
+      {
+        "id": "shuka_sho",
+        "legacy_rule_id": "shuka_sho",
+        "turn": 44,
+        "name": "秋华赏",
+        "legacy_max_rank": 1,
+        "distance_m": 2000,
+        "distance_type": "中距离"
+      },
+      {
+        "id": "osaka_hai",
+        "legacy_rule_id": "osaka_hai",
+        "turn": 54,
+        "name": "大阪杯",
+        "legacy_max_rank": 3,
+        "distance_m": 2000,
+        "distance_type": "中距离"
+      },
+      {
+        "id": "takarazuka",
+        "legacy_rule_id": "takarazuka",
+        "turn": 60,
+        "name": "宝冢纪念",
+        "legacy_max_rank": 1,
+        "distance_m": 2200,
+        "distance_type": "中距离"
+      },
+      {
+        "id": "tenno_autumn",
+        "legacy_rule_id": "tenno_autumn",
+        "turn": 68,
+        "name": "天皇赏（秋）",
+        "legacy_max_rank": 3,
+        "distance_m": 2000,
+        "distance_type": "中距离"
+      },
+      {
+        "id": "arima",
+        "legacy_rule_id": "arima",
+        "turn": 72,
+        "name": "有马纪念",
+        "legacy_max_rank": 1,
+        "distance_m": 2500,
+        "distance_type": "长距离"
+      }
+    ]
+  }
+]

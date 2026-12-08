@@ -1,0 +1,66 @@
+{
+  "card_id": "support-30256",
+  "card_title_ja": "[白き稲妻の如く]",
+  "source_urls": [
+    "https://gametora.com/zh-tw/umamusume/supports/30256-tamamo-cross",
+    "https://gamewith.jp/uma-musume/article/show/504763",
+    "https://umamusumelabo.com/chara_support/ssr-tamamocross-mujintou",
+    "https://game8.jp/umamusume/700421",
+    "https://wikiwiki.jp/sppenpen/サポカ選択肢4"
+  ],
+  "source_note": "力量 SSR Lv30。事件標題採 GameTora 繁中卡頁，選項為日文簡譯。主表使用 GameTora、GameWith 與ウマ娘ラボ一致的基礎增量；羈絆均屬玉藻十字。資料未列滿體力替代效果、體力上限變更、狀態或提前中止。台服實際結算與發生率未驗證。",
+  "source_disagreement": "首段以三表一致的結果供練習。Game8 僅列較高的體力與力量；ｽｯﾍﾟﾝﾍﾟﾝ Wiki 同時列出通常與較高結果，稱為隨機，較高結果的羈絆與 Game8 有異。第二段兩個選項的羈絆亦有分歧。下列異說供核對，未納入抽樣。",
+  "source_disagreements": [
+    {"gametora_event_id": 1182, "source": "Game8", "label": "無選項，僅列此結果", "effect": {"hp": 15, "mood": 1, "stats": [0, 0, 25, 0, 0], "card_bond": 5}},
+    {"gametora_event_id": 1182, "source": "ｽｯﾍﾟﾝﾍﾟﾝ Wiki", "label": "主表結果以外另列的隨機結果，機率未知", "effect": {"hp": 15, "mood": 1, "stats": [0, 0, 25, 0, 0], "card_bond": 15}},
+    {"gametora_event_id": 1183, "source": "Game8、ｽｯﾍﾟﾝﾍﾟﾝ Wiki", "label": "兩個選項均記羈絆 +5；主表採 +7"}
+  ],
+  "chain": [
+    {
+      "title": "身後響起的浪花調",
+      "title_ja": "背中でうなるは浪花節",
+      "gametora_event_id": 1182,
+      "choices": [
+        {"label": "無選項", "effect": {"hp": 10, "mood": 1, "stats": [0, 0, 10, 0, 0], "card_bond": 5}}
+      ]
+    },
+    {
+      "title": "若能照亮某人的路",
+      "title_ja": "誰かの道を照らすなら",
+      "gametora_event_id": 1183,
+      "choices": [
+        {"label": "妳有把這話告訴那孩子嗎？", "effect": {"hp": 10, "stats": [0, 10, 15, 0, 0], "hint": ["スリップストリーム", 1], "card_bond": 7}},
+        {"label": "妳真是照顧後輩的好前輩", "effect": {"stats": [0, 0, 20, 0, 0], "pt": 15, "hint": ["序盤巧者", 1], "card_bond": 7}}
+      ]
+    },
+    {
+      "title": "遠方閃耀的奔馳身影",
+      "title_ja": "遠くで光るその走り",
+      "gametora_event_id": 1184,
+      "choices": [
+        {"label": "真期待她的將來！", "effect": {"stats": [0, 0, 35, 0, 0], "hints": [["神速", 2], ["真骨頂", 1]], "card_bond": 5}},
+        {"label": "看來有人接下了妳的心意", "effect": {"stats": [0, 15, 20, 0, 0], "hints": [["神速", 2], ["悠久走破", 1]], "card_bond": 5}}
+      ]
+    }
+  ],
+  "random": [
+    {
+      "title": "玉藻前輩的學園介紹",
+      "title_ja": "タマモ先輩の学園案内",
+      "gametora_event_id": 49,
+      "choices": [
+        {"label": "要帶我們去圖書室嗎？", "effect": {"stats": [0, 0, 0, 0, 10], "card_bond": 5}},
+        {"label": "要帶我們去健身房嗎？", "effect": {"stats": [0, 5, 0, 5, 0], "card_bond": 5}}
+      ]
+    },
+    {
+      "title": "不能輸的戰鬥！",
+      "title_ja": "負けられん戦い！",
+      "gametora_event_id": 50,
+      "choices": [
+        {"label": "掌握人群的動向！", "effect": {"hint": ["ウマ込み冷静", 1], "card_bond": 5}},
+        {"label": "仔細觀察對手吧", "effect": {"stats": [0, 5, 0, 0, 5], "card_bond": 5}}
+      ]
+    }
+  ]
+}

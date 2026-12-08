@@ -1,0 +1,310 @@
+[
+  {
+    "id": "kitasan-black-passion-legacy-events",
+    "binding_id": "legacy.card.kitasan-black-passion",
+    "owner_kind": "card",
+    "owner_id": "kitasan-black-passion",
+    "source_ids": [
+      "baseline",
+      "kitasan-black-passion"
+    ]
+  },
+  {
+    "id": "tosen-jordan-in-my-way-legacy-events",
+    "binding_id": "legacy.card.tosen-jordan-in-my-way",
+    "owner_kind": "card",
+    "owner_id": "tosen-jordan-in-my-way",
+    "source_ids": [
+      "baseline",
+      "tosen-jordan-in-my-way"
+    ]
+  },
+  {
+    "id": "narita-brian-arrow-legacy-events",
+    "binding_id": "legacy.card.narita-brian-arrow",
+    "owner_kind": "card",
+    "owner_id": "narita-brian-arrow",
+    "source_ids": [
+      "baseline",
+      "narita-brian-arrow"
+    ]
+  },
+  {
+    "id": "sirius-symboli-first-star-legacy-events",
+    "binding_id": "legacy.card.sirius-symboli-first-star",
+    "owner_kind": "card",
+    "owner_id": "sirius-symboli-first-star",
+    "source_ids": [
+      "baseline",
+      "sirius-symboli-first-star"
+    ]
+  },
+  {
+    "id": "fine-motion-gratitude-legacy-events",
+    "binding_id": "legacy.card.fine-motion-gratitude",
+    "owner_kind": "card",
+    "owner_id": "fine-motion-gratitude",
+    "source_ids": [
+      "baseline",
+      "fine-motion-gratitude"
+    ]
+  },
+  {
+    "id": "tucker-bryne-instinct-legacy-events",
+    "binding_id": "legacy.card.tucker-bryne-instinct",
+    "owner_kind": "card",
+    "owner_id": "tucker-bryne-instinct",
+    "source_ids": [
+      "baseline",
+      "tucker-bryne-instinct"
+    ]
+  },
+  {
+    "id": "chrono-genesis-legacy-events",
+    "binding_id": "legacy.character.chrono-genesis",
+    "owner_kind": "character",
+    "owner_id": "chrono-genesis-historian",
+    "source_ids": [
+      "baseline",
+      "chrono-community"
+    ]
+  },
+  {
+    "id": "fan-letter-practice",
+    "binding_id": "legacy.common.fan-letter",
+    "owner_kind": "common",
+    "owner_id": null,
+    "source_ids": [
+      "baseline"
+    ]
+  },
+  {
+    "id": "chrono-story-gate-scroll-v1",
+    "binding_id": "effect.v1",
+    "owner_kind": "character",
+    "owner_id": "chrono-genesis-historian-stories-v1",
+    "source_ids": [
+      "chrono-story-gate-scroll-jp-effect",
+      "chrono-stories-practice-timing-v1"
+    ],
+    "title": "ゲート前、夢の絵巻を広げて",
+    "trigger": {
+      "phase": "pre_action",
+      "turn": 12,
+      "probability": {
+        "value": 1,
+        "source_ids": [
+          "chrono-stories-practice-timing-v1"
+        ],
+        "practice_assumption": "人为练习编排：第12回合行动前、每局至多一次，练习概率1（不抽RNG），无额外练习前置。选此点为六条均匀展示且现有完整育成可达；真实发生时点/条件/概率/次数及台服适用性unknown，1不是实测也不是由未知推定。可在新局内容副本替换时点/概率或停用引用。"
+      }
+    },
+    "choices": [
+      {
+        "id": "continue",
+        "label": "继续（单一剧情效果）",
+        "effect": {
+          "stats": [
+            0,
+            5,
+            0,
+            0,
+            0
+          ]
+        }
+      }
+    ],
+    "note": "日服社区效果参考；第12回合pre_action为人为练习时点，与另外五条按12/24/36/48/60/72编排，非真实日期。练习概率1及每局一次/先旧pending后资料事件均为假设；真实条件、时点、概率、次数、共存和繁中无人岛适用性unknown。仅新局固定内容有效，未知历史不补发。唯一选项只确认该效果，不提供随机结果选择。"
+  },
+  {
+    "id": "chrono-story-history-star-v1",
+    "binding_id": "effect.v1",
+    "owner_kind": "character",
+    "owner_id": "chrono-genesis-historian-stories-v1",
+    "source_ids": [
+      "chrono-story-history-star-jp-effect",
+      "chrono-stories-practice-timing-v1"
+    ],
+    "title": "歴史の帳を裂く綺羅星",
+    "trigger": {
+      "phase": "pre_action",
+      "turn": 24,
+      "probability": {
+        "value": 1,
+        "source_ids": [
+          "chrono-stories-practice-timing-v1"
+        ],
+        "practice_assumption": "人为练习编排：第24回合行动前、每局至多一次，练习概率1（不抽RNG），无额外练习前置。选此点为六条均匀展示且现有完整育成可达；真实发生时点/条件/概率/次数及台服适用性unknown，1不是实测也不是由未知推定。可在新局内容副本替换时点/概率或停用引用。"
+      }
+    },
+    "choices": [
+      {
+        "id": "continue",
+        "label": "继续（单一剧情效果）",
+        "effect": {
+          "stats": [
+            0,
+            0,
+            5,
+            0,
+            0
+          ]
+        }
+      }
+    ],
+    "note": "日服社区效果参考；第24回合pre_action为人为练习时点，与另外五条按12/24/36/48/60/72编排，非真实日期。练习概率1及每局一次/先旧pending后资料事件均为假设；真实条件、时点、概率、次数、共存和繁中无人岛适用性unknown。仅新局固定内容有效，未知历史不补发。唯一选项只确认该效果，不提供随机结果选择。"
+  },
+  {
+    "id": "chrono-story-dream-vote-v1",
+    "binding_id": "effect.v1",
+    "owner_kind": "character",
+    "owner_id": "chrono-genesis-historian-stories-v1",
+    "source_ids": [
+      "chrono-story-dream-vote-jp-effect",
+      "chrono-stories-practice-timing-v1"
+    ],
+    "title": "一票に夢を込めて",
+    "trigger": {
+      "phase": "pre_action",
+      "turn": 36,
+      "probability": {
+        "value": 1,
+        "source_ids": [
+          "chrono-stories-practice-timing-v1"
+        ],
+        "practice_assumption": "人为练习编排：第36回合行动前、每局至多一次，练习概率1（不抽RNG），无额外练习前置。选此点为六条均匀展示且现有完整育成可达；真实发生时点/条件/概率/次数及台服适用性unknown，1不是实测也不是由未知推定。可在新局内容副本替换时点/概率或停用引用。"
+      }
+    },
+    "choices": [
+      {
+        "id": "continue",
+        "label": "继续（单一剧情效果）",
+        "effect": {
+          "stats": [
+            0,
+            0,
+            0,
+            5,
+            0
+          ]
+        }
+      }
+    ],
+    "note": "日服社区效果参考；第36回合pre_action为人为练习时点，与另外五条按12/24/36/48/60/72编排，非真实日期。练习概率1及每局一次/先旧pending后资料事件均为假设；真实条件、时点、概率、次数、共存和繁中无人岛适用性unknown。仅新局固定内容有效，未知历史不补发。唯一选项只确认该效果，不提供随机结果选择。"
+  },
+  {
+    "id": "chrono-story-mastered-path-v1",
+    "binding_id": "effect.v1",
+    "owner_kind": "character",
+    "owner_id": "chrono-genesis-historian-stories-v1",
+    "source_ids": [
+      "chrono-story-mastered-path-jp-effect",
+      "chrono-stories-practice-timing-v1"
+    ],
+    "title": "極めし道は",
+    "trigger": {
+      "phase": "pre_action",
+      "turn": 48,
+      "probability": {
+        "value": 1,
+        "source_ids": [
+          "chrono-stories-practice-timing-v1"
+        ],
+        "practice_assumption": "人为练习编排：第48回合行动前、每局至多一次，练习概率1（不抽RNG），无额外练习前置。选此点为六条均匀展示且现有完整育成可达；真实发生时点/条件/概率/次数及台服适用性unknown，1不是实测也不是由未知推定。可在新局内容副本替换时点/概率或停用引用。"
+      }
+    },
+    "choices": [
+      {
+        "id": "continue",
+        "label": "继续（单一剧情效果）",
+        "effect": {
+          "stats": [
+            0,
+            0,
+            0,
+            10,
+            0
+          ]
+        }
+      }
+    ],
+    "note": "日服社区效果参考；第48回合pre_action为人为练习时点，与另外五条按12/24/36/48/60/72编排，非真实日期。练习概率1及每局一次/先旧pending后资料事件均为假设；真实条件、时点、概率、次数、共存和繁中无人岛适用性unknown。仅新局固定内容有效，未知历史不补发。唯一选项只确认该效果，不提供随机结果选择。"
+  },
+  {
+    "id": "chrono-story-lost-ring-v1",
+    "binding_id": "effect.v1",
+    "owner_kind": "character",
+    "owner_id": "chrono-genesis-historian-stories-v1",
+    "source_ids": [
+      "chrono-story-lost-ring-jp-effect",
+      "chrono-stories-practice-timing-v1"
+    ],
+    "title": "失環",
+    "trigger": {
+      "phase": "pre_action",
+      "turn": 60,
+      "probability": {
+        "value": 1,
+        "source_ids": [
+          "chrono-stories-practice-timing-v1"
+        ],
+        "practice_assumption": "人为练习编排：第60回合行动前、每局至多一次，练习概率1（不抽RNG），无额外练习前置。选此点为六条均匀展示且现有完整育成可达；真实发生时点/条件/概率/次数及台服适用性unknown，1不是实测也不是由未知推定。可在新局内容副本替换时点/概率或停用引用。"
+      }
+    },
+    "choices": [
+      {
+        "id": "continue",
+        "label": "继续（单一剧情效果）",
+        "effect": {
+          "stats": [
+            0,
+            5,
+            0,
+            0,
+            0
+          ]
+        }
+      }
+    ],
+    "note": "日服社区效果参考；第60回合pre_action为人为练习时点，与另外五条按12/24/36/48/60/72编排，非真实日期。练习概率1及每局一次/先旧pending后资料事件均为假设；真实条件、时点、概率、次数、共存和繁中无人岛适用性unknown。仅新局固定内容有效，未知历史不补发。唯一选项只确认该效果，不提供随机结果选择。"
+  },
+  {
+    "id": "chrono-story-strongest-tiara-generation-v1",
+    "binding_id": "effect.v1",
+    "owner_kind": "character",
+    "owner_id": "chrono-genesis-historian-stories-v1",
+    "source_ids": [
+      "chrono-story-strongest-tiara-generation-jp-effect",
+      "chrono-stories-practice-timing-v1"
+    ],
+    "title": "最強ティアラ世代",
+    "trigger": {
+      "phase": "pre_action",
+      "turn": 72,
+      "probability": {
+        "value": 1,
+        "source_ids": [
+          "chrono-stories-practice-timing-v1"
+        ],
+        "practice_assumption": "人为练习编排：第72回合行动前、每局至多一次，练习概率1（不抽RNG），无额外练习前置。选此点为六条均匀展示且现有完整育成可达；真实发生时点/条件/概率/次数及台服适用性unknown，1不是实测也不是由未知推定。可在新局内容副本替换时点/概率或停用引用。"
+      }
+    },
+    "choices": [
+      {
+        "id": "continue",
+        "label": "继续（单一剧情效果）",
+        "effect": {
+          "stats": [
+            5,
+            5,
+            5,
+            5,
+            5
+          ],
+          "pt": 20
+        }
+      }
+    ],
+    "note": "日服社区效果参考；第72回合pre_action为人为练习时点，与另外五条按12/24/36/48/60/72编排，非真实日期。练习概率1及每局一次/先旧pending后资料事件均为假设；真实条件、时点、概率、次数、共存和繁中无人岛适用性unknown。仅新局固定内容有效，未知历史不补发。唯一选项只确认该效果，不提供随机结果选择。"
+  }
+]

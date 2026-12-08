@@ -1,0 +1,359 @@
+[
+  {
+    "card_id": "kitasan-black-passion",
+    "character_id": "kitasan-black",
+    "name": "北部玄驹",
+    "title": "被逼近的热情推着",
+    "type": "speed",
+    "rarity": "SSR",
+    "note": "指定档位事件回复/效果0/0是社区完整表及固有未列出的练习近似，台服适用未知。",
+    "effect_units": "legacy-card-units-v1",
+    "profiles": [
+      {
+        "level": 50,
+        "mode": "effective_snapshot",
+        "includes_unique": true,
+        "effects": {
+          "friendship": 25,
+          "training": 15,
+          "motivation": 30,
+          "bond": 35,
+          "specialty": 100,
+          "bonus": [
+            0,
+            0,
+            1,
+            0,
+            0,
+            0
+          ],
+          "race": 5,
+          "fans": 15,
+          "hint_lv": 2,
+          "hint_rate": 30,
+          "initial": [
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          "event_heal": 0,
+          "event_effect": 0
+        }
+      }
+    ],
+    "hint_skill_ids": [
+      "corner-adept",
+      "long-corner",
+      "front-straight",
+      "danger-avoidance",
+      "concentration",
+      "straight-recovery",
+      "corner-recovery",
+      "extra-tank"
+    ],
+    "event_ids": [
+      "kitasan-black-passion-legacy-events"
+    ],
+    "source_ids": [
+      "baseline",
+      "kitasan-black-passion"
+    ]
+  },
+  {
+    "card_id": "tosen-jordan-in-my-way",
+    "character_id": "tosen-jordan",
+    "name": "岛川乔登",
+    "title": "In my way",
+    "type": "speed",
+    "rarity": "SSR",
+    "note": "指定档位事件回复/效果0/0是社区完整表及固有未列出的练习近似，台服适用未知。",
+    "effect_units": "legacy-card-units-v1",
+    "profiles": [
+      {
+        "level": 50,
+        "mode": "effective_snapshot",
+        "includes_unique": true,
+        "effects": {
+          "friendship": 20,
+          "training": 10,
+          "motivation": 0,
+          "bond": 25,
+          "specialty": 50,
+          "bonus": [
+            1,
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          "race": 5,
+          "fans": 10,
+          "hint_lv": 0,
+          "hint_rate": 20,
+          "initial": [
+            35,
+            0,
+            30,
+            0,
+            0
+          ],
+          "event_heal": 0,
+          "event_effect": 0
+        }
+      }
+    ],
+    "hint_skill_ids": [
+      "middle-straight",
+      "middle-corner",
+      "pace-straight",
+      "position-push",
+      "stamina-keep",
+      "ambush"
+    ],
+    "event_ids": [
+      "tosen-jordan-in-my-way-legacy-events"
+    ],
+    "source_ids": [
+      "baseline",
+      "tosen-jordan-in-my-way"
+    ]
+  },
+  {
+    "card_id": "narita-brian-arrow",
+    "character_id": "narita-brian",
+    "name": "成田白仁",
+    "title": "傲天响箭",
+    "type": "stamina",
+    "rarity": "SSR",
+    "note": "按弓箭立绘认定。若认错可改。；指定档位事件回复/效果0/0是社区完整表及固有未列出的练习近似，台服适用未知。",
+    "effect_units": "legacy-card-units-v1",
+    "profiles": [
+      {
+        "level": 50,
+        "mode": "effective_snapshot",
+        "includes_unique": true,
+        "effects": {
+          "friendship": 35,
+          "training": 10,
+          "motivation": 30,
+          "bond": 25,
+          "specialty": 55,
+          "bonus": [
+            0,
+            0,
+            0,
+            0,
+            0,
+            1
+          ],
+          "race": 10,
+          "fans": 15,
+          "hint_lv": 1,
+          "hint_rate": 20,
+          "initial": [
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          "event_heal": 0,
+          "event_effect": 0
+        }
+      }
+    ],
+    "hint_skill_ids": [
+      "middle-straight",
+      "middle-corner",
+      "benkei",
+      "long-straight",
+      "outside-preparation",
+      "nutrition",
+      "good-position",
+      "right-turn"
+    ],
+    "event_ids": [
+      "narita-brian-arrow-legacy-events"
+    ],
+    "source_ids": [
+      "baseline",
+      "narita-brian-arrow"
+    ]
+  },
+  {
+    "card_id": "sirius-symboli-first-star",
+    "character_id": "sirius-symboli",
+    "name": "天狼星象征",
+    "title": "不容动摇的一等星",
+    "type": "guts",
+    "rarity": "SR",
+    "note": "指定档位事件回复/效果0/0是社区完整表及固有未列出的练习近似，台服适用未知。",
+    "effect_units": "legacy-card-units-v1",
+    "profiles": [
+      {
+        "level": 45,
+        "mode": "effective_snapshot",
+        "includes_unique": true,
+        "effects": {
+          "friendship": 25,
+          "training": 5,
+          "motivation": 50,
+          "bond": 25,
+          "specialty": 60,
+          "bonus": [
+            1,
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          "race": 5,
+          "fans": 15,
+          "hint_lv": 0,
+          "hint_rate": 0,
+          "initial": [
+            20,
+            0,
+            0,
+            20,
+            0
+          ],
+          "event_heal": 0,
+          "event_effect": 0
+        }
+      }
+    ],
+    "hint_skill_ids": [
+      "middle-corner",
+      "breakaway-preparation",
+      "lone-wolf",
+      "bad-track"
+    ],
+    "event_ids": [
+      "sirius-symboli-first-star-legacy-events"
+    ],
+    "source_ids": [
+      "baseline",
+      "sirius-symboli-first-star"
+    ]
+  },
+  {
+    "card_id": "fine-motion-gratitude",
+    "character_id": "fine-motion",
+    "name": "美妙姿势",
+    "title": "满溢的感谢之情",
+    "type": "wisdom",
+    "rarity": "SSR",
+    "note": "指定档位事件回复/效果0/0是社区完整表及固有未列出的练习近似，台服适用未知。",
+    "effect_units": "legacy-card-units-v1",
+    "profiles": [
+      {
+        "level": 50,
+        "mode": "effective_snapshot",
+        "includes_unique": true,
+        "effects": {
+          "friendship": 37.5,
+          "training": 15,
+          "motivation": 30,
+          "bond": 15,
+          "specialty": 35,
+          "bonus": [
+            0,
+            0,
+            0,
+            0,
+            1,
+            0
+          ],
+          "race": 10,
+          "fans": 20,
+          "hint_lv": 0,
+          "hint_rate": 0,
+          "initial": [
+            0,
+            0,
+            0,
+            0,
+            35
+          ],
+          "wisdom_heal": 5,
+          "event_heal": 0,
+          "event_effect": 0
+        }
+      }
+    ],
+    "hint_skill_ids": [
+      "right-turn",
+      "autumn-runner",
+      "outer-post",
+      "avoid-obstruction",
+      "straight-acceleration"
+    ],
+    "event_ids": [
+      "fine-motion-gratitude-legacy-events"
+    ],
+    "source_ids": [
+      "baseline",
+      "fine-motion-gratitude"
+    ]
+  },
+  {
+    "card_id": "tucker-bryne-instinct",
+    "character_id": "tucker-bryne",
+    "name": "塔可拜茵",
+    "title": "本能有在咆哮吗！？",
+    "type": "friend",
+    "rarity": "SSR",
+    "note": "塔可部分事件已收录，仍不完整。羁绊80后可在任意训练彩虹。",
+    "effect_units": "legacy-card-units-v1",
+    "profiles": [
+      {
+        "level": 50,
+        "mode": "effective_snapshot",
+        "includes_unique": true,
+        "effects": {
+          "friendship": 0,
+          "training": 10,
+          "motivation": 30,
+          "bond": 25,
+          "specialty": 0,
+          "bonus": [
+            0,
+            1,
+            0,
+            1,
+            0,
+            0
+          ],
+          "race": 0,
+          "fans": 0,
+          "hint_lv": 0,
+          "hint_rate": 0,
+          "initial": [
+            0,
+            30,
+            0,
+            0,
+            0
+          ],
+          "event_heal": 60,
+          "event_effect": 30,
+          "fail_drop": 20,
+          "cost_drop": 20
+        }
+      }
+    ],
+    "hint_skill_ids": [],
+    "event_ids": [
+      "tucker-bryne-instinct-legacy-events"
+    ],
+    "source_ids": [
+      "baseline",
+      "tucker-bryne-instinct"
+    ]
+  }
+]

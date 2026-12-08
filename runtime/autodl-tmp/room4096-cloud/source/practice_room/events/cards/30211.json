@@ -1,0 +1,134 @@
+{
+  "card_id": "support-30211",
+  "card_title_ja": "[Lucky☆Summertime]",
+  "source_urls": [
+    "https://gametora.com/zh-tw/umamusume/supports/30211-copano-rickey",
+    "https://gametora.com/ja/umamusume/supports/30211-copano-rickey",
+    "https://mihonostudios.com/database/support-cards/jp/30211"
+  ],
+  "source_notes": [
+    "小林歷奇 SSR [Lucky☆Summertime]，本次目标档位 Lv30。GameTora 卡页内嵌 eventData.zh_tw 与 eventData.ja 的事件 ID、顺序、选项和效果已对照。",
+    "第二段两项分别抽取各自的结果，第三段的两个选项均可选择。各段按本地独立抽样处理。",
+    "采用社区卡表基础效果。台服无人岛实机结算、事件触发时点及发生率未知。"
+  ],
+  "chain": [
+    {
+      "title": "五行相生．花風水♪",
+      "title_ja": "五行相生・花風水♪",
+      "gametora_event_id": 1055,
+      "choices": [
+        {
+          "label": "无选项",
+          "effect": {},
+          "outcome_kind": "random",
+          "outcomes": [
+            {
+              "label": "较高收益",
+              "effect": {
+                "card_bond": 15,
+                "stats": [0, 0, 0, 0, 25]
+              },
+              "probability": null
+            },
+            {
+              "label": "较低收益",
+              "effect": {
+                "card_bond": 5,
+                "stats": [0, 0, 0, 0, 10]
+              },
+              "probability": null
+            }
+          ]
+        }
+      ],
+      "note": "来源列出两种结果，实际概率及适用条件未知。练习房在所选选项内等概率抽取。"
+    },
+    {
+      "title": "陰陽四象，陽上加陽",
+      "title_ja": "陰陽四象、陽の陽",
+      "gametora_event_id": 1056,
+      "choices": [
+        {
+          "label": "靠跑姿开拓粉丝",
+          "effect": {},
+          "outcome_kind": "random",
+          "outcomes": [
+            {
+              "label": "较高收益",
+              "effect": {
+                "hp": 10,
+                "hint": ["先驱者", 3],
+                "card_bond": 5,
+                "stats": [0, 0, 0, 0, 10]
+              },
+              "probability": null
+            },
+            {
+              "label": "较低收益",
+              "effect": {
+                "hint": ["先驱者", 2],
+                "card_bond": 5
+              },
+              "probability": null
+            }
+          ]
+        },
+        {
+          "label": "以演出打动观众",
+          "effect": {},
+          "outcome_kind": "random",
+          "outcomes": [
+            {
+              "label": "较高收益",
+              "effect": {
+                "hp": 10,
+                "hint": ["除去沙尘", 3],
+                "card_bond": 5,
+                "stats": [0, 0, 0, 0, 10]
+              },
+              "probability": null
+            },
+            {
+              "label": "较低收益",
+              "effect": {
+                "hint": ["除去沙尘", 2],
+                "card_bond": 5
+              },
+              "probability": null
+            }
+          ]
+        }
+      ],
+      "note": "来源列出两种结果，实际概率及适用条件未知。练习房在所选选项内等概率抽取。"
+    },
+    {
+      "title": "五行相剋．大危機？",
+      "title_ja": "五行相剋・大ピンチ？",
+      "gametora_event_id": 1057,
+      "choices": [
+        {"label": "鼓励大胆前进", "effect": {"hint": ["沙地的开拓者", 2], "card_bond": 5, "stats": [10, 0, 0, 0, 30]}},
+        {"label": "鼓励多下功夫", "effect": {"hp": 15, "pt": 10, "hint": ["沙地妙手", 2], "card_bond": 5, "stats": [0, 0, 0, 0, 15]}}
+      ]
+    }
+  ],
+  "random": [
+    {
+      "title": "開運☆你也會happy",
+      "title_ja": "開運☆あなたもハッピー",
+      "gametora_event_id": 171,
+      "choices": [
+        {"label": "提高效率", "effect": {"card_bond": 5, "stats": [15, 0, 0, 0, 0]}},
+        {"label": "增加活力", "effect": {"card_bond": 5, "stats": [0, 0, 15, 0, 0]}}
+      ]
+    },
+    {
+      "title": "吉利☆大家一起歡笑",
+      "title_ja": "吉祥☆みんなでスマイル",
+      "gametora_event_id": 172,
+      "choices": [
+        {"label": "比拼体力", "effect": {"hp": 10, "pt": 10, "card_bond": 5}},
+        {"label": "提振精神", "effect": {"mood": 1, "hint": ["明朗之兆", 1], "card_bond": 5}}
+      ]
+    }
+  ]
+}

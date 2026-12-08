@@ -1,0 +1,197 @@
+[
+  {
+    "id": "baseline",
+    "reference": "data.py @ e44c74da730c694db6e931990972ae653ee9ebf6; SOURCES.md",
+    "note": "练习房历史固定配置与既有假设，非台服真值。"
+  },
+  {
+    "id": "chrono-community",
+    "reference": "https://gamewith.jp/uma-musume/article/show/502422 | https://game8.jp/umamusume/697314",
+    "note": "旧角色和赛程的社区参考；不代替历史固定配置。"
+  },
+  {
+    "id": "island-community",
+    "reference": "https://gamewith.jp/uma-musume/article/show/499493",
+    "note": "无人岛资料的社区参考；显示上限另见 SOURCES.md 的参考源。"
+  },
+  {
+    "id": "kitasan-black-passion",
+    "reference": "https://gamewith.jp/uma-musume/article/show/266299",
+    "note": "历史卡面参考；旧练习满级有效值已含固有，事件触发及无人岛加成仍有未知。 2026-11-13社区完整档位表及固有未列事件回复/效果，指定档位练习0/0；非台服实测。"
+  },
+  {
+    "id": "tosen-jordan-in-my-way",
+    "reference": "https://gamewith.jp/uma-musume/article/show/316746",
+    "note": "历史卡面参考；旧练习满级有效值已含固有，事件触发及无人岛加成仍有未知。 2026-11-13社区完整档位表及固有未列事件回复/效果，指定档位练习0/0；非台服实测。"
+  },
+  {
+    "id": "narita-brian-arrow",
+    "reference": "https://gamewith.jp/uma-musume/article/show/302466",
+    "note": "历史卡面参考；旧练习满级有效值已含固有，事件触发及无人岛加成仍有未知。 2026-11-13社区完整档位表及固有未列事件回复/效果，指定档位练习0/0；非台服实测。"
+  },
+  {
+    "id": "sirius-symboli-first-star",
+    "reference": "https://xn--gck1f423k.xn--1bvt37a.tools/supports/20038 | https://xn--gck1f423k.xn--1bvt37a.tools/supports/20038/event",
+    "note": "历史卡面参考；旧练习满级有效值已含固有，事件触发及无人岛加成仍有未知。 2026-11-13社区完整档位表及固有未列事件回复/效果，指定档位练习0/0；非台服实测。"
+  },
+  {
+    "id": "fine-motion-gratitude",
+    "reference": "https://gamewith.jp/uma-musume/article/show/257451",
+    "note": "历史卡面参考；旧练习满级有效值已含固有，事件触发及无人岛加成仍有未知。 2026-11-13社区完整档位表及固有未列事件回复/效果，指定档位练习0/0；非台服实测。"
+  },
+  {
+    "id": "tucker-bryne-instinct",
+    "reference": "https://game8.jp/umamusume/700422",
+    "note": "历史卡面参考；旧练习满级有效值已含固有，事件触发及无人岛加成仍有未知。 SSR50事件回复60/效果30为社区表；已有效事件不再次乘算，台服适用未知。"
+  },
+  {
+    "id": "chrono-stories-practice-timing-v1",
+    "reference": "docs/modularization/CHRONO-STORIES-20261113.md (NEXT-STORY-01 practice schedule v1)",
+    "note": "独立剧情preset中人为编排的可替换练习设置：六条按角色event_ids顺序在12、24、36、48、60、72回合pre_action各一次，练习概率1、不抽RNG。依据为现有Practice完整育成可达边界与均匀分布展示；不由剧情标题、资料列表顺序或目标赛事反推真实日期。真实时点、前置、概率、次数、共存与繁中无人岛适用性均unknown。仅固定至新局；旧局不热换、不补发。可在独立十文件内容副本改trigger.turn/phase/probability或移除角色引用后经loader新建局。"
+  },
+  {
+    "id": "chrono-story-gate-scroll-jp-effect",
+    "reference": "https://gamewith.jp/uma-musume/article/show/502422",
+    "note": "2026-11-13查阅日服GameWith社区角色页通常イベント(選択肢なし)：ゲート前、夢の絵巻を広げて，效果{\"stats\": [0, 5, 0, 0, 0]}（五维速/耐/力/根/智）。与extra_events.chrono_story_references现存定义一致。非官方、非繁中台服实测；页面未证明发生时点、条件、概率、次数或无人岛适用性；时序另用chrono-stories-practice-timing-v1人为编排，不从标题推断。"
+  },
+  {
+    "id": "chrono-story-history-star-jp-effect",
+    "reference": "https://gamewith.jp/uma-musume/article/show/502422",
+    "note": "2026-11-13查阅日服GameWith社区角色页通常イベント(選択肢なし)：歴史の帳を裂く綺羅星，效果{\"stats\": [0, 0, 5, 0, 0]}（五维速/耐/力/根/智）。与extra_events.chrono_story_references现存定义一致。非官方、非繁中台服实测；页面未证明发生时点、条件、概率、次数或无人岛适用性；时序另用chrono-stories-practice-timing-v1人为编排，不从标题推断。"
+  },
+  {
+    "id": "chrono-story-dream-vote-jp-effect",
+    "reference": "https://gamewith.jp/uma-musume/article/show/502422",
+    "note": "2026-11-13查阅日服GameWith社区角色页通常イベント(選択肢なし)：一票に夢を込めて，效果{\"stats\": [0, 0, 0, 5, 0]}（五维速/耐/力/根/智）。与extra_events.chrono_story_references现存定义一致。非官方、非繁中台服实测；页面未证明发生时点、条件、概率、次数或无人岛适用性；时序另用chrono-stories-practice-timing-v1人为编排，不从标题推断。"
+  },
+  {
+    "id": "chrono-story-mastered-path-jp-effect",
+    "reference": "https://gamewith.jp/uma-musume/article/show/502422",
+    "note": "2026-11-13查阅日服GameWith社区角色页通常イベント(選択肢なし)：極めし道は，效果{\"stats\": [0, 0, 0, 10, 0]}（五维速/耐/力/根/智）。与extra_events.chrono_story_references现存定义一致。非官方、非繁中台服实测；页面未证明发生时点、条件、概率、次数或无人岛适用性；时序另用chrono-stories-practice-timing-v1人为编排，不从标题推断。"
+  },
+  {
+    "id": "chrono-story-lost-ring-jp-effect",
+    "reference": "https://gamewith.jp/uma-musume/article/show/502422",
+    "note": "2026-11-13查阅日服GameWith社区角色页通常イベント(選択肢なし)：失環，效果{\"stats\": [0, 5, 0, 0, 0]}（五维速/耐/力/根/智）。与extra_events.chrono_story_references现存定义一致。非官方、非繁中台服实测；页面未证明发生时点、条件、概率、次数或无人岛适用性；时序另用chrono-stories-practice-timing-v1人为编排，不从标题推断。"
+  },
+  {
+    "id": "chrono-story-strongest-tiara-generation-jp-effect",
+    "reference": "https://gamewith.jp/uma-musume/article/show/502422",
+    "note": "2026-11-13查阅日服GameWith社区角色页通常イベント(選択肢なし)：最強ティアラ世代，效果{\"stats\": [5, 5, 5, 5, 5], \"pt\": 20}（五维速/耐/力/根/智）。与extra_events.chrono_story_references现存定义一致。非官方、非繁中台服实测；页面未证明发生时点、条件、概率、次数或无人岛适用性；时序另用chrono-stories-practice-timing-v1人为编排，不从标题推断。"
+  },
+  {
+    "id": "inheritance-jd-derby-v1",
+    "reference": "https://gamewith.jp/uma-musume/article/show/270279 | https://game8.jp/umamusume/448912",
+    "note": "JD打比 ↔ JDダービー：力量方向有社区表依据；命中后3/6/9等权抽取是练习假设，双属性同值共享抽样非已证联合规律；技能身份/触发未知，不发提示。"
+  },
+  {
+    "id": "inheritance-nhk-mile-v1",
+    "reference": "https://gamewith.jp/uma-musume/article/show/270279 | https://game8.jp/umamusume/448912",
+    "note": "NHK一哩C ↔ NHKマイルC：速度、力量方向有社区表依据；命中后3/6/9等权抽取是练习假设，双属性同值共享抽样非已证联合规律；技能身份/触发未知，不发提示。"
+  },
+  {
+    "id": "inheritance-mile-cs-v1",
+    "reference": "https://gamewith.jp/uma-musume/article/show/270279 | https://game8.jp/umamusume/448912",
+    "note": "一哩CS ↔ マイルCS：速度方向有社区表依据；命中后3/6/9等权抽取是练习假设，双属性同值共享抽样非已证联合规律；技能身份/触发未知，不发提示。"
+  },
+  {
+    "id": "inheritance-mile-cs-nambu-v1",
+    "reference": "https://gamewith.jp/uma-musume/article/show/270279 | https://game8.jp/umamusume/448912",
+    "note": "一哩CS南部杯 ↔ マイルCS南部杯：智力方向有社区表依据；命中后3/6/9等权抽取是练习假设，双属性同值共享抽样非已证联合规律；技能身份/触发未知，不发提示。"
+  },
+  {
+    "id": "inheritance-tokyo-daishoten-v1",
+    "reference": "https://gamewith.jp/uma-musume/article/show/270279 | https://game8.jp/umamusume/448912",
+    "note": "东京大赏典 ↔ 東京大賞典：力量方向有社区表依据；命中后3/6/9等权抽取是练习假设，双属性同值共享抽样非已证联合规律；技能身份/触发未知，不发提示。"
+  },
+  {
+    "id": "inheritance-queen-elizabeth-v1",
+    "reference": "https://gamewith.jp/uma-musume/article/show/270279 | https://game8.jp/umamusume/448912",
+    "note": "伊丽莎白女王杯 ↔ エリザベス女王杯：持久力方向有社区表依据；命中后3/6/9等权抽取是练习假设，双属性同值共享抽样非已证联合规律；技能身份/触发未知，不发提示。"
+  },
+  {
+    "id": "inheritance-osaka-v1",
+    "reference": "https://gamewith.jp/uma-musume/article/show/270279 | https://game8.jp/umamusume/448912",
+    "note": "大阪杯 ↔ 大阪杯：意志力方向有社区表依据；命中后3/6/9等权抽取是练习假设，双属性同值共享抽样非已证联合规律；技能身份/触发未知，不发提示。"
+  },
+  {
+    "id": "inheritance-yasuda-v1",
+    "reference": "https://gamewith.jp/uma-musume/article/show/270279 | https://game8.jp/umamusume/448912",
+    "note": "安田纪念 ↔ 安田記念：速度方向有社区表依据；命中后3/6/9等权抽取是练习假设，双属性同值共享抽样非已证联合规律；技能身份/触发未知，不发提示。"
+  },
+  {
+    "id": "inheritance-takarazuka-v1",
+    "reference": "https://gamewith.jp/uma-musume/article/show/270279 | https://game8.jp/umamusume/448912",
+    "note": "宝冢纪念 ↔ 宝塚記念：意志力方向有社区表依据；命中后3/6/9等权抽取是练习假设，双属性同值共享抽样非已证联合规律；技能身份/触发未知，不发提示。"
+  },
+  {
+    "id": "inheritance-kawasaki-v1",
+    "reference": "https://gamewith.jp/uma-musume/article/show/270279 | https://game8.jp/umamusume/448912",
+    "note": "川崎纪念 ↔ 川崎記念：智力方向有社区表依据；命中后3/6/9等权抽取是练习假设，双属性同值共享抽样非已证联合规律；技能身份/触发未知，不发提示。"
+  },
+  {
+    "id": "inheritance-hopeful-v1",
+    "reference": "https://gamewith.jp/uma-musume/article/show/270279 | https://game8.jp/umamusume/448912",
+    "note": "希望S ↔ ホープフルS：速度、持久力方向有社区表依据；命中后3/6/9等权抽取是练习假设，双属性同值共享抽样非已证联合规律；技能身份/触发未知，不发提示。"
+  },
+  {
+    "id": "inheritance-champions-v1",
+    "reference": "https://gamewith.jp/uma-musume/article/show/270279 | https://game8.jp/umamusume/448912",
+    "note": "日本冠军C ↔ チャンピオンズC：力量方向有社区表依据；命中后3/6/9等权抽取是练习假设，双属性同值共享抽样非已证联合规律；技能身份/触发未知，不发提示。"
+  },
+  {
+    "id": "inheritance-arima-v1",
+    "reference": "https://gamewith.jp/uma-musume/article/show/270279 | https://game8.jp/umamusume/448912",
+    "note": "有马纪念 ↔ 有馬記念：意志力方向有社区表依据；命中后3/6/9等权抽取是练习假设，双属性同值共享抽样非已证联合规律；技能身份/触发未知，不发提示。"
+  },
+  {
+    "id": "inheritance-asahi-v1",
+    "reference": "https://gamewith.jp/uma-musume/article/show/270279 | https://game8.jp/umamusume/448912",
+    "note": "朝日盃FS ↔ 朝日杯FS：速度、意志力方向有社区表依据；命中后3/6/9等权抽取是练习假设，双属性同值共享抽样非已证联合规律；技能身份/触发未知，不发提示。"
+  },
+  {
+    "id": "inheritance-middle-gene-v1",
+    "reference": "https://wikiwiki.jp/vip_umamusu/%E5%9B%A0%E5%AD%90",
+    "note": "中距离的基因：中距离适性；单级上升封顶S为练习选择，可能升两级的资料不推成固定单级或星级规律。"
+  },
+  {
+    "id": "inheritance-turf-gene-v1",
+    "reference": "https://note.com/mustbethetruth/n/nab089bd1fa0b",
+    "note": "草地的基因：草地适性；单级上升封顶S为练习选择，可能升两级的资料不推成固定单级或星级规律。"
+  },
+  {
+    "id": "inheritance-will-v1",
+    "reference": "docs/modularization/INHERITANCE-NEXT-20261113.md",
+    "note": "意志的继承者：本地身份与公开因子对应未核，效果未知，不发提示。"
+  },
+  {
+    "id": "inheritance-wins-v1",
+    "reference": "https://note.com/kinako__uma/n/n7cddfef7be63",
+    "note": "连战连胜：因子存在有社区记录；属性目标、幅度和分布未核，不发提示。"
+  },
+  {
+    "id": "inheritance-potato-v1",
+    "reference": "https://game8.jp/umamusume/621052",
+    "note": "大丰食祭剧本·马铃薯：力量及技能点方向已知；幅度及提示周期/身份未知，不发提示。"
+  },
+  {
+    "id": "inheritance-pepper-v1",
+    "reference": "https://game8.jp/umamusume/621052",
+    "note": "大丰食祭剧本·辣椒：意志力及技能点方向已知；幅度及提示周期/身份未知，不发提示。"
+  },
+  {
+    "id": "inheritance-strawberry-v1",
+    "reference": "https://game8.jp/umamusume/621052",
+    "note": "大丰食祭剧本·草莓：智力及技能点方向已知；幅度及提示周期/身份未知，不发提示。"
+  },
+  {
+    "id": "inheritance-garlic-v1",
+    "reference": "https://game8.jp/umamusume/621052",
+    "note": "大丰食祭剧本·大蒜：持久力及技能点方向已知；幅度及提示周期/身份未知，不发提示。"
+  },
+  {
+    "id": "inheritance-food-cycle-limit-v1",
+    "reference": "https://www.wpstud.com/UmaMusume/UmaDaihoshokusai.htm | https://game8.jp/umamusume/620521",
+    "note": "WPStud直接访问403；同次继承说法仅有旧索引记录，不是本轮直接正文证据。Game8总攻略一局三种说法与之有周期分歧；不据此实现计数或提示。"
+  }
+]

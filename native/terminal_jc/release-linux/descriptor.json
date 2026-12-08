@@ -1,0 +1,10 @@
+{
+  "data_dir": "/root/room8192-system/native/terminal_jc/release-linux/data",
+  "engine_revision": "83b3ae13f54fceecbc69e45347176986e3cf074a",
+  "exe_path": "/root/room8192-system/native/terminal_jc/release-linux/terminal_jc",
+  "exe_sha256": "749c080d70af418cb81e9572b131c53f16c191d76653c8a9c650de578a6ed77c",
+  "manifest_path": "/root/room8192-system/native/terminal_jc/release-linux/manifest.json",
+  "manifest_sha256": "5297ccab01e600885c7869f896e3afca964a8c1cc0fc3063300153305b032801",
+  "release_id": "terminal-jc-tw-v1",
+  "schema": "jc-release-assets-candidate/v1"
+}

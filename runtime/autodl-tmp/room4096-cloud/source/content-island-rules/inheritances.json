@@ -1,0 +1,631 @@
+[
+  {
+    "id": "current-lineage",
+    "source_ids": [
+      "baseline",
+      "inheritance-jd-derby-v1",
+      "inheritance-nhk-mile-v1",
+      "inheritance-mile-cs-v1",
+      "inheritance-mile-cs-nambu-v1",
+      "inheritance-tokyo-daishoten-v1",
+      "inheritance-queen-elizabeth-v1",
+      "inheritance-osaka-v1",
+      "inheritance-yasuda-v1",
+      "inheritance-takarazuka-v1",
+      "inheritance-kawasaki-v1",
+      "inheritance-hopeful-v1",
+      "inheritance-champions-v1",
+      "inheritance-arima-v1",
+      "inheritance-asahi-v1",
+      "inheritance-middle-gene-v1",
+      "inheritance-turf-gene-v1",
+      "inheritance-will-v1",
+      "inheritance-wins-v1",
+      "inheritance-potato-v1",
+      "inheritance-pepper-v1",
+      "inheritance-strawberry-v1",
+      "inheritance-garlic-v1",
+      "inheritance-food-cycle-limit-v1"
+    ],
+    "holders": [
+      {
+        "id": "tachyon-parent",
+        "parent_id": null,
+        "name": "亲代：爱丽速子［tach-nology］",
+        "identity": "超光速公主 · 41278",
+        "factors": [
+          {
+            "kind": "blue",
+            "name": "持久力",
+            "stars": 3
+          },
+          {
+            "kind": "red",
+            "name": "草地",
+            "stars": 3
+          },
+          {
+            "kind": "green",
+            "name": "U=ma2",
+            "stars": 2
+          },
+          {
+            "kind": "race",
+            "name": "皋月赏",
+            "stars": 2
+          },
+          {
+            "kind": "race",
+            "name": "日本打比",
+            "stars": 2
+          },
+          {
+            "kind": "white",
+            "name": "弯道灵巧○",
+            "stars": 2
+          },
+          {
+            "kind": "white",
+            "name": "加速步调",
+            "stars": 2
+          },
+          {
+            "kind": "white",
+            "name": "尾段加速",
+            "stars": 2
+          },
+          {
+            "kind": "white",
+            "name": "准备突围",
+            "stars": 2
+          },
+          {
+            "kind": "white",
+            "name": "加快节奏",
+            "stars": 2
+          },
+          {
+            "kind": "white",
+            "name": "重整态势",
+            "stars": 2
+          },
+          {
+            "kind": "white",
+            "name": "正面突破",
+            "stars": 2
+          },
+          {
+            "kind": "white",
+            "name": "竞赛的精髓·体能",
+            "stars": 2
+          },
+          {
+            "kind": "white",
+            "name": "草地的基因",
+            "stars": 1
+          },
+          {
+            "kind": "white",
+            "name": "中距离的基因",
+            "stars": 1
+          },
+          {
+            "kind": "white",
+            "name": "意志的继承者",
+            "stars": 1
+          }
+        ]
+      },
+      {
+        "id": "opera-parent",
+        "parent_id": null,
+        "name": "亲代：好歌剧［初晴·湛蓝绚烂］",
+        "identity": "世纪末霸王 · 30453 · 训练员木公十",
+        "factors": [
+          {
+            "kind": "blue",
+            "name": "力量",
+            "stars": 3
+          },
+          {
+            "kind": "red",
+            "name": "中距离",
+            "stars": 3
+          },
+          {
+            "kind": "green",
+            "name": "惠福的船歌",
+            "stars": 2
+          },
+          {
+            "kind": "race",
+            "name": "大阪杯",
+            "stars": 2
+          },
+          {
+            "kind": "race",
+            "name": "NHK一哩C",
+            "stars": 2
+          },
+          {
+            "kind": "race",
+            "name": "伊丽莎白女王杯",
+            "stars": 1
+          },
+          {
+            "kind": "race",
+            "name": "一哩CS",
+            "stars": 2
+          },
+          {
+            "kind": "race",
+            "name": "有马纪念",
+            "stars": 1
+          },
+          {
+            "kind": "race",
+            "name": "希望S",
+            "stars": 2
+          },
+          {
+            "kind": "white",
+            "name": "主要距离○",
+            "stars": 2
+          },
+          {
+            "kind": "white",
+            "name": "春赛马娘○",
+            "stars": 2
+          },
+          {
+            "kind": "white",
+            "name": "夏赛马娘○",
+            "stars": 1
+          }
+        ]
+      },
+      {
+        "id": "brian-grandparent",
+        "parent_id": "tachyon-parent",
+        "name": "爱丽速子的祖代：成田白仁",
+        "identity": "黑发。按固有 Shadow Break 认定。",
+        "factors": [
+          {
+            "kind": "blue",
+            "name": "意志力",
+            "stars": 2
+          },
+          {
+            "kind": "red",
+            "name": "草地",
+            "stars": 3
+          },
+          {
+            "kind": "green",
+            "name": "Shadow Break",
+            "stars": 2
+          },
+          {
+            "kind": "race",
+            "name": "皋月赏",
+            "stars": 2
+          },
+          {
+            "kind": "race",
+            "name": "朝日盃FS",
+            "stars": 1
+          },
+          {
+            "kind": "white",
+            "name": "中距离弯道○",
+            "stars": 1
+          },
+          {
+            "kind": "white",
+            "name": "自制之心",
+            "stars": 2
+          },
+          {
+            "kind": "white",
+            "name": "中距离的基因",
+            "stars": 1
+          },
+          {
+            "kind": "white",
+            "name": "连战连胜",
+            "stars": 2
+          },
+          {
+            "kind": "white",
+            "name": "意志的继承者",
+            "stars": 2
+          }
+        ]
+      },
+      {
+        "id": "opera-grandparent",
+        "parent_id": "tachyon-parent",
+        "name": "爱丽速子的祖代：好歌剧［初晴·湛蓝绚烂］",
+        "identity": "世纪末霸王。与亲代为同一角色。",
+        "factors": [
+          {
+            "kind": "blue",
+            "name": "力量",
+            "stars": 3
+          },
+          {
+            "kind": "red",
+            "name": "中距离",
+            "stars": 3
+          },
+          {
+            "kind": "green",
+            "name": "惠福的船歌",
+            "stars": 2
+          },
+          {
+            "kind": "race",
+            "name": "大阪杯",
+            "stars": 2
+          },
+          {
+            "kind": "race",
+            "name": "NHK一哩C",
+            "stars": 2
+          },
+          {
+            "kind": "race",
+            "name": "伊丽莎白女王杯",
+            "stars": 1
+          },
+          {
+            "kind": "race",
+            "name": "一哩CS",
+            "stars": 2
+          },
+          {
+            "kind": "race",
+            "name": "有马纪念",
+            "stars": 1
+          },
+          {
+            "kind": "race",
+            "name": "希望S",
+            "stars": 2
+          },
+          {
+            "kind": "white",
+            "name": "主要距离○",
+            "stars": 2
+          },
+          {
+            "kind": "white",
+            "name": "春赛马娘○",
+            "stars": 2
+          },
+          {
+            "kind": "white",
+            "name": "夏赛马娘○",
+            "stars": 1
+          },
+          {
+            "kind": "white",
+            "name": "直线灵巧",
+            "stars": 1
+          },
+          {
+            "kind": "white",
+            "name": "直线回复",
+            "stars": 3
+          },
+          {
+            "kind": "white",
+            "name": "取位天赋",
+            "stars": 1
+          },
+          {
+            "kind": "white",
+            "name": "避开力竭赛马娘",
+            "stars": 2
+          },
+          {
+            "kind": "white",
+            "name": "大井赛场○",
+            "stars": 1
+          },
+          {
+            "kind": "white",
+            "name": "中距离直线○",
+            "stars": 2
+          },
+          {
+            "kind": "white",
+            "name": "川崎赛场○",
+            "stars": 1
+          },
+          {
+            "kind": "white",
+            "name": "品行端正",
+            "stars": 1
+          },
+          {
+            "kind": "white",
+            "name": "初期灵巧",
+            "stars": 2
+          },
+          {
+            "kind": "white",
+            "name": "激昂的内心",
+            "stars": 2
+          },
+          {
+            "kind": "white",
+            "name": "正面突破",
+            "stars": 2
+          },
+          {
+            "kind": "white",
+            "name": "擅长切换",
+            "stars": 1
+          },
+          {
+            "kind": "white",
+            "name": "竞赛的精髓·体能",
+            "stars": 2
+          },
+          {
+            "kind": "white",
+            "name": "大丰食祭剧本·马铃薯",
+            "stars": 1
+          },
+          {
+            "kind": "white",
+            "name": "大丰食祭剧本·辣椒",
+            "stars": 1
+          }
+        ]
+      },
+      {
+        "id": "mcqueen-grandparent",
+        "parent_id": "opera-parent",
+        "name": "好歌剧的祖代：目白麦昆",
+        "identity": "紫发。按固有技能认定。",
+        "factors": [
+          {
+            "kind": "blue",
+            "name": "力量",
+            "stars": 3
+          },
+          {
+            "kind": "red",
+            "name": "中距离",
+            "stars": 2
+          },
+          {
+            "kind": "green",
+            "name": "必须贯彻高贵的使命",
+            "stars": 1
+          },
+          {
+            "kind": "race",
+            "name": "大阪杯",
+            "stars": 2
+          },
+          {
+            "kind": "race",
+            "name": "NHK一哩C",
+            "stars": 2
+          },
+          {
+            "kind": "race",
+            "name": "一哩CS",
+            "stars": 3
+          },
+          {
+            "kind": "race",
+            "name": "日本冠军C",
+            "stars": 1
+          },
+          {
+            "kind": "race",
+            "name": "朝日盃FS",
+            "stars": 2
+          },
+          {
+            "kind": "race",
+            "name": "一哩CS南部杯",
+            "stars": 1
+          },
+          {
+            "kind": "race",
+            "name": "川崎纪念",
+            "stars": 2
+          },
+          {
+            "kind": "white",
+            "name": "主要距离○",
+            "stars": 2
+          },
+          {
+            "kind": "white",
+            "name": "秋赛马娘○",
+            "stars": 3
+          },
+          {
+            "kind": "white",
+            "name": "先锋",
+            "stars": 2
+          },
+          {
+            "kind": "white",
+            "name": "疾行",
+            "stars": 3
+          },
+          {
+            "kind": "white",
+            "name": "居中超前姿势",
+            "stars": 2
+          },
+          {
+            "kind": "white",
+            "name": "加快节奏",
+            "stars": 2
+          },
+          {
+            "kind": "white",
+            "name": "中距离弯道○",
+            "stars": 2
+          },
+          {
+            "kind": "white",
+            "name": "居中的诀窍○",
+            "stars": 1
+          },
+          {
+            "kind": "white",
+            "name": "竖起尾巴",
+            "stars": 2
+          },
+          {
+            "kind": "white",
+            "name": "优雅的步伐",
+            "stars": 1
+          },
+          {
+            "kind": "white",
+            "name": "点火",
+            "stars": 2
+          },
+          {
+            "kind": "white",
+            "name": "竞赛的精髓·体能",
+            "stars": 1
+          },
+          {
+            "kind": "white",
+            "name": "大丰食祭剧本·辣椒",
+            "stars": 2
+          },
+          {
+            "kind": "white",
+            "name": "大丰食祭剧本·草莓",
+            "stars": 2
+          }
+        ]
+      },
+      {
+        "id": "tachyon-grandparent",
+        "parent_id": "opera-parent",
+        "name": "好歌剧的祖代：爱丽速子［Lunatic Lab］",
+        "identity": "棕发。按固有技能认定。",
+        "factors": [
+          {
+            "kind": "blue",
+            "name": "持久力",
+            "stars": 3
+          },
+          {
+            "kind": "red",
+            "name": "中距离",
+            "stars": 1
+          },
+          {
+            "kind": "green",
+            "name": "夏日天空下的光晕",
+            "stars": 3
+          },
+          {
+            "kind": "race",
+            "name": "日本打比",
+            "stars": 1
+          },
+          {
+            "kind": "race",
+            "name": "安田纪念",
+            "stars": 2
+          },
+          {
+            "kind": "race",
+            "name": "宝冢纪念",
+            "stars": 2
+          },
+          {
+            "kind": "race",
+            "name": "JD打比",
+            "stars": 1
+          },
+          {
+            "kind": "race",
+            "name": "东京大赏典",
+            "stars": 3
+          },
+          {
+            "kind": "race",
+            "name": "一哩CS南部杯",
+            "stars": 1
+          },
+          {
+            "kind": "white",
+            "name": "逆时针○",
+            "stars": 2
+          },
+          {
+            "kind": "white",
+            "name": "东京赛场○",
+            "stars": 2
+          },
+          {
+            "kind": "white",
+            "name": "秋赛马娘○",
+            "stars": 2
+          },
+          {
+            "kind": "white",
+            "name": "使前列迟疑",
+            "stars": 1
+          },
+          {
+            "kind": "white",
+            "name": "竖起尾巴",
+            "stars": 2
+          },
+          {
+            "kind": "white",
+            "name": "自信的一步",
+            "stars": 1
+          },
+          {
+            "kind": "white",
+            "name": "坚定的信念",
+            "stars": 2
+          },
+          {
+            "kind": "white",
+            "name": "擅长切换",
+            "stars": 2
+          },
+          {
+            "kind": "white",
+            "name": "竞赛的精髓·体能",
+            "stars": 2
+          },
+          {
+            "kind": "white",
+            "name": "大丰食祭剧本·大蒜",
+            "stars": 2
+          },
+          {
+            "kind": "white",
+            "name": "大丰食祭剧本·辣椒",
+            "stars": 2
+          },
+          {
+            "kind": "white",
+            "name": "大丰食祭剧本·草莓",
+            "stars": 1
+          }
+        ]
+      }
+    ]
+  }
+]

@@ -1,0 +1,109 @@
+{
+  "profiles": {
+    "fine-motion-gratitude@30": [
+      true,
+      false
+    ],
+    "fine-motion-gratitude@50": [
+      false,
+      true
+    ],
+    "kitasan-black-passion@50": [
+      false,
+      true
+    ],
+    "narita-brian-arrow@50": [
+      false,
+      true
+    ],
+    "sirius-symboli-first-star@45": [
+      false,
+      true
+    ],
+    "support-30007@30": [
+      true,
+      false
+    ],
+    "support-30019@50": [
+      true,
+      false
+    ],
+    "support-30022@50": [
+      true,
+      false
+    ],
+    "support-30113@50": [
+      true,
+      false
+    ],
+    "support-30118@50": [
+      false,
+      true
+    ],
+    "support-30121@50": [
+      true,
+      false
+    ],
+    "support-30145@50": [
+      true,
+      false
+    ],
+    "support-30153@30": [
+      true,
+      false
+    ],
+    "support-30167@50": [
+      true,
+      false
+    ],
+    "support-30170@30": [
+      true,
+      false
+    ],
+    "support-30186@50": [
+      true,
+      false
+    ],
+    "support-30211@30": [
+      true,
+      false
+    ],
+    "support-30217@50": [
+      true,
+      false
+    ],
+    "support-30255@50": [
+      true,
+      false
+    ],
+    "support-30256@30": [
+      true,
+      false
+    ],
+    "support-30259@50": [
+      true,
+      false
+    ],
+    "support-30260@50": [
+      true,
+      false
+    ],
+    "tosen-jordan-in-my-way@50": [
+      false,
+      true
+    ],
+    "tucker-bryne-instinct@50": [
+      true,
+      false
+    ],
+    "support-30136@50": [
+      true,
+      false
+    ],
+    "support-30187@30": [
+      true,
+      false
+    ]
+  },
+  "revision": 8
+}

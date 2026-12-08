@@ -1,0 +1,59 @@
+{
+  "card_id": "support-30121",
+  "card_title_ja": "[U & Me]",
+  "source_urls": [
+    "https://gametora.com/zh-tw/umamusume/supports/30121-mihono-bourbon",
+    "https://gametora.com/ja/umamusume/supports/30121-mihono-bourbon"
+  ],
+  "source_notes": [
+    "美浦波旁 SSR [U & Me]，本次目标档位 Lv50。GameTora 卡页内嵌 eventData.zh_tw 与 eventData.ja 的事件 ID、顺序、选项和效果已对照。",
+    "采用社区卡表基础效果。台服无人岛实机结算、事件触发时点及发生率未知。"
+  ],
+  "chain": [
+    {
+      "title": "重新執行工作",
+      "title_ja": "タスクを再実行します。",
+      "gametora_event_id": 770,
+      "choices": [
+        {"label": "答应帮忙", "effect": {"hp": 5, "mood": 1, "card_bond": 5}},
+        {"label": "马上出发", "effect": {"hint": ["急ぎ足", 1], "card_bond": 5, "stats": [10, 0, 0, 0, 0]}}
+      ]
+    },
+    {
+      "title": "共同要素是……？",
+      "title_ja": "共通項は……？",
+      "gametora_event_id": 771,
+      "choices": [
+        {"label": "无选项", "effect": {"pt": 15, "card_bond": 5, "stats": [10, 0, 0, 0, 0]}}
+      ]
+    },
+    {
+      "title": "粉絲感謝企畫抽獎會！",
+      "title_ja": "ファン感謝企画抽選会！",
+      "gametora_event_id": 772,
+      "choices": [
+        {"label": "无选项", "effect": {"hint": ["突破者", 1], "card_bond": 5, "stats": [10, 0, 0, 0, 0]}}
+      ]
+    }
+  ],
+  "random": [
+    {
+      "title": "不可危及他人",
+      "title_ja": "他人に危害を及ぼしてはならない",
+      "gametora_event_id": 59,
+      "choices": [
+        {"label": "关注器具重量", "effect": {"hp": -10, "card_bond": 5, "stats": [0, 5, 15, 0, 0]}},
+        {"label": "提醒夜间噪音", "effect": {"hp": 10, "card_bond": 5, "stats": [0, 0, 0, 0, 5]}}
+      ]
+    },
+    {
+      "title": "不可違反命令",
+      "title_ja": "命令は守らなければならない",
+      "gametora_event_id": 60,
+      "choices": [
+        {"label": "开店前等候", "effect": {"hint": ["集中力", 1], "card_bond": 5}},
+        {"label": "午休时冲刺", "effect": {"pt": 15, "card_bond": 5, "stats": [10, 0, 0, 0, 0]}}
+      ]
+    }
+  ]
+}

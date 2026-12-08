@@ -1,0 +1,60 @@
+{
+  "card_id": "support-30007",
+  "card_title_ja": "[パッションチャンピオーナ！]",
+  "source_urls": [
+    "https://gametora.com/zh-tw/umamusume/supports/30007-el-condor-pasa",
+    "https://gametora.com/ja/umamusume/supports/30007-el-condor-pasa"
+  ],
+  "source_notes": [
+    "神鷹 SSR [パッションチャンピオーナ！]，本次目标档位 Lv30。GameTora 卡页内嵌 eventData.zh_tw 与 eventData.ja 的事件 ID、顺序、选项和效果已对照。",
+    "连续第一、三段采用现行事件表；GameTora 的 pre_first_anni 历史效果仅对应旧版本。第二段下选项结算后中止连续事件。",
+    "采用社区卡表基础效果。台服无人岛实机结算、事件触发时点及发生率未知。"
+  ],
+  "chain": [
+    {
+      "title": "世界級的……！？",
+      "title_ja": "世界級の……！？",
+      "gametora_event_id": 491,
+      "choices": [
+        {"label": "无选项", "effect": {"card_bond": 5, "stats": [0, 0, 10, 10, 0]}}
+      ]
+    },
+    {
+      "title": "重要的是湯頭！！",
+      "title_ja": "ダシが重要！！",
+      "gametora_event_id": 492,
+      "choices": [
+        {"label": "保留原味", "effect": {"hp": 30, "card_bond": 5}},
+        {"label": "改进做法", "effect": {"hint": ["スタミナキープ", 1], "card_bond": 5, "end_chain": true}}
+      ]
+    },
+    {
+      "title": "女子摔角選手．神鷹！！",
+      "title_ja": "ルチャドーラ・エル！！",
+      "gametora_event_id": 493,
+      "choices": [
+        {"label": "无选项", "effect": {"hint": ["致胜曲调", 2], "stats": [0, 0, 15, 0, 0]}}
+      ]
+    }
+  ],
+  "random": [
+    {
+      "title": "熊熊燃燒．Fire！",
+      "title_ja": "メラメラ・ファイアー！",
+      "gametora_event_id": 21,
+      "choices": [
+        {"label": "吃耐力套餐", "effect": {"card_bond": 5, "stats": [0, 10, 0, 0, 0]}},
+        {"label": "拉轮胎冲刺", "effect": {"hp": -10, "card_bond": 5, "stats": [0, 0, 20, 0, 0]}}
+      ]
+    },
+    {
+      "title": "Secret note！",
+      "title_ja": "シークレット・ノート！",
+      "gametora_event_id": 22,
+      "choices": [
+        {"label": "力量训练", "effect": {"card_bond": 5, "stats": [0, 0, 10, 0, 0]}},
+        {"label": "晴天跑法", "effect": {"hint": ["晴天○", 1], "card_bond": 5}}
+      ]
+    }
+  ]
+}

@@ -1,0 +1,299 @@
+{
+  "ability_value_source_sha256": "f69035a0bd25c3aeb98ec2036f9e1cdf69234f96840bf04564563c571858e430",
+  "alpha_ids": [
+    101331,
+    201323,
+    202522,
+    202532,
+    202551,
+    202552,
+    202602,
+    202652,
+    202661,
+    202662,
+    202711,
+    202712,
+    202742,
+    202762,
+    202802,
+    202981,
+    202982,
+    203052,
+    203112,
+    203121,
+    203122,
+    203172,
+    203222,
+    203232,
+    203242,
+    203361,
+    203362,
+    203421,
+    203422,
+    203441,
+    203442,
+    203472,
+    203502,
+    203642,
+    203651,
+    203652,
+    203661,
+    210361,
+    210362,
+    411011,
+    411021,
+    901331,
+    910321,
+    113301111,
+    113301211
+  ],
+  "alpha_origin": "https://raw.githubusercontent.com/alpha123/uma-skill-tools/8b3f5e27e939e77431679876403d3fb2f0709e2a/data/skill_data.json",
+  "alpha_sha256": "a6ff8655cf64558334a0f1293da4212094f47519cb34dc93fa875d7ffe24b046",
+  "community_patch": {
+    "sha256": "e4c1dd30f5cdb21633e521a9a68c5607578d49bb3f5e9746fd98fbe55860312f",
+    "sources": {
+      "src/sim/record.rs": {
+        "after": "e81af66e1425f4362c5e37760cc9d39c92b55f758dfd9ea905a31e324180aef3",
+        "before": "dd0147a969e60e36a5290a497e4be46305cc4942589aed06af03b2caeb2f8283"
+      },
+      "src/sim/skill/trigger/kind.rs": {
+        "after": "2f2830ea49bad26e01599d8bd7fdbca0bf52a978309f8437f148a6fb82b7c3dc",
+        "before": "877a3f606f81154f3bc56f7a700181d7d68f76604bf1a34896c91e9328246240"
+      },
+      "src/sim/skill/trigger/window.rs": {
+        "after": "552adf0e531c92b6e2cafadd347d30a698f069d5db9d1114296fcfb606d30734",
+        "before": "b815d981c9db707220f73c98a1675c511a209463f237ffd9bcfe0bcafaafdbaf"
+      }
+    }
+  },
+  "data_origin": "https://raw.githubusercontent.com/kachi-dev/uma-race-simulator/83b3ae13f54fceecbc69e45347176986e3cf074a/data/",
+  "engine_revision": "83b3ae13f54fceecbc69e45347176986e3cf074a",
+  "files": {
+    "alpha_selected.json": "3f50411202dda11743eae810a834fdf5b56b5e4645acc064adfc2b026bd75dda",
+    "courseeventparam/10606.json": "b1e53bba15fef80d2f1c2b1acf58d6eff82d99d9ccc14daa04fe2183d37f748f",
+    "coursepath/an_pos_race10006_00_2400_00_0_0.json": "ad267c37593967e428245431bb203f27a53c781a6abd7b8031ba65207d6defe6",
+    "coursepath/an_pos_race10006_01_0000_00_0_0.json": "5ca1d785440d95112e717e6d91fc40e04cc784f94758990e33c02539f51450d8",
+    "master_sim.db": "091045a8861278eaac76eeab05fb5f2aaf32c0c563232558860c86d25bb73835",
+    "race_paramdefine.json": "05ab581a4ad1efc0a65d7454b009fa18eac3bf1efac5092edf9d3c3791a9a561",
+    "tw/catalog.json": "07ab8c226fb7d9f28f16881458cdd995e9af420967a9fa9c637b3727e6ec5355",
+    "tw/master_sim.db": "75f1a496cb9a3db9a8df5369089294961b16c7b9e6ea1b250976e8337a8b94f0"
+  },
+  "jp_scaling_diagnostics": {
+    "101071": {
+      "applied_usage_multiplier": 1.0,
+      "detail": 1,
+      "exact_diagnostic": "skill_value_usage:25",
+      "jp_bundled_raw_value": 2500,
+      "jp_revision": "7bb6298a43ac9a8247c1602dacccf99c45921200",
+      "jp_table": null,
+      "local_execution": "tw_raw_level_scaled_base",
+      "scenario_data_kind": null,
+      "skill_id": 101071,
+      "slot": 1,
+      "status": "jp_exact_unsupported_usage",
+      "tw_dynamic_verified": false,
+      "tw_raw_value": 2500,
+      "usage": 25
+    },
+    "101321": {
+      "applied_usage_multiplier": 1.0,
+      "detail": 1,
+      "exact_diagnostic": "skill_value_usage:30",
+      "jp_bundled_raw_value": 1500,
+      "jp_revision": "7bb6298a43ac9a8247c1602dacccf99c45921200",
+      "jp_table": null,
+      "local_execution": "tw_raw_level_scaled_base",
+      "scenario_data_kind": null,
+      "skill_id": 101321,
+      "slot": 1,
+      "status": "jp_exact_unsupported_usage",
+      "tw_dynamic_verified": false,
+      "tw_raw_value": 1500,
+      "usage": 30
+    },
+    "210291": {
+      "applied_usage_multiplier": 1.0,
+      "detail": 1,
+      "exact_diagnostic": "skill_value_usage:24",
+      "jp_bundled_raw_value": 4200,
+      "jp_revision": "7bb6298a43ac9a8247c1602dacccf99c45921200",
+      "jp_table": null,
+      "local_execution": "tw_raw_level_scaled_base",
+      "scenario_data_kind": null,
+      "skill_id": 210291,
+      "slot": 1,
+      "status": "jp_exact_unsupported_usage",
+      "tw_dynamic_verified": false,
+      "tw_raw_value": 3500,
+      "usage": 24
+    },
+    "210301": {
+      "applied_usage_multiplier": 1.0,
+      "detail": 1,
+      "exact_diagnostic": "skill_value_usage:26",
+      "jp_bundled_raw_value": 3500,
+      "jp_revision": "7bb6298a43ac9a8247c1602dacccf99c45921200",
+      "jp_table": null,
+      "local_execution": "tw_raw_level_scaled_base",
+      "scenario_data_kind": null,
+      "skill_id": 210301,
+      "slot": 1,
+      "status": "jp_exact_unsupported_usage",
+      "tw_dynamic_verified": false,
+      "tw_raw_value": 3500,
+      "usage": 26
+    },
+    "210321": {
+      "applied_usage_multiplier": 1.0,
+      "detail": 1,
+      "exact_diagnostic": null,
+      "jp_bundled_raw_value": 3500,
+      "jp_revision": "7bb6298a43ac9a8247c1602dacccf99c45921200",
+      "jp_table": "Skill.CookCookingPtCoefArray",
+      "local_execution": "tw_raw_level_scaled_base",
+      "scenario_data_kind": 8001,
+      "skill_id": 210321,
+      "slot": 1,
+      "status": "jp_table_missing",
+      "tw_dynamic_verified": false,
+      "tw_raw_value": 3500,
+      "usage": 27
+    },
+    "210341": {
+      "applied_usage_multiplier": 1.0,
+      "detail": 1,
+      "exact_diagnostic": "skill_value_usage:28",
+      "jp_bundled_raw_value": 3500,
+      "jp_revision": "7bb6298a43ac9a8247c1602dacccf99c45921200",
+      "jp_table": null,
+      "local_execution": "tw_raw_level_scaled_base",
+      "scenario_data_kind": null,
+      "skill_id": 210341,
+      "slot": 1,
+      "status": "jp_exact_unsupported_usage",
+      "tw_dynamic_verified": false,
+      "tw_raw_value": 3500,
+      "usage": 28
+    },
+    "210361": {
+      "applied_usage_multiplier": 1.0,
+      "detail": 1,
+      "exact_diagnostic": null,
+      "jp_bundled_raw_value": 3500,
+      "jp_revision": "7bb6298a43ac9a8247c1602dacccf99c45921200",
+      "jp_table": "Skill.PioneerTotalPointCoefArray",
+      "local_execution": "tw_raw_level_scaled_base",
+      "scenario_data_kind": 11001,
+      "skill_id": 210361,
+      "slot": 1,
+      "status": "jp_table_missing",
+      "tw_dynamic_verified": false,
+      "tw_raw_value": 3500,
+      "usage": 31
+    }
+  },
+  "jp_scaling_revision": "7bb6298a43ac9a8247c1602dacccf99c45921200",
+  "tw_skill_schema": 1,
+  "wiki_scaling": {
+    "rules": [
+      {
+        "ability_type": 27,
+        "counter_field": "overseas_aptitude_levels",
+        "detail": 1,
+        "scenario_data_kind": null,
+        "skill_id": 210291,
+        "slot": 1,
+        "source_url": "https://wiki.biligame.com/umamusume/繁/最高峰的夢想",
+        "tiers": [
+          [
+            0,
+            1.0
+          ],
+          [
+            10,
+            1.1
+          ],
+          [
+            20,
+            1.2
+          ]
+        ],
+        "usage": 24
+      },
+      {
+        "ability_type": 27,
+        "counter_field": "uaf_final_wins",
+        "detail": 1,
+        "scenario_data_kind": null,
+        "skill_id": 210301,
+        "slot": 1,
+        "source_url": "https://wiki.biligame.com/umamusume/繁/熾烈的閃耀光輝！",
+        "tiers": [
+          [
+            0,
+            1.0
+          ],
+          [
+            10,
+            1.1
+          ],
+          [
+            15,
+            1.2
+          ]
+        ],
+        "usage": 26
+      },
+      {
+        "ability_type": 22,
+        "counter_field": null,
+        "detail": 1,
+        "scenario_data_kind": 8001,
+        "skill_id": 210321,
+        "slot": 1,
+        "source_url": "https://wiki.biligame.com/umamusume/繁/我們走上的旅程",
+        "tiers": [
+          [
+            0,
+            1.0
+          ],
+          [
+            10000,
+            1.1
+          ],
+          [
+            16000,
+            1.2
+          ]
+        ],
+        "usage": 27
+      },
+      {
+        "ability_type": 27,
+        "counter_field": null,
+        "detail": 1,
+        "revision": 144346,
+        "scenario_data_kind": 11001,
+        "skill_id": 210361,
+        "slot": 1,
+        "source_url": "https://wiki.biligame.com/umamusume/繁/本能的橋樑",
+        "tiers": [
+          [
+            0,
+            1.0
+          ],
+          [
+            2500,
+            1.1
+          ],
+          [
+            3500,
+            1.2
+          ]
+        ],
+        "usage": 31
+      }
+    ]
+  },
+  "wiki_scaling_source_sha256": "e26c7b6c72ca53dd5eb61f2ce3e332a47bee6f2b6cb6c66c0cda802ca86eb6e4"
+}

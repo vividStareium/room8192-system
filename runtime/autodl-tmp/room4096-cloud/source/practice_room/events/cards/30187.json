@@ -1,0 +1,193 @@
+{
+  "card_id": "support-30187",
+  "card_title_ja": "[只、君臨す。]",
+  "source_urls": [
+    "https://gametora.com/zh-tw/umamusume/supports/30187-orfevre",
+    "https://gametora.com/ja/umamusume/supports/30187-orfevre"
+  ],
+  "source_notes": [
+    "繁中和日文卡頁的事件 ID、選項及效果逐項相符。第三段兩種結果的實際概率未知，沿用練習房未加權分支的抽樣方式。"
+  ],
+  "chain": [
+    {
+      "title": "王的氣質",
+      "title_ja": "王の気稟",
+      "gametora_event_id": 995,
+      "choices": [
+        {
+          "label": "驚人的鬥志",
+          "effect": {
+            "mood": 1,
+            "stats": [
+              3,
+              3,
+              3,
+              3,
+              3
+            ],
+            "card_bond": 10
+          }
+        },
+        {
+          "label": "真有說服力",
+          "effect": {
+            "hp": 15,
+            "pt": 10,
+            "card_bond": 5
+          }
+        }
+      ]
+    },
+    {
+      "title": "王的命令",
+      "title_ja": "王の下知",
+      "gametora_event_id": 996,
+      "choices": [
+        {
+          "label": "能說說那本書的內容嗎？",
+          "effect": {
+            "stats": [
+              0,
+              0,
+              0,
+              20,
+              0
+            ],
+            "hint": [
+              "快速",
+              1
+            ],
+            "card_bond": 5
+          }
+        },
+        {
+          "label": "謝謝，今天受教了",
+          "effect": {
+            "stats": [
+              3,
+              3,
+              3,
+              3,
+              3
+            ],
+            "hint": [
+              "神速",
+              1
+            ],
+            "card_bond": 5,
+            "end_chain": true
+          }
+        }
+      ]
+    },
+    {
+      "title": "王的天資",
+      "title_ja": "王の天資",
+      "gametora_event_id": 997,
+      "choices": [
+        {
+          "label": "無選項",
+          "effect": {},
+          "outcome_kind": "random",
+          "outcomes": [
+            {
+              "label": "較佳結果",
+              "effect": {
+                "stats": [
+                  7,
+                  7,
+                  7,
+                  7,
+                  7
+                ],
+                "pt": 15,
+                "hint": [
+                  "神速",
+                  3
+                ],
+                "card_bond": 5
+              }
+            },
+            {
+              "label": "普通結果",
+              "effect": {
+                "stats": [
+                  5,
+                  5,
+                  5,
+                  5,
+                  5
+                ],
+                "pt": 10,
+                "hint": [
+                  "神速",
+                  2
+                ],
+                "card_bond": 5
+              }
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "random": [
+    {
+      "title": "王的讚揚",
+      "title_ja": "王の賞詞",
+      "gametora_event_id": 191,
+      "choices": [
+        {
+          "label": "想讓下一個人用得順手",
+          "effect": {
+            "stats": [
+              20,
+              0,
+              0,
+              0,
+              0
+            ],
+            "card_bond": 5
+          }
+        },
+        {
+          "label": "想把清掃做得徹底",
+          "effect": {
+            "stats": [
+              0,
+              20,
+              0,
+              0,
+              0
+            ],
+            "card_bond": 5
+          }
+        }
+      ]
+    },
+    {
+      "title": "王的霸道",
+      "title_ja": "王の覇道",
+      "gametora_event_id": 192,
+      "choices": [
+        {
+          "label": "得從中吸取教訓",
+          "effect": {
+            "hp": 30,
+            "card_bond": 5
+          }
+        },
+        {
+          "label": "這真是破天荒啊",
+          "effect": {
+            "hint": [
+              "破格",
+              1
+            ],
+            "card_bond": 5
+          }
+        }
+      ]
+    }
+  ]
+}

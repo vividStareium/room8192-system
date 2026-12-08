@@ -1,0 +1,148 @@
+{
+  "card_id": "support-30136",
+  "card_title_ja": "[Unyielding resolve]",
+  "source_urls": [
+    "https://gametora.com/zh-tw/umamusume/supports/30136-symboli-kris-s",
+    "https://gametora.com/ja/umamusume/supports/30136-symboli-kris-s"
+  ],
+  "source_notes": [
+    "Matching event IDs, choices and effects in the Traditional Chinese and Japanese card data."
+  ],
+  "chain": [
+    {
+      "title": "特雷森學園奇妙的日常生活",
+      "title_ja": "トレセン学園の奇妙な日常",
+      "gametora_event_id": 851,
+      "choices": [
+        {
+          "label": "你是個好學姊",
+          "effect": {
+            "hp": 10,
+            "card_bond": 5
+          }
+        },
+        {
+          "label": "你真會照應人",
+          "effect": {
+            "stats": [
+              0,
+              5,
+              0,
+              10,
+              0
+            ],
+            "card_bond": 5
+          }
+        }
+      ]
+    },
+    {
+      "title": "特雷森學園的非凡生活",
+      "title_ja": "トレセン学園の非日常",
+      "gametora_event_id": 852,
+      "choices": [
+        {
+          "label": "無選項",
+          "effect": {
+            "stats": [
+              0,
+              7,
+              0,
+              7,
+              0
+            ],
+            "hint": [
+              "鹰眼",
+              1
+            ],
+            "card_bond": 5
+          }
+        }
+      ]
+    },
+    {
+      "title": "歡迎來到特雷森學園",
+      "title_ja": "ようこそトレセン学園へ",
+      "gametora_event_id": 853,
+      "choices": [
+        {
+          "label": "無選項",
+          "effect": {
+            "stats": [
+              0,
+              7,
+              0,
+              7,
+              0
+            ],
+            "pt": 10,
+            "hint": [
+              "气势如虹",
+              1
+            ],
+            "card_bond": 5
+          }
+        }
+      ]
+    }
+  ],
+  "random": [
+    {
+      "title": "專家的心境",
+      "title_ja": "仕事人の心情",
+      "gametora_event_id": 157,
+      "choices": [
+        {
+          "label": "一直都不放棄呢",
+          "effect": {
+            "stats": [
+              0,
+              0,
+              0,
+              25,
+              0
+            ],
+            "card_bond": 5
+          }
+        },
+        {
+          "label": "打起精神來吧",
+          "effect": {
+            "hp": 15,
+            "card_bond": 5
+          }
+        }
+      ]
+    },
+    {
+      "title": "專家的心態",
+      "title_ja": "仕事人の心得",
+      "gametora_event_id": 158,
+      "choices": [
+        {
+          "label": "體力真驚人",
+          "effect": {
+            "stats": [
+              0,
+              15,
+              0,
+              0,
+              0
+            ],
+            "card_bond": 5
+          }
+        },
+        {
+          "label": "連陰天用的洗髮精都有嗎？",
+          "effect": {
+            "hint": [
+              "阴天○",
+              1
+            ],
+            "card_bond": 5
+          }
+        }
+      ]
+    }
+  ]
+}

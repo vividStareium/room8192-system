@@ -1,0 +1,1895 @@
+{
+  "schema": "japan-cup-six-card-skill-audit/v1",
+  "local_git_base": "2fd45eb654c07a17dded0ca97d5216b0c826d04a",
+  "native_sha256": "4e96ded55654dbaf3dc35c6f7e2978b98388ce859fe1a46822729e0cfc65af70",
+  "data_manifest_sha256": "45596e29dce3ddd1773dd2f052ab059accdbc1819cdc05e9671f3f1d98fb38ad",
+  "native_window_patch_sha256": "e4c1dd30f5cdb21633e521a9a68c5607578d49bb3f5e9746fd98fbe55860312f",
+  "mapper_sha256": "eb4dffb5648f0a645f612fc2272584acd3dc342487eda1dc0398539bf8fbab83",
+  "race_seeds": [
+    240001,
+    240036
+  ],
+  "gate_schedule_sha256": "c10cf5c04d45742ca71c44ad84d07b74d00ba150023e4d5a8377438a5305b081",
+  "catalog": {
+    "engine_revision": "83b3ae13f54fceecbc69e45347176986e3cf074a",
+    "global_count": 752,
+    "global_db_sha256": "091045a8861278eaac76eeab05fb5f2aaf32c0c563232558860c86d25bb73835",
+    "alpha_origin": "https://raw.githubusercontent.com/alpha123/uma-skill-tools/8b3f5e27e939e77431679876403d3fb2f0709e2a/data/skill_data.json",
+    "alpha_origin_sha256": "a6ff8655cf64558334a0f1293da4212094f47519cb34dc93fa875d7ffe24b046",
+    "alpha_subset_sha256": "c8d28cec6d0a852e448b25ad8a542b52b8cc5f415ce8b53fcefbded692402962",
+    "alpha_ids": [
+      101331,
+      201323,
+      202522,
+      202532,
+      202551,
+      202552,
+      202711,
+      202712,
+      202981,
+      202982,
+      203112,
+      203121,
+      203122,
+      203222,
+      203232,
+      203242,
+      203361,
+      203362,
+      203421,
+      203422,
+      203441,
+      203442,
+      203472,
+      203502,
+      203642,
+      203652,
+      203661,
+      210361,
+      210362,
+      901331,
+      113301111,
+      113301211
+    ],
+    "native_admitted_count": 780,
+    "partial_ids": [
+      101331
+    ]
+  },
+  "sources": {
+    "identity": "skill_prices.BWIKI_ROWS, BWIKI_JP_ROWS, BWIKI_VERIFIED_PREDECESSORS, canonical_skill_name; engine.INHERITED_FIXED; evolution_rules.RULES",
+    "native": "https://github.com/kachi-dev/uma-race-simulator/tree/83b3ae13f54fceecbc69e45347176986e3cf074a",
+    "community_quarter": "https://github.com/alpha123/uma-skill-tools/blob/8b3f5e27e939e77431679876403d3fb2f0709e2a/ActivationConditions.ts#L860-L880",
+    "unique_duration": "https://umamusumelabo.com/chara_support/chrono_genesis",
+    "reproduce": "py -3.14 -B -S -X utf8 test_japan_cup_skills.py --audit"
+  },
+  "specimen": {
+    "seed": 81000,
+    "turn_policy": "V1",
+    "event_policy": "V2",
+    "facility": "old",
+    "final_shop": "old",
+    "known_total": 38608,
+    "stats": [
+      1850,
+      1402,
+      1364,
+      973,
+      1239
+    ],
+    "aptitudes": {
+      "草地": "A",
+      "沙地": "G",
+      "短距离": "G",
+      "一哩": "B",
+      "中距离": "A",
+      "长距离": "A",
+      "领头": "G",
+      "前列": "A",
+      "居中": "C",
+      "后追": "E"
+    },
+    "unique_level": 4,
+    "counts": {
+      "global": 18,
+      "approximate": 12,
+      "partial": 1,
+      "not_applicable": 1,
+      "replaced": 5,
+      "duplicate": 0,
+      "unknown_id": 0,
+      "identity_conflict": 0,
+      "missing_engine_data": 0,
+      "unsupported_effect": 0,
+      "unsupported_condition": 0,
+      "learned": 37,
+      "submitted": 31
+    },
+    "rows": [
+      {
+        "name": "Weaving History",
+        "id": 101331,
+        "level": 4,
+        "kind": "unique",
+        "status": "partial",
+        "reason": "本人固有按本赛道分支的基准8秒计自身速度；未实现42型对两项角色进化技的倍时",
+        "source": "alpha",
+        "activation_races": 36,
+        "span_races": 36
+      },
+      {
+        "name": "飞跃的预感（飛躍の予感）",
+        "id": 202982,
+        "level": 1,
+        "kind": "ordinary",
+        "status": "replaced",
+        "reason": "较高已学阶级或已结算进化取代此前置",
+        "source": "local_identity",
+        "superseded_by": 202981
+      },
+      {
+        "name": "超越憧憬（憧れを越えて）",
+        "id": 203442,
+        "level": 1,
+        "kind": "ordinary",
+        "status": "replaced",
+        "reason": "较高已学阶级或已结算进化取代此前置",
+        "source": "local_identity",
+        "superseded_by": 203441
+      },
+      {
+        "name": "前列直线○（先行直線○）",
+        "id": 201312,
+        "level": 1,
+        "kind": "ordinary",
+        "status": "global",
+        "reason": "固定 Global 定义，原生程序收录；实际发动由本场状态决定",
+        "source": "global",
+        "activation_races": 31,
+        "span_races": 31
+      },
+      {
+        "name": "中距離直線◯",
+        "id": 201102,
+        "level": 1,
+        "kind": "ordinary",
+        "status": "global",
+        "reason": "固定 Global 定义，原生程序收录；实际发动由本场状态决定",
+        "source": "global",
+        "activation_races": 34,
+        "span_races": 34
+      },
+      {
+        "name": "直线滑下",
+        "id": 201342,
+        "level": 1,
+        "kind": "ordinary",
+        "status": "global",
+        "reason": "固定 Global 定义，原生程序收录；实际发动由本场状态决定",
+        "source": "global",
+        "activation_races": 31,
+        "span_races": 31
+      },
+      {
+        "name": "先行コーナー◯",
+        "id": 201322,
+        "level": 1,
+        "kind": "ordinary",
+        "status": "global",
+        "reason": "固定 Global 定义，原生程序收录；实际发动由本场状态决定",
+        "source": "global",
+        "activation_races": 35,
+        "span_races": 35
+      },
+      {
+        "name": "良好场地○",
+        "id": 200152,
+        "level": 1,
+        "kind": "ordinary",
+        "status": "global",
+        "reason": "固定 Global 定义，原生程序收录；实际发动由本场状态决定",
+        "source": "global",
+        "activation_races": 36,
+        "span_races": 36
+      },
+      {
+        "name": "さらなる高みへ",
+        "id": 203122,
+        "level": 1,
+        "kind": "ordinary",
+        "status": "approximate",
+        "reason": "补充表按单次发动、常规优先级、无额外标签建模",
+        "source": "alpha",
+        "activation_races": 36,
+        "span_races": 36
+      },
+      {
+        "name": "快速",
+        "id": 202552,
+        "level": 1,
+        "kind": "ordinary",
+        "status": "approximate",
+        "reason": "补充表按单次发动、常规优先级、无额外标签建模",
+        "source": "alpha",
+        "activation_races": 35,
+        "span_races": 35
+      },
+      {
+        "name": "尻尾上がり",
+        "id": 201611,
+        "level": 1,
+        "kind": "ordinary",
+        "status": "replaced",
+        "reason": "较高已学阶级或已结算进化取代此前置",
+        "source": "local_identity",
+        "superseded_by": 201612
+      },
+      {
+        "name": "直线回复",
+        "id": 200382,
+        "level": 1,
+        "kind": "ordinary",
+        "status": "global",
+        "reason": "固定 Global 定义，原生程序收录；实际发动由本场状态决定",
+        "source": "global",
+        "activation_races": 36,
+        "span_races": 36
+      },
+      {
+        "name": "尾段加速",
+        "id": 200512,
+        "level": 1,
+        "kind": "ordinary",
+        "status": "replaced",
+        "reason": "较高已学阶级或已结算进化取代此前置",
+        "source": "local_identity",
+        "superseded_by": 200511
+      },
+      {
+        "name": "奔向梦想的舞台",
+        "id": 203441,
+        "level": 1,
+        "kind": "ordinary",
+        "status": "approximate",
+        "reason": "补充表按单次发动、常规优先级、无额外标签建模；东京2400米按公开社区阶段窗近似终盘初段的前四分之一，逐场判定实际发动",
+        "source": "alpha",
+        "activation_races": 33,
+        "span_races": 33
+      },
+      {
+        "name": "全身全霊",
+        "id": 200511,
+        "level": 1,
+        "kind": "ordinary",
+        "status": "global",
+        "reason": "固定 Global 定义，原生程序收录；实际发动由本场状态决定",
+        "source": "global",
+        "activation_races": 34,
+        "span_races": 34
+      },
+      {
+        "name": "スタミナキープ",
+        "id": 200562,
+        "level": 1,
+        "kind": "ordinary",
+        "status": "global",
+        "reason": "固定 Global 定义，原生程序收录；实际发动由本场状态决定",
+        "source": "global",
+        "activation_races": 34,
+        "span_races": 34
+      },
+      {
+        "name": "みなぎる闘志",
+        "id": 203472,
+        "level": 1,
+        "kind": "ordinary",
+        "status": "approximate",
+        "reason": "补充表按单次发动、常规优先级、无额外标签建模",
+        "source": "alpha",
+        "activation_races": 0,
+        "span_races": 0
+      },
+      {
+        "name": "开端",
+        "id": 203242,
+        "level": 1,
+        "kind": "ordinary",
+        "status": "approximate",
+        "reason": "补充表按单次发动、常规优先级、无额外标签建模",
+        "source": "alpha",
+        "activation_races": 31,
+        "span_races": 31
+      },
+      {
+        "name": "加速步调",
+        "id": 200462,
+        "level": 1,
+        "kind": "ordinary",
+        "status": "global",
+        "reason": "固定 Global 定义，原生程序收录；实际发动由本场状态决定",
+        "source": "global",
+        "activation_races": 34,
+        "span_races": 34
+      },
+      {
+        "name": "尾巴跃龙门",
+        "id": 201612,
+        "level": 1,
+        "kind": "ordinary",
+        "status": "global",
+        "reason": "固定 Global 定义，原生程序收录；实际发动由本场状态决定",
+        "source": "global",
+        "activation_races": 31,
+        "span_races": 31
+      },
+      {
+        "name": "流星一瞬",
+        "id": 202981,
+        "level": 1,
+        "kind": "ordinary",
+        "status": "approximate",
+        "reason": "补充表按单次发动、常规优先级、无额外标签建模",
+        "source": "alpha",
+        "activation_races": 35,
+        "span_races": 35
+      },
+      {
+        "name": "喜爱赛马娘",
+        "id": 201591,
+        "level": 1,
+        "kind": "ordinary",
+        "status": "global",
+        "reason": "固定 Global 定义，原生程序收录；实际发动由本场状态决定",
+        "source": "global",
+        "activation_races": 33,
+        "span_races": 33
+      },
+      {
+        "name": "活路を拓く！",
+        "id": 203652,
+        "level": 1,
+        "kind": "ordinary",
+        "status": "approximate",
+        "reason": "补充表按单次发动、常规优先级、无额外标签建模",
+        "source": "alpha",
+        "activation_races": 35,
+        "span_races": 35
+      },
+      {
+        "name": "アグレッシブ",
+        "id": 203222,
+        "level": 1,
+        "kind": "ordinary",
+        "status": "approximate",
+        "reason": "补充表按单次发动、常规优先级、无额外标签建模",
+        "source": "alpha",
+        "activation_races": 34,
+        "span_races": 34
+      },
+      {
+        "name": "秋ウマ娘◯",
+        "id": 200192,
+        "level": 1,
+        "kind": "ordinary",
+        "status": "global",
+        "reason": "固定 Global 定义，原生程序收录；实际发动由本场状态决定",
+        "source": "global",
+        "activation_races": 36,
+        "span_races": 36
+      },
+      {
+        "name": "春赛马娘○",
+        "id": 200172,
+        "level": 1,
+        "kind": "ordinary",
+        "status": "not_applicable",
+        "reason": "至少一个固定杯赛条件排除了每条发动分支",
+        "source": "global"
+      },
+      {
+        "name": "滑流",
+        "id": 201651,
+        "level": 1,
+        "kind": "ordinary",
+        "status": "global",
+        "reason": "固定 Global 定义，原生程序收录；实际发动由本场状态决定",
+        "source": "global",
+        "activation_races": 23,
+        "span_races": 23
+      },
+      {
+        "name": "相信自己",
+        "id": 203422,
+        "level": 1,
+        "kind": "ordinary",
+        "status": "approximate",
+        "reason": "补充表按单次发动、常规优先级、无额外标签建模",
+        "source": "alpha",
+        "activation_races": 28,
+        "span_races": 28
+      },
+      {
+        "name": "会心の一歩",
+        "id": 202712,
+        "level": 1,
+        "kind": "ordinary",
+        "status": "approximate",
+        "reason": "补充表按单次发动、常规优先级、无额外标签建模",
+        "source": "alpha",
+        "activation_races": 32,
+        "span_races": 32
+      },
+      {
+        "name": "あるがままに",
+        "id": 210362,
+        "level": 1,
+        "kind": "ordinary",
+        "status": "replaced",
+        "reason": "较高已学阶级或已结算进化取代此前置",
+        "source": "local_identity",
+        "superseded_by": 210361
+      },
+      {
+        "name": "本能の架け橋",
+        "id": 210361,
+        "level": 1,
+        "kind": "ordinary",
+        "status": "approximate",
+        "reason": "补充表按单次发动、常规优先级、无额外标签建模；本赛道以剩余距离不超过525米近似最后直线",
+        "source": "alpha",
+        "activation_races": 33,
+        "span_races": 33
+      },
+      {
+        "name": "混战冷静",
+        "id": 200482,
+        "level": 1,
+        "kind": "ordinary",
+        "status": "global",
+        "reason": "固定 Global 定义，原生程序收录；实际发动由本场状态决定",
+        "source": "global",
+        "activation_races": 17,
+        "span_races": 17
+      },
+      {
+        "name": "下坡灵巧",
+        "id": 202172,
+        "level": 1,
+        "kind": "ordinary",
+        "status": "global",
+        "reason": "固定 Global 定义，原生程序收录；实际发动由本场状态决定",
+        "source": "global",
+        "activation_races": 31,
+        "span_races": 31
+      },
+      {
+        "name": "咬住不放",
+        "id": 202472,
+        "level": 1,
+        "kind": "ordinary",
+        "status": "global",
+        "reason": "固定 Global 定义，原生程序收录；实际发动由本场状态决定",
+        "source": "global",
+        "activation_races": 28,
+        "span_races": 28
+      },
+      {
+        "name": "光明",
+        "id": 203642,
+        "level": 1,
+        "kind": "ordinary",
+        "status": "approximate",
+        "reason": "补充表按单次发动、常规优先级、无额外标签建模",
+        "source": "alpha",
+        "activation_races": 34,
+        "span_races": 34
+      },
+      {
+        "name": "垂れウマ回避",
+        "id": 200492,
+        "level": 1,
+        "kind": "ordinary",
+        "status": "global",
+        "reason": "固定 Global 定义，原生程序收录；实际发动由本场状态决定",
+        "source": "global",
+        "activation_races": 2,
+        "span_races": 2
+      },
+      {
+        "name": "惠福的船歌",
+        "id": 910151,
+        "level": 1,
+        "kind": "inherited",
+        "status": "global",
+        "reason": "固定 Global 定义，原生程序收录；实际发动由本场状态决定",
+        "source": "global",
+        "activation_races": 34,
+        "span_races": 34
+      }
+    ],
+    "mean_raw_seconds": 115.37366104125977,
+    "mean_display_seconds": 141.6441362169054
+  },
+  "source_purchase_coverage": {
+    "source": "models/island-six-planning-v3-evaluation.json",
+    "sha256": "22a66bb3a19629953f2f708b5df345875046d50271be5793466a4e260033e2ed",
+    "arm": "old_new",
+    "products": 32,
+    "total_purchases": 1071,
+    "distinct_names": 79,
+    "unique_name_global_intersection": [
+      200022,
+      200032,
+      200132,
+      200152,
+      200172,
+      200192,
+      200302,
+      200332,
+      200362,
+      200382,
+      200461,
+      200462,
+      200481,
+      200482,
+      200492,
+      200502,
+      200511,
+      200512,
+      200532,
+      200542,
+      200562,
+      200572,
+      200582,
+      200722,
+      200881,
+      201032,
+      201102,
+      201111,
+      201112,
+      201113,
+      201322,
+      201342,
+      201362,
+      201402,
+      201542,
+      201591,
+      201611,
+      201612,
+      201651,
+      201702,
+      202092,
+      202161,
+      202172,
+      202202,
+      202432,
+      202472,
+      210101
+    ],
+    "unique_name_supplement_intersection": [
+      202522,
+      202532,
+      202551,
+      202552,
+      202712,
+      202981,
+      203112,
+      203122,
+      203222,
+      203232,
+      203242,
+      203361,
+      203362,
+      203422,
+      203441,
+      203472,
+      203502,
+      203642,
+      203652,
+      210361,
+      210362
+    ],
+    "scope": "同名固有和继承版仅据购买回执无法区分；最终提交以成品继承记录为准。",
+    "remaining_example": {
+      "id": 203172,
+      "name": "切り替え上手",
+      "purchased_in": 22,
+      "note": "固定 Global 缺此行。公开 Alpha 表含两段联动：先发动21型效果，另一段依赖 is_activate_other_skill_detail，再加22型效果。当前小表没有这组已核验适配。"
+    },
+    "rows": [
+      {
+        "name": "あるがままに",
+        "purchased_in": 32,
+        "identity_ids": [
+          210362
+        ],
+        "replaced_in": 32,
+        "global_ids": [],
+        "alpha_ids": [
+          210362
+        ],
+        "native_class": "approximate",
+        "retained_purchase_count": 0
+      },
+      {
+        "name": "さらなる高みへ",
+        "purchased_in": 32,
+        "identity_ids": [
+          203122
+        ],
+        "replaced_in": 0,
+        "global_ids": [],
+        "alpha_ids": [
+          203122
+        ],
+        "native_class": "approximate",
+        "retained_purchase_count": 32
+      },
+      {
+        "name": "みなぎる闘志",
+        "purchased_in": 32,
+        "identity_ids": [
+          203472
+        ],
+        "replaced_in": 0,
+        "global_ids": [],
+        "alpha_ids": [
+          203472
+        ],
+        "native_class": "approximate",
+        "retained_purchase_count": 32
+      },
+      {
+        "name": "アグレッシブ",
+        "purchased_in": 32,
+        "identity_ids": [
+          203222
+        ],
+        "replaced_in": 0,
+        "global_ids": [],
+        "alpha_ids": [
+          203222
+        ],
+        "native_class": "approximate",
+        "retained_purchase_count": 32
+      },
+      {
+        "name": "先行コーナー◯",
+        "purchased_in": 32,
+        "identity_ids": [
+          201322
+        ],
+        "replaced_in": 0,
+        "global_ids": [
+          201322
+        ],
+        "alpha_ids": [],
+        "native_class": "global",
+        "retained_purchase_count": 32
+      },
+      {
+        "name": "全身全霊",
+        "purchased_in": 32,
+        "identity_ids": [
+          200511
+        ],
+        "replaced_in": 0,
+        "global_ids": [
+          200511
+        ],
+        "alpha_ids": [],
+        "native_class": "global",
+        "retained_purchase_count": 32
+      },
+      {
+        "name": "奔向梦想的舞台",
+        "purchased_in": 32,
+        "identity_ids": [
+          203441
+        ],
+        "replaced_in": 0,
+        "global_ids": [],
+        "alpha_ids": [
+          203441
+        ],
+        "native_class": "approximate",
+        "retained_purchase_count": 32
+      },
+      {
+        "name": "尻尾上がり",
+        "purchased_in": 32,
+        "identity_ids": [
+          201611
+        ],
+        "replaced_in": 32,
+        "global_ids": [
+          201611
+        ],
+        "alpha_ids": [],
+        "native_class": "global",
+        "retained_purchase_count": 0
+      },
+      {
+        "name": "尾巴跃龙门",
+        "purchased_in": 32,
+        "identity_ids": [
+          201612
+        ],
+        "replaced_in": 0,
+        "global_ids": [
+          201612
+        ],
+        "alpha_ids": [],
+        "native_class": "global",
+        "retained_purchase_count": 32
+      },
+      {
+        "name": "尾段加速",
+        "purchased_in": 32,
+        "identity_ids": [
+          200512
+        ],
+        "replaced_in": 32,
+        "global_ids": [
+          200512
+        ],
+        "alpha_ids": [],
+        "native_class": "global",
+        "retained_purchase_count": 0
+      },
+      {
+        "name": "本能の架け橋",
+        "purchased_in": 32,
+        "identity_ids": [
+          210361
+        ],
+        "replaced_in": 0,
+        "global_ids": [],
+        "alpha_ids": [
+          210361
+        ],
+        "native_class": "approximate",
+        "retained_purchase_count": 32
+      },
+      {
+        "name": "流星一瞬",
+        "purchased_in": 32,
+        "identity_ids": [
+          202981
+        ],
+        "replaced_in": 0,
+        "global_ids": [],
+        "alpha_ids": [
+          202981
+        ],
+        "native_class": "approximate",
+        "retained_purchase_count": 32
+      },
+      {
+        "name": "直线回复",
+        "purchased_in": 31,
+        "identity_ids": [
+          200382
+        ],
+        "replaced_in": 0,
+        "global_ids": [
+          200382
+        ],
+        "alpha_ids": [],
+        "native_class": "global",
+        "retained_purchase_count": 31
+      },
+      {
+        "name": "活路を拓く！",
+        "purchased_in": 29,
+        "identity_ids": [
+          203652
+        ],
+        "replaced_in": 6,
+        "global_ids": [],
+        "alpha_ids": [
+          203652
+        ],
+        "native_class": "approximate",
+        "retained_purchase_count": 23
+      },
+      {
+        "name": "光明",
+        "purchased_in": 28,
+        "identity_ids": [
+          203642
+        ],
+        "replaced_in": 0,
+        "global_ids": [],
+        "alpha_ids": [
+          203642
+        ],
+        "native_class": "approximate",
+        "retained_purchase_count": 28
+      },
+      {
+        "name": "会心の一歩",
+        "purchased_in": 27,
+        "identity_ids": [
+          202712
+        ],
+        "replaced_in": 0,
+        "global_ids": [],
+        "alpha_ids": [
+          202712
+        ],
+        "native_class": "approximate",
+        "retained_purchase_count": 27
+      },
+      {
+        "name": "スタミナキープ",
+        "purchased_in": 25,
+        "identity_ids": [
+          200562
+        ],
+        "replaced_in": 0,
+        "global_ids": [
+          200562
+        ],
+        "alpha_ids": [],
+        "native_class": "global",
+        "retained_purchase_count": 25
+      },
+      {
+        "name": "中距離直線◯",
+        "purchased_in": 25,
+        "identity_ids": [
+          201102
+        ],
+        "replaced_in": 0,
+        "global_ids": [
+          201102
+        ],
+        "alpha_ids": [],
+        "native_class": "global",
+        "retained_purchase_count": 25
+      },
+      {
+        "name": "开端",
+        "purchased_in": 25,
+        "identity_ids": [
+          203242
+        ],
+        "replaced_in": 0,
+        "global_ids": [],
+        "alpha_ids": [
+          203242
+        ],
+        "native_class": "approximate",
+        "retained_purchase_count": 25
+      },
+      {
+        "name": "咬住不放",
+        "purchased_in": 24,
+        "identity_ids": [
+          202472
+        ],
+        "replaced_in": 0,
+        "global_ids": [
+          202472
+        ],
+        "alpha_ids": [],
+        "native_class": "global",
+        "retained_purchase_count": 24
+      },
+      {
+        "name": "切り替え上手",
+        "purchased_in": 22,
+        "identity_ids": [
+          203172
+        ],
+        "replaced_in": 0,
+        "global_ids": [],
+        "alpha_ids": [],
+        "native_class": "missing_engine_data",
+        "retained_purchase_count": 22
+      },
+      {
+        "name": "主要距离○",
+        "purchased_in": 19,
+        "identity_ids": [
+          200132
+        ],
+        "replaced_in": 0,
+        "global_ids": [
+          200132
+        ],
+        "alpha_ids": [],
+        "native_class": "global",
+        "retained_purchase_count": 19
+      },
+      {
+        "name": "伏兵◯",
+        "purchased_in": 18,
+        "identity_ids": [
+          200302
+        ],
+        "replaced_in": 0,
+        "global_ids": [
+          200302
+        ],
+        "alpha_ids": [],
+        "native_class": "global",
+        "retained_purchase_count": 18
+      },
+      {
+        "name": "加速步调",
+        "purchased_in": 16,
+        "identity_ids": [
+          200462
+        ],
+        "replaced_in": 4,
+        "global_ids": [
+          200462
+        ],
+        "alpha_ids": [],
+        "native_class": "global",
+        "retained_purchase_count": 12
+      },
+      {
+        "name": "直线滑下",
+        "purchased_in": 16,
+        "identity_ids": [
+          201342
+        ],
+        "replaced_in": 0,
+        "global_ids": [
+          201342
+        ],
+        "alpha_ids": [],
+        "native_class": "global",
+        "retained_purchase_count": 16
+      },
+      {
+        "name": "混战冷静",
+        "purchased_in": 15,
+        "identity_ids": [
+          200482
+        ],
+        "replaced_in": 4,
+        "global_ids": [
+          200482
+        ],
+        "alpha_ids": [],
+        "native_class": "global",
+        "retained_purchase_count": 11
+      },
+      {
+        "name": "下坡灵巧",
+        "purchased_in": 14,
+        "identity_ids": [
+          202172
+        ],
+        "replaced_in": 0,
+        "global_ids": [
+          202172
+        ],
+        "alpha_ids": [],
+        "native_class": "global",
+        "retained_purchase_count": 14
+      },
+      {
+        "name": "优雅的步伐",
+        "purchased_in": 14,
+        "identity_ids": [
+          202532
+        ],
+        "replaced_in": 0,
+        "global_ids": [],
+        "alpha_ids": [
+          202532
+        ],
+        "native_class": "approximate",
+        "retained_purchase_count": 14
+      },
+      {
+        "name": "斗争心",
+        "purchased_in": 14,
+        "identity_ids": [
+          202092
+        ],
+        "replaced_in": 0,
+        "global_ids": [
+          202092
+        ],
+        "alpha_ids": [],
+        "native_class": "global",
+        "retained_purchase_count": 14
+      },
+      {
+        "name": "一步一步向前",
+        "purchased_in": 13,
+        "identity_ids": [
+          203362
+        ],
+        "replaced_in": 5,
+        "global_ids": [],
+        "alpha_ids": [
+          203362
+        ],
+        "native_class": "approximate",
+        "retained_purchase_count": 8
+      },
+      {
+        "name": "倾注一切",
+        "purchased_in": 13,
+        "identity_ids": [
+          201702
+        ],
+        "replaced_in": 0,
+        "global_ids": [
+          201702
+        ],
+        "alpha_ids": [],
+        "native_class": "global",
+        "retained_purchase_count": 13
+      },
+      {
+        "name": "惠福的船歌",
+        "purchased_in": 13,
+        "identity_ids": [
+          110151,
+          910151
+        ],
+        "replaced_in": 0,
+        "global_ids": [
+          110151,
+          910151
+        ],
+        "alpha_ids": [],
+        "native_class": "purchase_name_needs_owned_form"
+      },
+      {
+        "name": "努力不懈",
+        "purchased_in": 12,
+        "identity_ids": [
+          201402
+        ],
+        "replaced_in": 0,
+        "global_ids": [
+          201402
+        ],
+        "alpha_ids": [],
+        "native_class": "not_applicable",
+        "retained_purchase_count": 12
+      },
+      {
+        "name": "无与伦比",
+        "purchased_in": 12,
+        "identity_ids": [
+          203502
+        ],
+        "replaced_in": 0,
+        "global_ids": [],
+        "alpha_ids": [
+          203502
+        ],
+        "native_class": "approximate",
+        "retained_purchase_count": 12
+      },
+      {
+        "name": "春赛马娘○",
+        "purchased_in": 12,
+        "identity_ids": [
+          200172
+        ],
+        "replaced_in": 0,
+        "global_ids": [
+          200172
+        ],
+        "alpha_ids": [],
+        "native_class": "not_applicable",
+        "retained_purchase_count": 12
+      },
+      {
+        "name": "逸る足取り",
+        "purchased_in": 12,
+        "identity_ids": [
+          203232
+        ],
+        "replaced_in": 0,
+        "global_ids": [],
+        "alpha_ids": [
+          203232
+        ],
+        "native_class": "approximate",
+        "retained_purchase_count": 12
+      },
+      {
+        "name": "U=ma2",
+        "purchased_in": 11,
+        "identity_ids": [
+          100321,
+          900321
+        ],
+        "replaced_in": 0,
+        "global_ids": [
+          100321,
+          900321
+        ],
+        "alpha_ids": [],
+        "native_class": "purchase_name_needs_owned_form"
+      },
+      {
+        "name": "中距離コーナー◯",
+        "purchased_in": 11,
+        "identity_ids": [
+          201112
+        ],
+        "replaced_in": 3,
+        "global_ids": [
+          201112
+        ],
+        "alpha_ids": [],
+        "native_class": "global",
+        "retained_purchase_count": 8
+      },
+      {
+        "name": "相信自己",
+        "purchased_in": 11,
+        "identity_ids": [
+          203422
+        ],
+        "replaced_in": 0,
+        "global_ids": [],
+        "alpha_ids": [
+          203422
+        ],
+        "native_class": "approximate",
+        "retained_purchase_count": 11
+      },
+      {
+        "name": "破格",
+        "purchased_in": 11,
+        "identity_ids": [
+          202522
+        ],
+        "replaced_in": 0,
+        "global_ids": [],
+        "alpha_ids": [
+          202522
+        ],
+        "native_class": "approximate",
+        "retained_purchase_count": 11
+      },
+      {
+        "name": "良好场地○",
+        "purchased_in": 11,
+        "identity_ids": [
+          200152
+        ],
+        "replaced_in": 0,
+        "global_ids": [
+          200152
+        ],
+        "alpha_ids": [],
+        "native_class": "global",
+        "retained_purchase_count": 11
+      },
+      {
+        "name": "临机应变",
+        "purchased_in": 10,
+        "identity_ids": [
+          200502
+        ],
+        "replaced_in": 0,
+        "global_ids": [
+          200502
+        ],
+        "alpha_ids": [],
+        "native_class": "global",
+        "retained_purchase_count": 10
+      },
+      {
+        "name": "快速",
+        "purchased_in": 10,
+        "identity_ids": [
+          202552
+        ],
+        "replaced_in": 5,
+        "global_ids": [],
+        "alpha_ids": [
+          202552
+        ],
+        "native_class": "approximate",
+        "retained_purchase_count": 5
+      },
+      {
+        "name": "垂れウマ回避",
+        "purchased_in": 9,
+        "identity_ids": [
+          200492
+        ],
+        "replaced_in": 0,
+        "global_ids": [
+          200492
+        ],
+        "alpha_ids": [],
+        "native_class": "global",
+        "retained_purchase_count": 9
+      },
+      {
+        "name": "滑流",
+        "purchased_in": 9,
+        "identity_ids": [
+          201651
+        ],
+        "replaced_in": 0,
+        "global_ids": [
+          201651
+        ],
+        "alpha_ids": [],
+        "native_class": "global",
+        "retained_purchase_count": 9
+      },
+      {
+        "name": "直線巧者",
+        "purchased_in": 9,
+        "identity_ids": [
+          200362
+        ],
+        "replaced_in": 0,
+        "global_ids": [
+          200362
+        ],
+        "alpha_ids": [],
+        "native_class": "global",
+        "retained_purchase_count": 9
+      },
+      {
+        "name": "稳健的步伐",
+        "purchased_in": 9,
+        "identity_ids": [
+          202432
+        ],
+        "replaced_in": 0,
+        "global_ids": [
+          202432
+        ],
+        "alpha_ids": [],
+        "native_class": "global",
+        "retained_purchase_count": 9
+      },
+      {
+        "name": "正面突破",
+        "purchased_in": 8,
+        "identity_ids": [
+          203112
+        ],
+        "replaced_in": 0,
+        "global_ids": [],
+        "alpha_ids": [
+          203112
+        ],
+        "native_class": "approximate",
+        "retained_purchase_count": 8
+      },
+      {
+        "name": "竞赛的精髓．体能",
+        "purchased_in": 8,
+        "identity_ids": [
+          210101
+        ],
+        "replaced_in": 0,
+        "global_ids": [
+          210101
+        ],
+        "alpha_ids": [],
+        "native_class": "global",
+        "retained_purchase_count": 8
+      },
+      {
+        "name": "テンポアップ",
+        "purchased_in": 7,
+        "identity_ids": [
+          200722
+        ],
+        "replaced_in": 0,
+        "global_ids": [
+          200722
+        ],
+        "alpha_ids": [],
+        "native_class": "global",
+        "retained_purchase_count": 7
+      },
+      {
+        "name": "好位追走",
+        "purchased_in": 7,
+        "identity_ids": [
+          200572
+        ],
+        "replaced_in": 0,
+        "global_ids": [
+          200572
+        ],
+        "alpha_ids": [],
+        "native_class": "global",
+        "retained_purchase_count": 7
+      },
+      {
+        "name": "パスファインダー",
+        "purchased_in": 6,
+        "identity_ids": [
+          203651
+        ],
+        "replaced_in": 0,
+        "global_ids": [],
+        "alpha_ids": [],
+        "native_class": "missing_engine_data",
+        "retained_purchase_count": 6
+      },
+      {
+        "name": "初期灵巧",
+        "purchased_in": 6,
+        "identity_ids": [
+          202802
+        ],
+        "replaced_in": 0,
+        "global_ids": [],
+        "alpha_ids": [],
+        "native_class": "missing_engine_data",
+        "retained_purchase_count": 6
+      },
+      {
+        "name": "喜爱赛马娘",
+        "purchased_in": 6,
+        "identity_ids": [
+          201591
+        ],
+        "replaced_in": 0,
+        "global_ids": [
+          201591
+        ],
+        "alpha_ids": [],
+        "native_class": "global",
+        "retained_purchase_count": 6
+      },
+      {
+        "name": "秋ウマ娘◯",
+        "purchased_in": 6,
+        "identity_ids": [
+          200192
+        ],
+        "replaced_in": 0,
+        "global_ids": [
+          200192
+        ],
+        "alpha_ids": [],
+        "native_class": "global",
+        "retained_purchase_count": 6
+      },
+      {
+        "name": "自制心",
+        "purchased_in": 6,
+        "identity_ids": [
+          202161
+        ],
+        "replaced_in": 0,
+        "global_ids": [
+          202161
+        ],
+        "alpha_ids": [],
+        "native_class": "global",
+        "retained_purchase_count": 6
+      },
+      {
+        "name": "先行ためらい",
+        "purchased_in": 5,
+        "identity_ids": [
+          200881
+        ],
+        "replaced_in": 0,
+        "global_ids": [
+          200881
+        ],
+        "alpha_ids": [],
+        "native_class": "global",
+        "retained_purchase_count": 5
+      },
+      {
+        "name": "左回り◯",
+        "purchased_in": 5,
+        "identity_ids": [
+          200022
+        ],
+        "replaced_in": 0,
+        "global_ids": [
+          200022
+        ],
+        "alpha_ids": [],
+        "native_class": "global",
+        "retained_purchase_count": 5
+      },
+      {
+        "name": "真本事",
+        "purchased_in": 5,
+        "identity_ids": [
+          203361
+        ],
+        "replaced_in": 0,
+        "global_ids": [],
+        "alpha_ids": [
+          203361
+        ],
+        "native_class": "approximate",
+        "retained_purchase_count": 5
+      },
+      {
+        "name": "神速",
+        "purchased_in": 5,
+        "identity_ids": [
+          202551
+        ],
+        "replaced_in": 0,
+        "global_ids": [],
+        "alpha_ids": [
+          202551
+        ],
+        "native_class": "approximate",
+        "retained_purchase_count": 5
+      },
+      {
+        "name": "イグニッション",
+        "purchased_in": 4,
+        "identity_ids": [
+          202602
+        ],
+        "replaced_in": 0,
+        "global_ids": [],
+        "alpha_ids": [],
+        "native_class": "missing_engine_data",
+        "retained_purchase_count": 4
+      },
+      {
+        "name": "充耳不闻",
+        "purchased_in": 4,
+        "identity_ids": [
+          200481
+        ],
+        "replaced_in": 0,
+        "global_ids": [
+          200481
+        ],
+        "alpha_ids": [],
+        "native_class": "global",
+        "retained_purchase_count": 4
+      },
+      {
+        "name": "夏日天空下的光晕",
+        "purchased_in": 4,
+        "identity_ids": [
+          110321,
+          910321
+        ],
+        "replaced_in": 0,
+        "global_ids": [],
+        "alpha_ids": [],
+        "native_class": "purchase_name_needs_owned_form"
+      },
+      {
+        "name": "追上去！",
+        "purchased_in": 4,
+        "identity_ids": [
+          200461
+        ],
+        "replaced_in": 0,
+        "global_ids": [
+          200461
+        ],
+        "alpha_ids": [],
+        "native_class": "global",
+        "retained_purchase_count": 4
+      },
+      {
+        "name": "コーナー巧者◯",
+        "purchased_in": 3,
+        "identity_ids": [
+          200332
+        ],
+        "replaced_in": 0,
+        "global_ids": [
+          200332
+        ],
+        "alpha_ids": [],
+        "native_class": "global",
+        "retained_purchase_count": 3
+      },
+      {
+        "name": "中距離コーナー◎",
+        "purchased_in": 3,
+        "identity_ids": [
+          201111
+        ],
+        "replaced_in": 3,
+        "global_ids": [
+          201111
+        ],
+        "alpha_ids": [],
+        "native_class": "global",
+        "retained_purchase_count": 0
+      },
+      {
+        "name": "光芒圆刃",
+        "purchased_in": 3,
+        "identity_ids": [
+          201113
+        ],
+        "replaced_in": 0,
+        "global_ids": [
+          201113
+        ],
+        "alpha_ids": [],
+        "native_class": "global",
+        "retained_purchase_count": 3
+      },
+      {
+        "name": "東京レース場◯",
+        "purchased_in": 3,
+        "identity_ids": [
+          200032
+        ],
+        "replaced_in": 0,
+        "global_ids": [
+          200032
+        ],
+        "alpha_ids": [],
+        "native_class": "global",
+        "retained_purchase_count": 3
+      },
+      {
+        "name": "重整态势",
+        "purchased_in": 3,
+        "identity_ids": [
+          201362
+        ],
+        "replaced_in": 0,
+        "global_ids": [
+          201362
+        ],
+        "alpha_ids": [],
+        "native_class": "global",
+        "retained_purchase_count": 3
+      },
+      {
+        "name": "先駆け",
+        "purchased_in": 2,
+        "identity_ids": [
+          200532
+        ],
+        "replaced_in": 0,
+        "global_ids": [
+          200532
+        ],
+        "alpha_ids": [],
+        "native_class": "not_applicable",
+        "retained_purchase_count": 2
+      },
+      {
+        "name": "品行方正",
+        "purchased_in": 2,
+        "identity_ids": [
+          202742
+        ],
+        "replaced_in": 0,
+        "global_ids": [],
+        "alpha_ids": [],
+        "native_class": "missing_engine_data",
+        "retained_purchase_count": 2
+      },
+      {
+        "name": "川崎レース場◯",
+        "purchased_in": 2,
+        "identity_ids": [
+          202202
+        ],
+        "replaced_in": 0,
+        "global_ids": [
+          202202
+        ],
+        "alpha_ids": [],
+        "native_class": "not_applicable",
+        "retained_purchase_count": 2
+      },
+      {
+        "name": "差しのコツ◯",
+        "purchased_in": 2,
+        "identity_ids": [
+          201542
+        ],
+        "replaced_in": 0,
+        "global_ids": [
+          201542
+        ],
+        "alpha_ids": [],
+        "native_class": "not_applicable",
+        "retained_purchase_count": 2
+      },
+      {
+        "name": "抜け出し準備",
+        "purchased_in": 2,
+        "identity_ids": [
+          200582
+        ],
+        "replaced_in": 0,
+        "global_ids": [
+          200582
+        ],
+        "alpha_ids": [],
+        "native_class": "global",
+        "retained_purchase_count": 2
+      },
+      {
+        "name": "激昂的内心",
+        "purchased_in": 2,
+        "identity_ids": [
+          203042
+        ],
+        "replaced_in": 0,
+        "global_ids": [],
+        "alpha_ids": [],
+        "native_class": "not_applicable",
+        "retained_purchase_count": 2
+      },
+      {
+        "name": "Shadow Break",
+        "purchased_in": 1,
+        "identity_ids": [
+          100161,
+          900161
+        ],
+        "replaced_in": 0,
+        "global_ids": [
+          100161,
+          900161
+        ],
+        "alpha_ids": [],
+        "native_class": "purchase_name_needs_owned_form"
+      },
+      {
+        "name": "一哩直线○",
+        "purchased_in": 1,
+        "identity_ids": [
+          201032
+        ],
+        "replaced_in": 0,
+        "global_ids": [
+          201032
+        ],
+        "alpha_ids": [],
+        "native_class": "not_applicable",
+        "retained_purchase_count": 1
+      },
+      {
+        "name": "坚定的信念",
+        "purchased_in": 1,
+        "identity_ids": [
+          203052
+        ],
+        "replaced_in": 0,
+        "global_ids": [],
+        "alpha_ids": [],
+        "native_class": "missing_engine_data",
+        "retained_purchase_count": 1
+      },
+      {
+        "name": "急ぎ足",
+        "purchased_in": 1,
+        "identity_ids": [
+          200542
+        ],
+        "replaced_in": 0,
+        "global_ids": [
+          200542
+        ],
+        "alpha_ids": [],
+        "native_class": "not_applicable",
+        "retained_purchase_count": 1
+      }
+    ]
+  },
+  "isolated_skill_probe_activation_races": {
+    "201323": 34,
+    "202532": 32,
+    "202551": 28,
+    "202712": 33,
+    "202981": 28,
+    "202982": 28,
+    "203122": 27,
+    "203222": 28,
+    "203361": 10,
+    "203362": 10,
+    "203441": 28,
+    "203442": 28,
+    "203472": 30,
+    "203652": 32,
+    "203661": 32,
+    "210361": 33,
+    "113301211": 28
+  },
+  "quarter_window_evidence": {
+    "203441": {
+      "sampled_windows": 36,
+      "activations": 33,
+      "span_races": 33,
+      "min_activation_m": 1600.5411376953125,
+      "max_activation_m": 1689.2764892578125,
+      "examples": [
+        {
+          "seed": 240001,
+          "gate": 6,
+          "distance_m": 1682.97509765625,
+          "race_position": 1,
+          "is_overtake": false,
+          "random_start_m": 1681.8167724609375,
+          "random_end_m": 1691.8167724609375
+        },
+        {
+          "seed": 240003,
+          "gate": 15,
+          "distance_m": 1671.2943115234375,
+          "race_position": 1,
+          "is_overtake": false,
+          "random_start_m": 1670.1019287109375,
+          "random_end_m": 1680.1019287109375
+        },
+        {
+          "seed": 240004,
+          "gate": 12,
+          "distance_m": 1660.49853515625,
+          "race_position": 1,
+          "is_overtake": false,
+          "random_start_m": 1659.0469970703125,
+          "random_end_m": 1669.0469970703125
+        }
+      ]
+    },
+    "203442": {
+      "sampled_windows": 36,
+      "activations": 28,
+      "span_races": 28,
+      "min_activation_m": 1604.881103515625,
+      "max_activation_m": 1688.1171875,
+      "examples": [
+        {
+          "seed": 240001,
+          "gate": 6,
+          "distance_m": 1619.6077880859375,
+          "race_position": 4,
+          "is_overtake": false,
+          "random_start_m": 1619.401611328125,
+          "random_end_m": 1629.401611328125
+        },
+        {
+          "seed": 240003,
+          "gate": 15,
+          "distance_m": 1645.6461181640625,
+          "race_position": 3,
+          "is_overtake": false,
+          "random_start_m": 1645.1278076171875,
+          "random_end_m": 1655.1278076171875
+        },
+        {
+          "seed": 240004,
+          "gate": 12,
+          "distance_m": 1617.0802001953125,
+          "race_position": 3,
+          "is_overtake": false,
+          "random_start_m": 1616.2659912109375,
+          "random_end_m": 1626.2659912109375
+        }
+      ]
+    },
+    "113301211": {
+      "sampled_windows": 36,
+      "activations": 28,
+      "span_races": 28,
+      "min_activation_m": 1600.86865234375,
+      "max_activation_m": 1688.1171875,
+      "examples": [
+        {
+          "seed": 240001,
+          "gate": 6,
+          "distance_m": 1619.6077880859375,
+          "race_position": 4,
+          "is_overtake": false,
+          "random_start_m": 1619.401611328125,
+          "random_end_m": 1629.401611328125
+        },
+        {
+          "seed": 240003,
+          "gate": 15,
+          "distance_m": 1645.6461181640625,
+          "race_position": 3,
+          "is_overtake": false,
+          "random_start_m": 1645.1278076171875,
+          "random_end_m": 1655.1278076171875
+        },
+        {
+          "seed": 240004,
+          "gate": 12,
+          "distance_m": 1617.0802001953125,
+          "race_position": 3,
+          "is_overtake": false,
+          "random_start_m": 1616.2659912109375,
+          "random_end_m": 1626.2659912109375
+        }
+      ]
+    }
+  },
+  "synthetic_additions_to_specimen": {
+    "200262": {
+      "eligible": 16,
+      "activated": 16,
+      "ineligible": 20,
+      "ineligible_activations": 0,
+      "gate5": [
+        {
+          "seed": 240008,
+          "frame": 3
+        },
+        {
+          "seed": 240034,
+          "frame": 3
+        }
+      ],
+      "eligible_gate_numbers": [
+        11,
+        12,
+        13,
+        14,
+        15,
+        16,
+        17,
+        18
+      ],
+      "activation_seeds": [
+        240002,
+        240003,
+        240004,
+        240006,
+        240010,
+        240011,
+        240015,
+        240017,
+        240021,
+        240022,
+        240023,
+        240025,
+        240026,
+        240028,
+        240029,
+        240036
+      ]
+    },
+    "201562": {
+      "eligible": 6,
+      "activated": 2,
+      "ineligible": 30,
+      "ineligible_activations": 0,
+      "gate5": [
+        {
+          "seed": 240008,
+          "frame": 3
+        },
+        {
+          "seed": 240034,
+          "frame": 3
+        }
+      ],
+      "eligible_gate_numbers": [
+        13,
+        14,
+        15
+      ],
+      "activation_seeds": [
+        240006,
+        240023
+      ]
+    }
+  }
+}

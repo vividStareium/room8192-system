@@ -1,0 +1,151 @@
+[
+  {
+    "id": "current-practice",
+    "ruleset_id": "island-practice-v1",
+    "variant_id": "chrono-genesis-historian",
+    "stars": 5,
+    "awakening_level": 5,
+    "inheritance_id": "current-lineage",
+    "card_instances": [
+      {
+        "instance_id": "deck-kitasan-black-passion",
+        "card_id": "kitasan-black-passion",
+        "level": 50
+      },
+      {
+        "instance_id": "deck-tosen-jordan-in-my-way",
+        "card_id": "tosen-jordan-in-my-way",
+        "level": 50
+      },
+      {
+        "instance_id": "deck-narita-brian-arrow",
+        "card_id": "narita-brian-arrow",
+        "level": 50
+      },
+      {
+        "instance_id": "deck-sirius-symboli-first-star",
+        "card_id": "sirius-symboli-first-star",
+        "level": 45
+      },
+      {
+        "instance_id": "deck-fine-motion-gratitude",
+        "card_id": "fine-motion-gratitude",
+        "level": 50
+      },
+      {
+        "instance_id": "deck-tucker-bryne-instinct",
+        "card_id": "tucker-bryne-instinct",
+        "level": 50
+      }
+    ],
+    "initial": {
+      "turn": 1,
+      "hp": 100,
+      "max_hp": 100,
+      "mood": 3,
+      "fans": 1,
+      "skill_pt": 120
+    },
+    "notes": [
+      "持久力卡按弓箭立绘认定为成田白仁。若认错可改。",
+      "好歌剧自己的直线灵巧和直线回复星数被挡住，所以没算。",
+      "棕发祖代按固有技能认定为爱丽速子［Lunatic Lab］。",
+      "支援卡站位、普通羁绊+7、友人羁绊+4、岛训羁绊+10/+7按参考模拟器；嘉宾已部分实现，加入概率、类型及站位采用练习近似，非台服实测。",
+      "训练失败后会出现要保重或不要勉强。严重失败大约占：失败率20%以下不会出现，20%到79%大约30%，80%及以上必是严重失败。选完后的分支也按社区大约概率结算，不是官方公布值。",
+      "普通比赛及URA默认第1，是练习假设而非赛跑或实机结果；不要求玩家填写名次、对手数据或来源条件。旧比赛pending安全转换并保留历史诊断。出道战参加即达标，其他目标按名次判断；粉丝资格仅按已知门槛及估计人数记录，不代表完整出赛资格。GameWith角色 https://gamewith.jp/uma-musume/article/show/502422 ，Game8 https://game8.jp/umamusume/697314 。",
+      "已知赛事首名粉丝按社区基础值、支援卡加成及用户提供的1.05395有限样本系数估计并向下取整；该系数非真实分布或精确期望，其他加成默认零。初始1人及参考基础值见 https://wikiwiki.jp/vip_umamusu/稼ぎ 和 https://game8.jp/umamusume/697314 。未知赛事身份、未知基础值或非首名使累计不完整；fans_complete仅指模型内记录无缺项，不证明真实总人数完整。",
+      "属性评分使用参考源表；已学普通技能由skill_scores给出社区表或近似的部分技能分，并保留未知及链冲突；技能点余额不直接计分，已知合计不是官方完整分数或保证下界。GameWith评分资料 https://gamewith.jp/uma-musume/article/show/279308 。",
+      "练习固定角色五星、固有初始Lv3，事件增量最高计至Lv6；固有技能评分已计入部分估算，不代表真实育成已校准。GameWith评分资料 https://gamewith.jp/uma-musume/article/show/279308 。",
+      "练习上手/◎与下手分别向普通训练失败率施加-2/-4/+2百分点；太り気味使普通及岛训速度收益归零，岛训适用为推断，其他状态未完整实现。GameWith https://gamewith.jp/uma-musume/article/show/261130 、https://gamewith.jp/uma-musume/article/show/261129 ；Game8 https://game8.jp/umamusume/417632 。",
+      "4月蓝因子增量的范围内均匀抽样及各类触发率是练习近似，比赛白因子触发后具体奖励未收录；被挡住的继承星数仍未知，不补猜。",
+      "练习引擎在新回合行动前从部分支援卡和角色事件候选池抽选；40%触发、池内等权及部分事件每局一次均为练习假设，并非真实概率。已对已知固定事件、合宿等做部分排除，例外规则仍不完整；行动前时序参考日服社区 https://wikiwiki.jp/vip_umamusu/%E8%82%B2%E6%88%90%E5%85%A8%E8%88%AC 。候选池不完整，未收录未编成支援卡事件；日服官方FAQ确认未编成或未拥有的支援卡事件也可能出现 https://support.umamusume.jp/faq/ ，其真实概率和效果未知，无人岛台服适用性未实测。塔可事件另有部分练习接入，真实概率未知。",
+      "已接入部分目标赛和可选赛资料、粉丝门槛及首名赛后奖励；可选赛目录不完整，身份或奖励未知不补猜，其他资格未知。serve提供当回合可选赛目录；GameWith比赛资料 https://gamewith.jp/uma-musume/article/show/261535 。event_schedule时序分类仍未接入。",
+      "URA第73–78回合按练习→预赛→练习→半决赛→练习→决赛模拟；资格缺失时不发奖，URA随机事件暂不模拟。决赛每项属性+10、技能点+80是UAF跨剧本参考及取整近似，非无人岛实测：https://wikiwiki.jp/vip_umamusu/U.A.F.%20Ready%20GO%21%20%EF%BD%9E%E3%82%A2%E3%82%B9%E3%83%AA%E3%83%BC%E3%83%88%E3%81%AE%E3%82%AD%E3%83%A9%E3%83%A1%E3%82%AD%EF%BD%9E 。Game8的URA剧本页列有更新前后不同资料，不可直接等同无人岛：https://game8.jp/umamusume/423876 。",
+      "无人岛结局两个社区来源对最终评价大成功与全部评价大成功的条件表述不同；分歧时保留来源候选；现按练习状态自动处理，不能把练习选择当作真值。https://wikiwiki.jp/vip_umamusu/無人島へようこそ%20-DESIGN%20YOUR%20ISLAND- ，https://wikiwiki.jp/sppenpen/スキル(速度6) （后者条件待核）。",
+      "塔可经典级1月固定事件及塔可结局已接入，按练习状态限定自动处理，条件不足保留unknown；真实触发、时序与卡片事件加成待核。‘指引道路的指导者’两选项进入练习随机池，实际概率和时序未知；https://wikiwiki.jp/vip_umamusu/タッカーブライン【本能は吼えているか！？】 。",
+      "固定配置5项继承固有已接入各180分社区参考，限已学且来源、身份明确无冲突；旧档缺来源或身份冲突保持unknown，Weaving History本体不重复计分。其他继承固有覆盖、价格、别名和评分链仍不完整。BWIKI技能快照1815条不等于可购买数量。",
+      "固定节日来源：无人岛 https://gamewith.jp/uma-musume/article/show/499493 ；Chrono https://gamewith.jp/uma-musume/article/show/502422 ；通用 https://wikiwiki.jp/vip_umamusu/全育成ウマ娘共通イベント ；绿羁绊60 https://game8.jp/umamusume/379325 。",
+      "情人节粉丝≥60000；感谢祭粉丝≥70000且理事长羁绊绿色≥60。练习引擎用完整的模型内粉丝估计及理事长羁绊自动选分支；粉丝估计或其他条件未知时保留unknown，不发放不确定效果；估计非实测。",
+      "节庆按粉丝估计自动判断，条件未知保留unknown；圣诞练习选无人岛专页12月前半，技能点+20参考GameWith。日期、成功奖励和粉丝临界仍有冲突，未实测台服。",
+      "显示上限1850/1700/1700/1600/1350。不是本轮台服实测。"
+    ],
+    "source_ids": [
+      "baseline"
+    ]
+  },
+  {
+    "id": "chrono-stories-practice-v1",
+    "ruleset_id": "island-practice-v1",
+    "variant_id": "chrono-genesis-historian-stories-v1",
+    "stars": 5,
+    "awakening_level": 5,
+    "inheritance_id": "current-lineage",
+    "card_instances": [
+      {
+        "instance_id": "deck-kitasan-black-passion",
+        "card_id": "kitasan-black-passion",
+        "level": 50
+      },
+      {
+        "instance_id": "deck-tosen-jordan-in-my-way",
+        "card_id": "tosen-jordan-in-my-way",
+        "level": 50
+      },
+      {
+        "instance_id": "deck-narita-brian-arrow",
+        "card_id": "narita-brian-arrow",
+        "level": 50
+      },
+      {
+        "instance_id": "deck-sirius-symboli-first-star",
+        "card_id": "sirius-symboli-first-star",
+        "level": 45
+      },
+      {
+        "instance_id": "deck-fine-motion-gratitude",
+        "card_id": "fine-motion-gratitude",
+        "level": 50
+      },
+      {
+        "instance_id": "deck-tucker-bryne-instinct",
+        "card_id": "tucker-bryne-instinct",
+        "level": 50
+      }
+    ],
+    "initial": {
+      "turn": 1,
+      "hp": 100,
+      "max_hp": 100,
+      "mood": 3,
+      "fans": 1,
+      "skill_pt": 120
+    },
+    "notes": [
+      "持久力卡按弓箭立绘认定为成田白仁。若认错可改。",
+      "好歌剧自己的直线灵巧和直线回复星数被挡住，所以没算。",
+      "棕发祖代按固有技能认定为爱丽速子［Lunatic Lab］。",
+      "支援卡站位、普通羁绊+7、友人羁绊+4、岛训羁绊+10/+7按参考模拟器；嘉宾已部分实现，加入概率、类型及站位采用练习近似，非台服实测。",
+      "训练失败后会出现要保重或不要勉强。严重失败大约占：失败率20%以下不会出现，20%到79%大约30%，80%及以上必是严重失败。选完后的分支也按社区大约概率结算，不是官方公布值。",
+      "普通比赛及URA默认第1，是练习假设而非赛跑或实机结果；不要求玩家填写名次、对手数据或来源条件。旧比赛pending安全转换并保留历史诊断。出道战参加即达标，其他目标按名次判断；粉丝资格仅按已知门槛及估计人数记录，不代表完整出赛资格。GameWith角色 https://gamewith.jp/uma-musume/article/show/502422 ，Game8 https://game8.jp/umamusume/697314 。",
+      "已知赛事首名粉丝按社区基础值、支援卡加成及用户提供的1.05395有限样本系数估计并向下取整；该系数非真实分布或精确期望，其他加成默认零。初始1人及参考基础值见 https://wikiwiki.jp/vip_umamusu/稼ぎ 和 https://game8.jp/umamusume/697314 。未知赛事身份、未知基础值或非首名使累计不完整；fans_complete仅指模型内记录无缺项，不证明真实总人数完整。",
+      "属性评分使用参考源表；已学普通技能由skill_scores给出社区表或近似的部分技能分，并保留未知及链冲突；技能点余额不直接计分，已知合计不是官方完整分数或保证下界。GameWith评分资料 https://gamewith.jp/uma-musume/article/show/279308 。",
+      "练习固定角色五星、固有初始Lv3，事件增量最高计至Lv6；固有技能评分已计入部分估算，不代表真实育成已校准。GameWith评分资料 https://gamewith.jp/uma-musume/article/show/279308 。",
+      "练习上手/◎与下手分别向普通训练失败率施加-2/-4/+2百分点；太り気味使普通及岛训速度收益归零，岛训适用为推断，其他状态未完整实现。GameWith https://gamewith.jp/uma-musume/article/show/261130 、https://gamewith.jp/uma-musume/article/show/261129 ；Game8 https://game8.jp/umamusume/417632 。",
+      "4月蓝因子增量的范围内均匀抽样及各类触发率是练习近似，比赛白因子触发后具体奖励未收录；被挡住的继承星数仍未知，不补猜。",
+      "练习引擎在新回合行动前从部分支援卡和角色事件候选池抽选；40%触发、池内等权及部分事件每局一次均为练习假设，并非真实概率。已对已知固定事件、合宿等做部分排除，例外规则仍不完整；行动前时序参考日服社区 https://wikiwiki.jp/vip_umamusu/%E8%82%B2%E6%88%90%E5%85%A8%E8%88%AC 。候选池不完整，未收录未编成支援卡事件；日服官方FAQ确认未编成或未拥有的支援卡事件也可能出现 https://support.umamusume.jp/faq/ ，其真实概率和效果未知，无人岛台服适用性未实测。塔可事件另有部分练习接入，真实概率未知。",
+      "已接入部分目标赛和可选赛资料、粉丝门槛及首名赛后奖励；可选赛目录不完整，身份或奖励未知不补猜，其他资格未知。serve提供当回合可选赛目录；GameWith比赛资料 https://gamewith.jp/uma-musume/article/show/261535 。event_schedule时序分类仍未接入。",
+      "URA第73–78回合按练习→预赛→练习→半决赛→练习→决赛模拟；资格缺失时不发奖，URA随机事件暂不模拟。决赛每项属性+10、技能点+80是UAF跨剧本参考及取整近似，非无人岛实测：https://wikiwiki.jp/vip_umamusu/U.A.F.%20Ready%20GO%21%20%EF%BD%9E%E3%82%A2%E3%82%B9%E3%83%AA%E3%83%BC%E3%83%88%E3%81%AE%E3%82%AD%E3%83%A9%E3%83%A1%E3%82%AD%EF%BD%9E 。Game8的URA剧本页列有更新前后不同资料，不可直接等同无人岛：https://game8.jp/umamusume/423876 。",
+      "无人岛结局两个社区来源对最终评价大成功与全部评价大成功的条件表述不同；分歧时保留来源候选；现按练习状态自动处理，不能把练习选择当作真值。https://wikiwiki.jp/vip_umamusu/無人島へようこそ%20-DESIGN%20YOUR%20ISLAND- ，https://wikiwiki.jp/sppenpen/スキル(速度6) （后者条件待核）。",
+      "塔可经典级1月固定事件及塔可结局已接入，按练习状态限定自动处理，条件不足保留unknown；真实触发、时序与卡片事件加成待核。‘指引道路的指导者’两选项进入练习随机池，实际概率和时序未知；https://wikiwiki.jp/vip_umamusu/タッカーブライン【本能は吼えているか！？】 。",
+      "固定配置5项继承固有已接入各180分社区参考，限已学且来源、身份明确无冲突；旧档缺来源或身份冲突保持unknown，Weaving History本体不重复计分。其他继承固有覆盖、价格、别名和评分链仍不完整。BWIKI技能快照1815条不等于可购买数量。",
+      "固定节日来源：无人岛 https://gamewith.jp/uma-musume/article/show/499493 ；Chrono https://gamewith.jp/uma-musume/article/show/502422 ；通用 https://wikiwiki.jp/vip_umamusu/全育成ウマ娘共通イベント ；绿羁绊60 https://game8.jp/umamusume/379325 。",
+      "情人节粉丝≥60000；感谢祭粉丝≥70000且理事长羁绊绿色≥60。练习引擎用完整的模型内粉丝估计及理事长羁绊自动选分支；粉丝估计或其他条件未知时保留unknown，不发放不确定效果；估计非实测。",
+      "节庆按粉丝估计自动判断，条件未知保留unknown；圣诞练习选无人岛专页12月前半，技能点+20参考GameWith。日期、成功奖励和粉丝临界仍有冲突，未实测台服。",
+      "显示上限1850/1700/1700/1600/1350。不是本轮台服实测。",
+      "独立剧情练习已继承旧角色事件、角色觉醒和两条角色进化；新剧情模型的真实时序、概率与繁中台服适用性仍未知，不能视为完整或实机校准的角色配置。"
+    ],
+    "source_ids": [
+      "baseline"
+    ]
+  }
+]

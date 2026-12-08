@@ -1,0 +1,213 @@
+[
+  {
+    "id": "weaving-history",
+    "legacy_name": "Weaving History",
+    "source_ids": [
+      "baseline"
+    ]
+  },
+  {
+    "id": "premonition-of-a-leap",
+    "legacy_name": "飞跃的预感（飛躍の予感）",
+    "source_ids": [
+      "baseline"
+    ]
+  },
+  {
+    "id": "beyond-admiration",
+    "legacy_name": "超越憧憬（憧れを越えて）",
+    "source_ids": [
+      "baseline"
+    ]
+  },
+  {
+    "id": "corner-adept",
+    "legacy_name": "コーナー巧者◯",
+    "source_ids": [
+      "baseline"
+    ]
+  },
+  {
+    "id": "long-corner",
+    "legacy_name": "長距離コーナー◯",
+    "source_ids": [
+      "baseline"
+    ]
+  },
+  {
+    "id": "front-straight",
+    "legacy_name": "逃げ直線◯",
+    "source_ids": [
+      "baseline"
+    ]
+  },
+  {
+    "id": "danger-avoidance",
+    "legacy_name": "危険回避",
+    "source_ids": [
+      "baseline"
+    ]
+  },
+  {
+    "id": "concentration",
+    "legacy_name": "集中力",
+    "source_ids": [
+      "baseline"
+    ]
+  },
+  {
+    "id": "straight-recovery",
+    "legacy_name": "直线回复",
+    "source_ids": [
+      "baseline"
+    ]
+  },
+  {
+    "id": "corner-recovery",
+    "legacy_name": "コーナー回復◯",
+    "source_ids": [
+      "baseline"
+    ]
+  },
+  {
+    "id": "extra-tank",
+    "legacy_name": "別腹タンク",
+    "source_ids": [
+      "baseline"
+    ]
+  },
+  {
+    "id": "middle-straight",
+    "legacy_name": "中距離直線◯",
+    "source_ids": [
+      "baseline"
+    ]
+  },
+  {
+    "id": "middle-corner",
+    "legacy_name": "中距離コーナー◯",
+    "source_ids": [
+      "baseline"
+    ]
+  },
+  {
+    "id": "pace-straight",
+    "legacy_name": "先行直線◯",
+    "legacy_starting_name": "前列直线○（先行直線○）",
+    "source_ids": [
+      "baseline"
+    ]
+  },
+  {
+    "id": "position-push",
+    "legacy_name": "位置取り押し上げ",
+    "source_ids": [
+      "baseline"
+    ]
+  },
+  {
+    "id": "stamina-keep",
+    "legacy_name": "スタミナキープ",
+    "source_ids": [
+      "baseline"
+    ]
+  },
+  {
+    "id": "ambush",
+    "legacy_name": "伏兵◯",
+    "source_ids": [
+      "baseline"
+    ]
+  },
+  {
+    "id": "benkei",
+    "legacy_name": "内弁慶",
+    "source_ids": [
+      "baseline"
+    ]
+  },
+  {
+    "id": "long-straight",
+    "legacy_name": "長距離直線◯",
+    "source_ids": [
+      "baseline"
+    ]
+  },
+  {
+    "id": "outside-preparation",
+    "legacy_name": "外差し準備",
+    "source_ids": [
+      "baseline"
+    ]
+  },
+  {
+    "id": "nutrition",
+    "legacy_name": "栄養補給",
+    "source_ids": [
+      "baseline"
+    ]
+  },
+  {
+    "id": "good-position",
+    "legacy_name": "好位追走",
+    "source_ids": [
+      "baseline"
+    ]
+  },
+  {
+    "id": "right-turn",
+    "legacy_name": "右回り◯",
+    "source_ids": [
+      "baseline"
+    ]
+  },
+  {
+    "id": "breakaway-preparation",
+    "legacy_name": "抜け出し準備",
+    "source_ids": [
+      "baseline"
+    ]
+  },
+  {
+    "id": "lone-wolf",
+    "legacy_name": "一匹狼",
+    "source_ids": [
+      "baseline"
+    ]
+  },
+  {
+    "id": "bad-track",
+    "legacy_name": "道悪◯",
+    "source_ids": [
+      "baseline"
+    ]
+  },
+  {
+    "id": "autumn-runner",
+    "legacy_name": "秋ウマ娘◯",
+    "source_ids": [
+      "baseline"
+    ]
+  },
+  {
+    "id": "outer-post",
+    "legacy_name": "外枠得意◯",
+    "source_ids": [
+      "baseline"
+    ]
+  },
+  {
+    "id": "avoid-obstruction",
+    "legacy_name": "垂れウマ回避",
+    "source_ids": [
+      "baseline"
+    ]
+  },
+  {
+    "id": "straight-acceleration",
+    "legacy_name": "直線加速",
+    "source_ids": [
+      "baseline"
+    ]
+  }
+]

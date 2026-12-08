@@ -1,0 +1,58 @@
+{
+  "schema_version": 1,
+  "source_commit": "4cbd36d9ab1efc493156207b3e96fdd3dc4cdbbb",
+  "scope": "ordinary and camp training formulas with explicit resolved effects; no dynamic unique effect resolver",
+  "files": [
+    {
+      "path": "Game/Game.cpp",
+      "sha256": "90c2257c50895ea455a985def6212030dd1f099544762fe0fafb3513a64db467",
+      "bytes": 38832,
+      "source_url": "https://raw.githubusercontent.com/Akkarriin/UmaAi/4cbd36d9ab1efc493156207b3e96fdd3dc4cdbbb/UmaSimulator/Game/Game.cpp"
+    },
+    {
+      "path": "Game/Game.h",
+      "sha256": "71b7d054d25b036bd7dff6747983651a6f76ad80b793f9e4b2fd540ec8abd77e",
+      "bytes": 19438,
+      "source_url": "https://raw.githubusercontent.com/Akkarriin/UmaAi/4cbd36d9ab1efc493156207b3e96fdd3dc4cdbbb/UmaSimulator/Game/Game.h"
+    },
+    {
+      "path": "Game/Mujinto.cpp",
+      "sha256": "7fb606045ca3e03469174f0515f5c77bccc0d560dd8c93565af3c4822f5cd4df",
+      "bytes": 24324,
+      "source_url": "https://raw.githubusercontent.com/Akkarriin/UmaAi/4cbd36d9ab1efc493156207b3e96fdd3dc4cdbbb/UmaSimulator/Game/Mujinto.cpp"
+    },
+    {
+      "path": "GameDatabase/GameConstants.cpp",
+      "sha256": "fb17c3e994c85a42f562cc05ea64b74ed841f07cfc11f4b46eac31160eda4d97",
+      "bytes": 17689,
+      "source_url": "https://raw.githubusercontent.com/Akkarriin/UmaAi/4cbd36d9ab1efc493156207b3e96fdd3dc4cdbbb/UmaSimulator/GameDatabase/GameConstants.cpp"
+    },
+    {
+      "path": "GameDatabase/KnownSupportCards.cpp",
+      "sha256": "bcb0ca17b2abc2b9c69372cb1faa4c219c3d4b31c0abb34c3bc4c5fb3ed1c64c",
+      "bytes": 11060,
+      "source_url": "https://raw.githubusercontent.com/Akkarriin/UmaAi/4cbd36d9ab1efc493156207b3e96fdd3dc4cdbbb/UmaSimulator/GameDatabase/KnownSupportCards.cpp"
+    },
+    {
+      "path": "SupportCard/CardEffect.cpp",
+      "sha256": "ae13797ee1783226ef90f51f5a0282379e1c0e81aa733eb7fe08ca2866cd8e2d",
+      "bytes": 3346,
+      "source_url": "https://raw.githubusercontent.com/Akkarriin/UmaAi/4cbd36d9ab1efc493156207b3e96fdd3dc4cdbbb/UmaSimulator/SupportCard/CardEffect.cpp"
+    },
+    {
+      "path": "SupportCard/SupportCard.h",
+      "sha256": "48f0ea9e263d124212bd2b6ad28a96a01076865e345a31055f39ca1c3751a7fb",
+      "bytes": 3581,
+      "source_url": "https://raw.githubusercontent.com/Akkarriin/UmaAi/4cbd36d9ab1efc493156207b3e96fdd3dc4cdbbb/UmaSimulator/SupportCard/SupportCard.h"
+    }
+  ],
+  "license": "Akkarriin/UmaAi root MIT; preserve notice; no DB/model installed; third-party game data not cleared by root license",
+  "license_file": "licenses/mujinto-baseline-MIT.txt",
+  "license_sha256": "002c2696d92b5c8cf956c11072baa58eaf9f6ade995c031ea635c6a1ee342ad1",
+  "limitations": [
+    "TW values/probabilities unverified",
+    "upstream failure-rate rough fit",
+    "no real/input authority",
+    "no action selection or transition simulation"
+  ]
+}

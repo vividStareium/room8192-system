@@ -1,0 +1,259 @@
+{
+  "card_id": "support-30264",
+  "card_title_ja": "[気まぐれ渡り星]",
+  "source_urls": [
+    "https://wiki.biligame.com/umamusume/%E3%80%90%E9%9A%A8%E5%BF%83%E6%89%80%E6%AC%B2%E7%9A%84%E6%B5%81%E6%98%9F%E3%80%91%E9%BB%83%E9%87%91%E6%97%85%E7%A8%8B",
+    "https://wiki.biligame.com/umamusume/%E9%BB%84%E9%87%91%E3%82%92%E6%8E%A2%E3%81%97%E6%B1%82%E3%82%81%E3%81%A6",
+    "https://wiki.biligame.com/umamusume/%E7%8C%9B%E8%80%85%E3%81%9F%E3%81%A1%E3%81%AE%E3%80%81%E3%81%95%E3%82%89%E3%81%AB%E4%B8%8A",
+    "https://wiki.biligame.com/umamusume/%E2%80%9C%E6%9C%A8%E6%BC%8F%E3%82%8C%E6%97%A5%E2%80%9D%E3%82%92%E3%81%BE%E3%81%A8%E3%81%A3%E3%81%A6",
+    "https://wiki.biligame.com/umamusume/Over_17_Lights",
+    "https://wiki.biligame.com/umamusume/%E6%96%B0%E3%81%97%E3%81%84%E6%97%85%E3%81%B8",
+    "https://gametora.com/zh-tw/umamusume/supports/30264-stay-gold"
+  ],
+  "source_notes": [
+    "事件標題和數值採 BWIKI 繁中卡頁及事件頁。原文選項及技能 ID 由 GameTora 同卡事件資料覆核。",
+    "「新的旅程」兩個選項均有成功和大成功。來源未列實際機率，訓練沿用未明機率分支的等權抽樣。台服無人島的觸發率和結算尚無實機驗證。"
+  ],
+  "chain": [
+    {
+      "title": "披覆著「灑落的陽光」",
+      "title_ja": "“木漏れ日”をまとって",
+      "gametora_event_id": 1198,
+      "choices": [
+        {
+          "label": "霊感のある人に見てもらおう",
+          "effect": {
+            "hp": 10,
+            "mood": 1,
+            "stats": [
+              3,
+              3,
+              3,
+              3,
+              3
+            ],
+            "card_bond": 10
+          }
+        },
+        {
+          "label": "尻尾で叩き落とそう",
+          "effect": {
+            "stats": [
+              0,
+              0,
+              0,
+              20,
+              0
+            ],
+            "pt": 15,
+            "card_bond": 5
+          }
+        }
+      ]
+    },
+    {
+      "title": "Over 17 Lights",
+      "title_ja": "Over 17 Lights",
+      "gametora_event_id": 1199,
+      "choices": [
+        {
+          "label": "大レースに勝利した？",
+          "effect": {
+            "hp": 10,
+            "stats": [
+              5,
+              5,
+              5,
+              5,
+              5
+            ],
+            "hint": [
+              "无与伦比",
+              1
+            ],
+            "card_bond": 5
+          }
+        },
+        {
+          "label": "海の幸をいっぱい食べた？",
+          "effect": {
+            "stats": [
+              0,
+              35,
+              0,
+              15,
+              0
+            ],
+            "card_bond": 5
+          }
+        }
+      ]
+    },
+    {
+      "title": "新的旅程",
+      "title_ja": "新しい旅へ",
+      "gametora_event_id": 1200,
+      "choices": [
+        {
+          "label": "まったく未知の旅を",
+          "effect": {},
+          "outcomes": [
+            {
+              "label": "大成功",
+              "effect": {
+                "hp": 10,
+                "stats": [
+                  7,
+                  7,
+                  7,
+                  7,
+                  7
+                ],
+                "hints": [
+                  [
+                    "ネバーギブアップ",
+                    2
+                  ],
+                  [
+                    "好奇心",
+                    2
+                  ]
+                ],
+                "card_bond": 5
+              }
+            },
+            {
+              "label": "成功",
+              "effect": {
+                "stats": [
+                  3,
+                  3,
+                  3,
+                  3,
+                  3
+                ],
+                "hints": [
+                  [
+                    "ネバーギブアップ",
+                    1
+                  ],
+                  [
+                    "好奇心",
+                    1
+                  ]
+                ],
+                "card_bond": 5
+              }
+            }
+          ]
+        },
+        {
+          "label": "かつての旅をもう一度",
+          "effect": {},
+          "outcomes": [
+            {
+              "label": "大成功",
+              "effect": {
+                "hp": 10,
+                "stats": [
+                  0,
+                  15,
+                  0,
+                  20,
+                  0
+                ],
+                "hints": [
+                  [
+                    "ネバーギブアップ",
+                    2
+                  ],
+                  [
+                    "自由奔放",
+                    2
+                  ]
+                ],
+                "card_bond": 5
+              }
+            },
+            {
+              "label": "成功",
+              "effect": {
+                "stats": [
+                  0,
+                  5,
+                  0,
+                  10,
+                  0
+                ],
+                "hints": [
+                  [
+                    "ネバーギブアップ",
+                    1
+                  ],
+                  [
+                    "自由奔放",
+                    1
+                  ]
+                ],
+                "card_bond": 5
+              }
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "random": [
+    {
+      "title": "追尋黃金",
+      "title_ja": "黄金を探し求めて",
+      "gametora_event_id": 241,
+      "choices": [
+        {
+          "label": "また次の旅、かな",
+          "effect": {
+            "hint": [
+              "直線巧者",
+              1
+            ],
+            "card_bond": 5
+          }
+        },
+        {
+          "label": "大いなる安らぎ、とか？",
+          "effect": {
+            "hp": 20,
+            "card_bond": 5
+          }
+        }
+      ]
+    },
+    {
+      "title": "強者亦人外有人",
+      "title_ja": "猛者たちの、さらに上",
+      "gametora_event_id": 242,
+      "choices": [
+        {
+          "label": "君は恐れられている？",
+          "effect": {
+            "stats": [
+              0,
+              20,
+              0,
+              10,
+              0
+            ],
+            "card_bond": 5
+          }
+        },
+        {
+          "label": "君は愛されている？",
+          "effect": {
+            "pt": 40,
+            "card_bond": 5
+          }
+        }
+      ]
+    }
+  ]
+}

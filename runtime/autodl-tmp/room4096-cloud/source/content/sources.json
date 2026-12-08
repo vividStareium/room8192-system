@@ -1,0 +1,82 @@
+[
+  {
+    "id": "baseline",
+    "reference": "data.py @ e44c74da730c694db6e931990972ae653ee9ebf6; SOURCES.md",
+    "note": "练习房历史固定配置与既有假设，非台服真值。"
+  },
+  {
+    "id": "chrono-community",
+    "reference": "https://gamewith.jp/uma-musume/article/show/502422 | https://game8.jp/umamusume/697314",
+    "note": "旧角色和赛程的社区参考；不代替历史固定配置。"
+  },
+  {
+    "id": "island-community",
+    "reference": "https://gamewith.jp/uma-musume/article/show/499493",
+    "note": "无人岛资料的社区参考；显示上限另见 SOURCES.md 的参考源。"
+  },
+  {
+    "id": "kitasan-black-passion",
+    "reference": "https://gamewith.jp/uma-musume/article/show/266299",
+    "note": "历史卡面参考；旧练习满级有效值已含固有，事件触发及无人岛加成仍有未知。"
+  },
+  {
+    "id": "tosen-jordan-in-my-way",
+    "reference": "https://gamewith.jp/uma-musume/article/show/316746",
+    "note": "历史卡面参考；旧练习满级有效值已含固有，事件触发及无人岛加成仍有未知。"
+  },
+  {
+    "id": "narita-brian-arrow",
+    "reference": "https://gamewith.jp/uma-musume/article/show/302466",
+    "note": "历史卡面参考；旧练习满级有效值已含固有，事件触发及无人岛加成仍有未知。"
+  },
+  {
+    "id": "sirius-symboli-first-star",
+    "reference": "https://xn--gck1f423k.xn--1bvt37a.tools/supports/20038/event",
+    "note": "历史卡面参考；旧练习满级有效值已含固有，事件触发及无人岛加成仍有未知。"
+  },
+  {
+    "id": "fine-motion-gratitude",
+    "reference": "https://gamewith.jp/uma-musume/article/show/257451",
+    "note": "历史卡面参考；旧练习满级有效值已含固有，事件触发及无人岛加成仍有未知。"
+  },
+  {
+    "id": "tucker-bryne-instinct",
+    "reference": "https://game8.jp/umamusume/700422",
+    "note": "历史卡面参考；旧练习满级有效值已含固有，事件触发及无人岛加成仍有未知。"
+  },
+  {
+    "id": "chrono-stories-practice-timing-v1",
+    "reference": "docs/modularization/CHRONO-STORIES-20261113.md (NEXT-STORY-01 practice schedule v1)",
+    "note": "独立剧情preset中人为编排的可替换练习设置：六条按角色event_ids顺序在12、24、36、48、60、72回合pre_action各一次，练习概率1、不抽RNG。依据为现有Practice完整育成可达边界与均匀分布展示；不由剧情标题、资料列表顺序或目标赛事反推真实日期。真实时点、前置、概率、次数、共存与繁中无人岛适用性均unknown。仅固定至新局；旧局不热换、不补发。可在独立十文件内容副本改trigger.turn/phase/probability或移除角色引用后经loader新建局。"
+  },
+  {
+    "id": "chrono-story-gate-scroll-jp-effect",
+    "reference": "https://gamewith.jp/uma-musume/article/show/502422",
+    "note": "2026-11-13查阅日服GameWith社区角色页通常イベント(選択肢なし)：ゲート前、夢の絵巻を広げて，效果{\"stats\": [0, 5, 0, 0, 0]}（五维速/耐/力/根/智）。与extra_events.chrono_story_references现存定义一致。非官方、非繁中台服实测；页面未证明发生时点、条件、概率、次数或无人岛适用性；时序另用chrono-stories-practice-timing-v1人为编排，不从标题推断。"
+  },
+  {
+    "id": "chrono-story-history-star-jp-effect",
+    "reference": "https://gamewith.jp/uma-musume/article/show/502422",
+    "note": "2026-11-13查阅日服GameWith社区角色页通常イベント(選択肢なし)：歴史の帳を裂く綺羅星，效果{\"stats\": [0, 0, 5, 0, 0]}（五维速/耐/力/根/智）。与extra_events.chrono_story_references现存定义一致。非官方、非繁中台服实测；页面未证明发生时点、条件、概率、次数或无人岛适用性；时序另用chrono-stories-practice-timing-v1人为编排，不从标题推断。"
+  },
+  {
+    "id": "chrono-story-dream-vote-jp-effect",
+    "reference": "https://gamewith.jp/uma-musume/article/show/502422",
+    "note": "2026-11-13查阅日服GameWith社区角色页通常イベント(選択肢なし)：一票に夢を込めて，效果{\"stats\": [0, 0, 0, 5, 0]}（五维速/耐/力/根/智）。与extra_events.chrono_story_references现存定义一致。非官方、非繁中台服实测；页面未证明发生时点、条件、概率、次数或无人岛适用性；时序另用chrono-stories-practice-timing-v1人为编排，不从标题推断。"
+  },
+  {
+    "id": "chrono-story-mastered-path-jp-effect",
+    "reference": "https://gamewith.jp/uma-musume/article/show/502422",
+    "note": "2026-11-13查阅日服GameWith社区角色页通常イベント(選択肢なし)：極めし道は，效果{\"stats\": [0, 0, 0, 10, 0]}（五维速/耐/力/根/智）。与extra_events.chrono_story_references现存定义一致。非官方、非繁中台服实测；页面未证明发生时点、条件、概率、次数或无人岛适用性；时序另用chrono-stories-practice-timing-v1人为编排，不从标题推断。"
+  },
+  {
+    "id": "chrono-story-lost-ring-jp-effect",
+    "reference": "https://gamewith.jp/uma-musume/article/show/502422",
+    "note": "2026-11-13查阅日服GameWith社区角色页通常イベント(選択肢なし)：失環，效果{\"stats\": [0, 5, 0, 0, 0]}（五维速/耐/力/根/智）。与extra_events.chrono_story_references现存定义一致。非官方、非繁中台服实测；页面未证明发生时点、条件、概率、次数或无人岛适用性；时序另用chrono-stories-practice-timing-v1人为编排，不从标题推断。"
+  },
+  {
+    "id": "chrono-story-strongest-tiara-generation-jp-effect",
+    "reference": "https://gamewith.jp/uma-musume/article/show/502422",
+    "note": "2026-11-13查阅日服GameWith社区角色页通常イベント(選択肢なし)：最強ティアラ世代，效果{\"stats\": [5, 5, 5, 5, 5], \"pt\": 20}（五维速/耐/力/根/智）。与extra_events.chrono_story_references现存定义一致。非官方、非繁中台服实测；页面未证明发生时点、条件、概率、次数或无人岛适用性；时序另用chrono-stories-practice-timing-v1人为编排，不从标题推断。"
+  }
+]

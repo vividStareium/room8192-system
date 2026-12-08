@@ -1,0 +1,130 @@
+[
+  {
+    "character_id": "chrono-genesis",
+    "variant_id": "chrono-genesis-historian",
+    "name": "时代创世",
+    "profiles": [
+      {
+        "stars": 5,
+        "initial_stats": [
+          116,
+          109,
+          106,
+          100,
+          119
+        ],
+        "unique_initial_level": 3
+      }
+    ],
+    "growth_pct": [
+      10,
+      10,
+      0,
+      10,
+      0
+    ],
+    "aptitudes": {
+      "草地": "A",
+      "沙地": "G",
+      "短距离": "G",
+      "一哩": "B",
+      "中距离": "A",
+      "长距离": "A",
+      "领头": "G",
+      "前列": "A",
+      "居中": "C",
+      "后追": "E"
+    },
+    "unique_skill_id": "weaving-history",
+    "starting_skill_ids": [
+      "premonition-of-a-leap",
+      "beyond-admiration",
+      "pace-straight"
+    ],
+    "awakening_skill_ids": [
+      "202472",
+      "202981",
+      "203642",
+      "203441"
+    ],
+    "evolution_rule_ids": [
+      "113301111",
+      "113301211"
+    ],
+    "schedule_id": "chrono-genesis-goals",
+    "event_ids": [
+      "chrono-genesis-legacy-events"
+    ],
+    "source_ids": [
+      "baseline",
+      "chrono-community"
+    ]
+  },
+  {
+    "character_id": "chrono-genesis",
+    "variant_id": "chrono-genesis-historian-stories-v1",
+    "name": "时代创世",
+    "profiles": [
+      {
+        "stars": 5,
+        "initial_stats": [
+          116,
+          109,
+          106,
+          100,
+          119
+        ],
+        "unique_initial_level": 3
+      }
+    ],
+    "growth_pct": [
+      10,
+      10,
+      0,
+      10,
+      0
+    ],
+    "aptitudes": {
+      "草地": "A",
+      "沙地": "G",
+      "短距离": "G",
+      "一哩": "B",
+      "中距离": "A",
+      "长距离": "A",
+      "领头": "G",
+      "前列": "A",
+      "居中": "C",
+      "后追": "E"
+    },
+    "unique_skill_id": "weaving-history",
+    "starting_skill_ids": [
+      "premonition-of-a-leap",
+      "beyond-admiration",
+      "pace-straight"
+    ],
+    "awakening_skill_ids": [
+      "202472",
+      "202981",
+      "203642",
+      "203441"
+    ],
+    "evolution_rule_ids": [
+      "113301111",
+      "113301211"
+    ],
+    "schedule_id": "chrono-genesis-goals",
+    "event_ids": [
+      "chrono-genesis-legacy-events",
+      "chrono-story-gate-scroll-v1",
+      "chrono-story-history-star-v1",
+      "chrono-story-dream-vote-v1",
+      "chrono-story-mastered-path-v1",
+      "chrono-story-lost-ring-v1",
+      "chrono-story-strongest-tiara-generation-v1"
+    ],
+    "source_ids": [
+      "baseline",
+      "chrono-community"
+    ]
+  }
+]

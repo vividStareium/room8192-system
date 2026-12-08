@@ -1,0 +1,366 @@
+[
+  {
+    "card_id": "support-30186",
+    "support_card_id": 30186,
+    "character_id": "gentildonna",
+    "name": "贵妇人",
+    "title": "Balliamo?",
+    "type": "speed",
+    "rarity": "SSR",
+    "effect_units": "legacy-card-units-v1",
+    "note": "effects 为条件未触发面板。满足 when 时对本卡面板加算一次 add；羁绊取本卡羁绊。",
+    "profiles": [
+      {
+        "level": 50,
+        "limit_break": 4,
+        "mode": "base_plus_conditional",
+        "includes_unique": false,
+        "effects": {
+          "friendship": 30,
+          "training": 10,
+          "motivation": 0,
+          "bond": 20,
+          "specialty": 35,
+          "bonus": [0, 0, 0, 0, 0, 0],
+          "race": 0,
+          "fans": 0,
+          "hint_lv": 1,
+          "hint_rate": 20,
+          "initial": [0, 0, 30, 0, 0],
+          "event_heal": 0,
+          "event_effect": 0,
+          "fail_drop": 0,
+          "cost_drop": 0
+        },
+        "initial_skill_pt": 0,
+        "conditional_effects": [
+          {
+            "when": {
+              "bond_at_least": 80
+            },
+            "add": {
+              "bonus": [2, 0, 0, 0, 0, 0]
+            }
+          }
+        ]
+      }
+    ],
+    "hint_skill_ids": [],
+    "hint_skill_names_ja": [
+      "良バ場○",
+      "直線巧者",
+      "末脚",
+      "スタミナキープ",
+      "がんばり屋",
+      "ウマ好み",
+      "しとやかな足取り"
+    ],
+    "hint_status": [6, 0, 2, 0, 0, 0],
+    "event_ids": ["events-support-30186"],
+    "coverage": {
+      "events": "sourced_practice_pack",
+      "hint_skill_id_mapping": "unknown",
+      "tw_server_values": "unknown"
+    },
+    "source_ids": [
+      "umasim-e9bb2939"
+    ],
+    "source": {
+      "url": "https://raw.githubusercontent.com/mee1080/umasim/e9bb2939ba117ea93e556790c353ed3edec27eab/data/support_card.txt",
+      "lookup": {
+        "id": 30186,
+        "talent": 4,
+        "level": 50
+      },
+      "scope": "社区模拟器同级练习值"
+    }
+  },
+  {
+    "card_id": "support-30259",
+    "support_card_id": 30259,
+    "character_id": "fusaichi-pandora",
+    "name": "房一潘朵拉",
+    "title": "ゼッタイ☆天才伝説",
+    "type": "speed",
+    "rarity": "SSR",
+    "effect_units": "legacy-card-units-v1",
+    "note": "effects 为条件未触发面板。满足 when 时对本卡面板加算一次 add；羁绊取本卡羁绊。",
+    "profiles": [
+      {
+        "level": 50,
+        "limit_break": 4,
+        "mode": "base_plus_conditional",
+        "includes_unique": false,
+        "effects": {
+          "friendship": 35,
+          "training": 0,
+          "motivation": 20,
+          "bond": 25,
+          "specialty": 65,
+          "bonus": [0, 0, 0, 0, 0, 0],
+          "race": 5,
+          "fans": 15,
+          "hint_lv": 2,
+          "hint_rate": 30,
+          "initial": [30, 0, 0, 0, 0],
+          "event_heal": 0,
+          "event_effect": 0,
+          "fail_drop": 0,
+          "cost_drop": 0
+        },
+        "initial_skill_pt": 0,
+        "conditional_effects": [
+          {
+            "when": {
+              "bond_at_least": 80
+            },
+            "add": {
+              "bonus": [1, 0, 0, 0, 0, 1]
+            }
+          }
+        ]
+      }
+    ],
+    "hint_skill_ids": [],
+    "hint_skill_names_ja": [
+      "臨機応変",
+      "末脚",
+      "好位追走",
+      "先行コーナー○",
+      "直滑降",
+      "確かな足取り",
+      "飛躍の予感"
+    ],
+    "hint_status": [6, 0, 2, 0, 0, 0],
+    "event_ids": ["events-support-30259"],
+    "coverage": {
+      "events": "sourced_practice_pack",
+      "hint_skill_id_mapping": "unknown",
+      "tw_server_values": "unknown"
+    },
+    "source_ids": [
+      "umasim-e9bb2939"
+    ],
+    "source": {
+      "url": "https://raw.githubusercontent.com/mee1080/umasim/e9bb2939ba117ea93e556790c353ed3edec27eab/data/support_card.txt",
+      "lookup": {
+        "id": 30259,
+        "talent": 4,
+        "level": 50
+      },
+      "scope": "社区模拟器同级练习值"
+    }
+  },
+  {
+    "card_id": "support-30256",
+    "support_card_id": 30256,
+    "character_id": "tamamo-cross",
+    "name": "玉藻十字",
+    "title": "白き稲妻の如く",
+    "type": "power",
+    "rarity": "SSR",
+    "effect_units": "legacy-card-units-v1",
+    "note": "effects 为条件未触发面板。满足 when 时对本卡面板加算一次 add；羁绊取本卡羁绊。",
+    "profiles": [
+      {
+        "level": 30,
+        "limit_break": 0,
+        "mode": "base_plus_conditional",
+        "includes_unique": false,
+        "effects": {
+          "friendship": 28,
+          "training": 0,
+          "motivation": 0,
+          "bond": 25,
+          "specialty": 60,
+          "bonus": [0, 1, 1, 0, 0, 0],
+          "race": 5,
+          "fans": 10,
+          "hint_lv": 2,
+          "hint_rate": 40,
+          "initial": [0, 0, 0, 0, 0],
+          "event_heal": 0,
+          "event_effect": 0,
+          "fail_drop": 0,
+          "cost_drop": 0
+        },
+        "initial_skill_pt": 15,
+        "conditional_effects": [
+          {
+            "when": {
+              "participates_in_friendship_training": true
+            },
+            "add": {
+              "motivation": 60
+            }
+          }
+        ]
+      }
+    ],
+    "hint_skill_ids": [],
+    "hint_skill_names_ja": [
+      "垂れウマ回避",
+      "末脚",
+      "尻尾上がり",
+      "型破り",
+      "快速",
+      "一歩ずつ前へ",
+      "比類なき",
+      "健脚"
+    ],
+    "hint_status": [0, 2, 6, 0, 0, 0],
+    "event_ids": ["events-support-30256"],
+    "coverage": {
+      "events": "sourced_practice_pack",
+      "hint_skill_id_mapping": "unknown",
+      "tw_server_values": "unknown"
+    },
+    "source_ids": [
+      "umasim-e9bb2939"
+    ],
+    "source": {
+      "url": "https://raw.githubusercontent.com/mee1080/umasim/e9bb2939ba117ea93e556790c353ed3edec27eab/data/support_card.txt",
+      "lookup": {
+        "id": 30256,
+        "talent": 0,
+        "level": 30
+      },
+      "scope": "社区模拟器同级练习值"
+    }
+  },
+  {
+    "card_id": "support-30217",
+    "support_card_id": 30217,
+    "character_id": "cesario",
+    "name": "西萨里奥",
+    "title": "慈恵のMother Sea",
+    "type": "wisdom",
+    "rarity": "SSR",
+    "effect_units": "legacy-card-units-v1",
+    "note": "effects 为条件未触发面板。满足 when 时对本卡面板加算一次 add；羁绊取本卡羁绊。",
+    "profiles": [
+      {
+        "level": 50,
+        "limit_break": 4,
+        "mode": "base_plus_conditional",
+        "includes_unique": false,
+        "effects": {
+          "friendship": 20,
+          "training": 0,
+          "motivation": 30,
+          "bond": 20,
+          "specialty": 35,
+          "bonus": [0, 0, 0, 0, 2, 0],
+          "race": 0,
+          "fans": 0,
+          "hint_lv": 2,
+          "hint_rate": 40,
+          "initial": [30, 0, 0, 0, 25],
+          "event_heal": 0,
+          "event_effect": 0,
+          "fail_drop": 0,
+          "cost_drop": 0,
+          "wisdom_heal": 5
+        },
+        "initial_skill_pt": 0,
+        "conditional_effects": [
+          {
+            "when": {
+              "bond_at_least": 80
+            },
+            "add": {
+              "training": 10
+            }
+          }
+        ]
+      }
+    ],
+    "hint_skill_ids": [],
+    "hint_skill_names_ja": [
+      "根幹距離○",
+      "ペースアップ",
+      "末脚",
+      "ありったけ",
+      "闘争心",
+      "食らいつき"
+    ],
+    "hint_status": [0, 0, 0, 0, 6, 5],
+    "event_ids": ["events-support-30217"],
+    "coverage": {
+      "events": "sourced_practice_pack",
+      "hint_skill_id_mapping": "unknown",
+      "tw_server_values": "unknown"
+    },
+    "source_ids": [
+      "umasim-e9bb2939"
+    ],
+    "source": {
+      "url": "https://raw.githubusercontent.com/mee1080/umasim/e9bb2939ba117ea93e556790c353ed3edec27eab/data/support_card.txt",
+      "lookup": {
+        "id": 30217,
+        "talent": 4,
+        "level": 50
+      },
+      "scope": "社区模拟器同级练习值"
+    }
+  },
+  {
+    "card_id": "support-30019",
+    "support_card_id": 30019,
+    "character_id": "haru-urara",
+    "name": "春乌拉拉",
+    "title": "うらら～な休日",
+    "type": "guts",
+    "rarity": "SSR",
+    "effect_units": "legacy-card-units-v1",
+    "note": "常驻固有已计入：友情 20% 与 10% 相乘得 32%，赛后加成 5% 与 5% 相加得 10%。",
+    "profiles": [
+      {
+        "level": 50,
+        "limit_break": 4,
+        "mode": "effective_snapshot",
+        "includes_unique": true,
+        "effects": {
+          "friendship": 32,
+          "training": 15,
+          "motivation": 30,
+          "bond": 0,
+          "specialty": 50,
+          "bonus": [0, 0, 0, 0, 0, 1],
+          "race": 10,
+          "fans": 10,
+          "hint_lv": 0,
+          "hint_rate": 0,
+          "initial": [0, 0, 0, 35, 0],
+          "event_heal": 0,
+          "event_effect": 0,
+          "fail_drop": 0,
+          "cost_drop": 0
+        },
+        "initial_skill_pt": 0,
+        "conditional_effects": []
+      }
+    ],
+    "hint_skill_ids": [],
+    "hint_skill_names_ja": [],
+    "hint_status": [1, 0, 1, 6, 0, 0],
+    "event_ids": ["events-support-30019"],
+    "coverage": {
+      "events": "sourced_practice_pack",
+      "hint_skill_id_mapping": "no_hint_skills",
+      "tw_server_values": "unknown"
+    },
+    "source_ids": [
+      "umasim-e9bb2939"
+    ],
+    "source": {
+      "url": "https://raw.githubusercontent.com/mee1080/umasim/e9bb2939ba117ea93e556790c353ed3edec27eab/data/support_card.txt",
+      "lookup": {
+        "id": 30019,
+        "talent": 4,
+        "level": 50
+      },
+      "scope": "社区模拟器同级练习值"
+    }
+  }
+]

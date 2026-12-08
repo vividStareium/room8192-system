@@ -1,0 +1,60 @@
+{
+  "card_id": "support-30118",
+  "card_title_ja": "[A Win Foreshadowed]",
+  "source_urls": [
+    "https://gametora.com/zh-tw/umamusume/supports/30118-symboli-kris-s",
+    "https://gametora.com/ja/umamusume/supports/30118-symboli-kris-s"
+  ],
+  "source_notes": [
+    "克莉斯耶絲象徵 SSR [A Win Foreshadowed]，本次目标档位 Lv50。GameTora 卡页内嵌 eventData.zh_tw 与 eventData.ja 的事件 ID、顺序、选项和效果已对照。",
+    "第一段上选项增加体力上限 +4。",
+    "采用社区卡表基础效果。台服无人岛实机结算、事件触发时点及发生率未知。"
+  ],
+  "chain": [
+    {
+      "title": "克莉斯耶絲流休假",
+      "title_ja": "クリスエス流のオフ",
+      "gametora_event_id": 797,
+      "choices": [
+        {"label": "体验饮食文化", "effect": {"max_hp": 4, "mood": 1, "card_bond": 5}},
+        {"label": "游览名胜", "effect": {"card_bond": 5, "stats": [0, 7, 7, 7, 0]}}
+      ]
+    },
+    {
+      "title": "大相逕庭的自尊心",
+      "title_ja": "対極の矜持",
+      "gametora_event_id": 798,
+      "choices": [
+        {"label": "无选项", "effect": {"hp": 15, "hint": ["对抗意识○", 2], "card_bond": 5, "stats": [0, 0, 0, 10, 0]}}
+      ]
+    },
+    {
+      "title": "魔鬼教官克莉斯耶絲",
+      "title_ja": "鬼教官クリスエス",
+      "gametora_event_id": 799,
+      "choices": [
+        {"label": "无选项", "effect": {"pt": 10, "hint": ["浑然忘我", 1], "card_bond": 5, "stats": [0, 15, 0, 15, 0]}}
+      ]
+    }
+  ],
+  "random": [
+    {
+      "title": "專家的心境",
+      "title_ja": "仕事人の心情",
+      "gametora_event_id": 157,
+      "choices": [
+        {"label": "称赞她不气馁", "effect": {"card_bond": 5, "stats": [0, 0, 0, 25, 0]}},
+        {"label": "安慰她", "effect": {"hp": 15, "card_bond": 5}}
+      ]
+    },
+    {
+      "title": "專家的心態",
+      "title_ja": "仕事人の心得",
+      "gametora_event_id": 158,
+      "choices": [
+        {"label": "称赞耐力", "effect": {"card_bond": 5, "stats": [0, 15, 0, 0, 0]}},
+        {"label": "问阴天用品", "effect": {"hint": ["阴天○", 1], "card_bond": 5}}
+      ]
+    }
+  ]
+}

@@ -1,0 +1,800 @@
+"""Offline PPO over the frozen Japan Cup v3 option representation.
+
+decide_neural samples from the network over the ordered legal options.
+decide preserves the reference-prior policy for historical controls.
+Keep the sampled step for the action actually executed in the environment.
+"""
+
+from collections.abc import Mapping
+from contextvars import ContextVar
+from copy import deepcopy
+from dataclasses import dataclass, replace
+import json
+import math
+import os
+from pathlib import Path
+import sys
+import tempfile
+from time import perf_counter_ns
+from types import ModuleType
+
+import numpy as np
+
+from . import jc_joint_v3_model as v3
+
+
+KINDS = v3.KINDS
+HIDDEN_SIZE = 256
+OPEN_DECK_STEPS = 5
+SCHEMA = "island-jc-ppo256-v1"
+_SHAPES = {**v3._shapes(HIDDEN_SIZE), "value_w": (HIDDEN_SIZE,), "value_bias": (1,)}
+_REPLAY_ATOL = 1e-10
+_BATCH_OPTIONS = 384
+_NETWORK_SAMPLE = "network_sample_v1"
+_ROOM_ARCHITECTURES = ("deep256_room256_trial", "deep512_room512_trial", "deep1024_room1024_trial", "deep4096_room4096_trial", "deep8192_room8192_trial")
+_CONTEXT_ARCHITECTURES = ("deep4096_context", "deep4096_context256", "deep4096_visible256",
+                          *_ROOM_ARCHITECTURES)
+_CONTEXT_BRANCH = {KINDS.index("event"): 0, KINDS.index("shop_mid"): 1, KINDS.index("shop_final"): 1}
+_DECK_PHASE = KINDS.index("deck")
+_room256_input_capture = ContextVar("room256_input_capture", default=None)
+
+
+def _context_branches(steps):
+    """Adapter rows supported by this minibatch, including forced critic decisions."""
+    return sorted({_CONTEXT_BRANCH[s.phase] for s in steps if s.phase in _CONTEXT_BRANCH})
+
+
+def _observation_params(steps):
+    visible = [s for s in steps if s.phase != _DECK_PHASE]
+    if not visible:
+        return ()
+    names = ("obs_global_w", "obs_query", "obs_up")
+    return names + ("obs_item_w",) if any(s.pack[8][0, 0] for s in visible) else names
+
+
+def _model(params):
+    return v3._model(HIDDEN_SIZE, v3.FEATURE_SCHEMA, v3.DEFAULT_CARD_FIELDS, params)
+
+
+def _pack_options(model, options, kind):
+    if getattr(model, "architecture", None) in _CONTEXT_ARCHITECTURES:
+        return model.pack_options(options, kind)
+    return v3._pack(model, options)
+
+
+def _forward(model, params, phase, pack):
+    method = getattr(model, "forward", None)
+    return v3._forward(params, phase, pack) if method is None else method(params, phase, pack)
+
+
+def _backward(model, params, phase, cache, score_grad, grad):
+    method = getattr(model, "backward", None)
+    if method is None:
+        v3._backward(params, phase, cache, score_grad, grad)
+    else:
+        method(params, phase, cache, score_grad, grad)
+
+
+def _with_params(model, params):
+    method = getattr(model, "with_params", None)
+    return _model(params) if method is None else method(params)
+
+
+def initialize(*, seed=0, value_bias=0.0):
+    """Seed the trainable v3 trunk; begin with zero actor residual and value weights."""
+    params = dict(v3.initialize(seed=seed, hidden_size=HIDDEN_SIZE).params)
+    params["heads"] = np.zeros(_SHAPES["heads"])
+    params["value_w"] = np.zeros(HIDDEN_SIZE)
+    params["value_bias"] = np.array([v3._number(value_bias, "value_bias")])
+    return _model(params)
+
+
+def _prior(options, reference_id, reference_probability, *, neural=False):
+    v3._check_options(options)
+    if not options:
+        raise ValueError("a decision needs at least one legal option")
+    if neural:
+        if reference_id is not None or reference_probability is not None:
+            raise ValueError("network_sample_v1 requires null reference_id and reference_probability")
+        return np.zeros(len(options)), None
+    ids = [str(option["id"]) for option in options]
+    try:
+        reference = ids.index(str(reference_id))
+    except ValueError:
+        raise ValueError("reference_id must identify a legal option") from None
+    probability = v3._number(reference_probability, "reference_probability", positive=True)
+    if len(options) == 1 and probability <= 1:
+        return np.zeros(1), 1.0
+    if not 1 / len(options) < probability < 1:
+        raise ValueError("reference_probability must be strictly between uniform and one")
+    other = math.log1p(-probability) - math.log(len(options) - 1)
+    logits = np.full(len(options), other)
+    # Preserve the strict reference argmax even if adjacent probabilities round to one logit.
+    logits[reference] = max(math.log(probability), math.nextafter(other, math.inf))
+    return logits, probability
+
+
+def _distribution(residual, prior):
+    logits = prior + residual
+    log_probs = v3._log_probabilities(logits, 1.0)
+    if not np.isfinite(log_probs).all():
+        raise ValueError("nonfinite policy log probabilities")
+    return logits, log_probs
+
+
+def _value(params, state):
+    value = float(state @ params["value_w"] + params["value_bias"][0])
+    return v3._number(value, "critic value")
+
+
+def _draw_index(log_probs, draw):
+    cumulative = np.cumsum(np.exp(log_probs))
+    cumulative /= cumulative[-1]
+    return int(np.searchsorted(cumulative, draw, side="right"))
+
+
+def decide(model, kind, options, reference_id, *, reference_probability, rng=None):
+    """Choose from v3 options using prior-plus-residual logits.
+
+    With an RNG (random.Random or NumPy Generator), the result is a rollout
+    step. Use its selected choice in the environment and keep the dict intact.
+    With rng=None, selected is the deterministic argmax.
+    """
+    return _decide(model, kind, options, reference_id, reference_probability, rng, neural=False)
+
+
+def decide_neural(model, kind, options, *, rng):
+    """Sample the raw network softmax with the caller's dedicated policy RNG.
+
+    Supply an RNG independent of the environment. A forced choice consumes no draw.
+    """
+    if isinstance(rng, ModuleType) or not callable(getattr(rng, "random", None)):
+        raise ValueError("decide_neural requires an independent policy rng with a random() method")
+    return _decide(model, kind, options, None, None, rng, neural=True)
+
+
+def _decide_room(model, kind, options, *, rng):
+    """Consume the fresh candidate set built by the room policy for this stop."""
+    if isinstance(rng, ModuleType) or not callable(getattr(rng, "random", None)):
+        raise ValueError("decide_neural requires an independent policy rng with a random() method")
+    return _decide(model, kind, options, None, None, rng, neural=True, own_room_options=True)
+
+
+def _rollout_client():
+    module = sys.modules.get(f"{__package__}.jc_rollout_inference")
+    return None if module is None else module.active_client()
+
+
+def _decide(model, kind, options, reference_id, reference_probability, rng, *, neural,
+            own_room_options=False):
+    phase = v3._phase(kind)
+    client = _rollout_client()
+    if own_room_options:
+        prior = np.zeros(len(options))
+        pack, indices = model._pack_room(options, kind, generated=True)
+        if client is not None:
+            residual, raw_value = client.infer(phase, pack, indices)
+            cache = None
+        else:
+            residual, cache = model._forward_room(model.params, phase, pack, card_indices=indices)
+    else:
+        prior, reference_probability = _prior(options, reference_id, reference_probability, neural=neural)
+        pack = _pack_options(model, options, kind)
+        indices = None
+        if client is not None:
+            residual, raw_value = client.infer(phase, pack, None)
+            cache = None
+        else:
+            residual, cache = _forward(model, model.params, phase, pack)
+    logits, log_probs = _distribution(residual, prior)
+    if client is not None:
+        value = v3._number(raw_value, "critic value")
+    elif "critic_global_w" in model.params:
+        value = v3._number(model.critic_values(model.params, cache)[0], "critic value")
+    else:
+        value = _value(model.params, cache[-1].mean(axis=0))
+    # Resolve exact ties by option ID, using the frozen v3 ranking convention.
+    argmax_index = min(np.flatnonzero(logits == logits.max()).tolist(),
+                       key=lambda index: str(options[index]["id"]))
+    draw = None
+    if rng is not None and len(options) > 1:
+        draw = v3._number(rng.random(), "sampling draw")
+        if not 0 <= draw < 1:
+            raise ValueError("sampling draw must be in [0, 1)")
+        selected = _draw_index(log_probs, draw)
+    else:
+        selected = argmax_index
+    record = {
+        "kind": kind, "options": deepcopy(options) if rng is not None and not own_room_options else options,
+        "reference_id": None if neural else str(reference_id), "reference_probability": reference_probability,
+        "selected": selected, "selected_id": str(options[selected]["id"]),
+        "logits": logits.tolist(), "log_probs": log_probs.tolist(),
+        "logp": float(log_probs[selected]), "value": value,
+        "argmax_index": argmax_index, "argmax_id": str(options[argmax_index]["id"]),
+        "sampled": rng is not None, "draw": draw,
+    }
+    if neural:
+        record["policy_mode"] = _NETWORK_SAMPLE
+    capture = _room256_input_capture.get()
+    if capture is not None:
+        # Keep the arrays used for the sampled decision. The worker replaces
+        # the dense visible items with the existing episode table indices.
+        inputs = tuple(a.astype(np.float32, copy=False) for a in pack[:7])
+        inputs += (None, pack[8])
+        capture.append(_Step(phase, inputs, prior, selected, log_probs, logits, value,
+                             0.0, 0.0, indices, collected=True))
+    return record
+
+
+def _unit_interval(value, name):
+    value = v3._number(value, name)
+    if not 0 <= value <= 1:
+        raise ValueError(f"{name} must be in [0, 1]")
+    return value
+
+
+def gae(rewards, values, *, gamma=1.0, gae_lambda=0.95, terminated=None, bootstrap_value=0.0):
+    """Return (advantages, value targets); terminals cut TD and trace recursion."""
+    gamma = _unit_interval(gamma, "gamma")
+    gae_lambda = _unit_interval(gae_lambda, "gae_lambda")
+    rewards = v3._array(rewards, "rewards")
+    values = v3._array(values, "values")
+    if rewards.ndim != 1 or values.shape != rewards.shape:
+        raise ValueError("rewards and values need equal-length vectors")
+    if terminated is None:
+        terminated = np.zeros(len(rewards), dtype=bool)
+        if len(terminated):
+            terminated[-1] = True
+    else:
+        terminated = np.asarray(terminated)
+        if terminated.dtype.kind != "b" or terminated.shape != rewards.shape:
+            raise ValueError("terminated needs a boolean vector aligned to rewards")
+    following_value = v3._number(bootstrap_value, "bootstrap_value")
+    following_advantage = 0.0
+    advantages = np.empty_like(rewards)
+    for index in range(len(rewards) - 1, -1, -1):
+        if terminated[index]:
+            following_value = following_advantage = 0.0
+        delta = rewards[index] + gamma * following_value - values[index]
+        advantages[index] = delta + gamma * gae_lambda * following_advantage
+        following_value = values[index]
+        following_advantage = advantages[index]
+    targets = values + advantages
+    if not np.isfinite(advantages).all() or not np.isfinite(targets).all():
+        raise ValueError("nonfinite GAE")
+    return advantages, targets
+
+
+def _clipped_loss(log_ratio, advantage, clip):
+    """Negative clipped surrogate, derivative by new selected logp, clip active."""
+    clipped = ((advantage > 0 and log_ratio > math.log1p(clip))
+               or (advantage < 0 and log_ratio < math.log1p(-clip)))
+    if clipped:
+        ratio = 1 + clip if advantage > 0 else 1 - clip
+        return -ratio * advantage, 0.0, True
+    if advantage == 0:
+        return 0.0, 0.0, False
+    loss = -math.exp(log_ratio) * advantage
+    return loss, loss, False
+
+
+@dataclass
+class _Step:
+    phase: int
+    pack: tuple
+    prior: np.ndarray
+    selected: int
+    old_log_probs: np.ndarray
+    network_logits: np.ndarray | None
+    old_value: float
+    advantage: float
+    target: float
+    card_indices: np.ndarray | None = None
+    item_table: np.ndarray | None = None
+    collected: bool = False
+    aux_target: np.ndarray | None = None
+
+
+@dataclass
+class _Room256Collected:
+    """Worker output paired with the same episode's archive."""
+
+    steps: list
+
+
+class _Room256Trace(list):
+    """Collector-owned steps whose visible item lists contain indices into item_rows."""
+
+    __slots__ = ("item_rows",)
+
+    def __init__(self, steps, item_rows):
+        super().__init__(steps)
+        self.item_rows = item_rows
+
+
+def _recorded_step(model, record, old_value, advantage, target, *, room256_item_table=None):
+    if record.get("sampled") is not True:
+        raise ValueError("PPO requires an actual sampled decision")
+    options = record["options"]
+    neural = "policy_mode" in record
+    if neural and record["policy_mode"] != _NETWORK_SAMPLE:
+        raise ValueError("unrecognized recorded policy_mode")
+    if "reference_id" not in record or "reference_probability" not in record:
+        raise ValueError("record must include reference_id and reference_probability")
+    reference_id = record["reference_id"]
+    reference_p = record["reference_probability"]
+    if not neural and reference_id is None:
+        raise ValueError("a legacy record requires a reference_id")
+    prior, probability = _prior(options, reference_id, reference_p, neural=neural)
+    if reference_p != probability:
+        raise ValueError("a forced option must record reference_probability=1")
+    network_logits = None
+    if neural:
+        network_logits = v3._array(record.get("logits"), "recorded network logits")
+        if network_logits.shape != (len(options),):
+            raise ValueError("recorded network logits must match the legal options")
+    selected = v3._index(record["selected"], len(options), "selected")
+    if record["selected_id"] != str(options[selected]["id"]):
+        raise ValueError("selected_id differs from the selected legal option")
+    log_probs = v3._array(record["log_probs"], "old log_probs")
+    logp = v3._number(record["logp"], "old selected logp")
+    if (log_probs.shape != (len(options),) or np.any(log_probs > 0)
+            or not math.isclose(float(np.exp(log_probs).sum()), 1.0, abs_tol=1e-12, rel_tol=0)
+            or logp != log_probs[selected]):
+        raise ValueError("invalid recorded behavior distribution")
+    if len(options) > 1:
+        draw = v3._number(record["draw"], "recorded sampling draw")
+        if not 0 <= draw < 1 or _draw_index(log_probs, draw) != selected:
+            raise ValueError("selected action does not match the recorded sampling draw")
+    elif record["draw"] is not None or logp != 0:
+        raise ValueError("forced decisions must record logp=0 and no random draw")
+    kind = record["kind"]
+    phase = v3._phase(kind)
+    if getattr(model, "architecture", None) in _ROOM_ARCHITECTURES:
+        item_table = None if phase == _DECK_PHASE else room256_item_table
+        pack, card_indices = model._pack_room(options, kind, room256_item_table=item_table)
+        return _Step(phase, pack, prior, selected, log_probs, network_logits, old_value, advantage,
+                     target, card_indices, item_table)
+    pack = _pack_options(model, options, kind)
+    return _Step(phase, pack, prior, selected, log_probs, network_logits, old_value, advantage, target)
+
+
+def _prepare(model, episodes, gamma, gae_lambda):
+    steps = []
+    forks = []
+    openings = []
+    deck_credits = 0
+    rewards = {False: [], True: []}
+    for ep_index, episode in enumerate(episodes):
+        reward = v3._number(episode["terminal_reward"], "terminal_reward")
+        failed = episode["failed"]
+        if type(failed) is not bool or (failed and reward >= 0):
+            raise ValueError("failed episodes require an explicit negative terminal_reward")
+        rewards[failed].append(reward)
+        trace = episode["steps"]
+        collected = type(trace) is _Room256Collected
+        if collected:
+            if getattr(model, "architecture", None) not in _ROOM_ARCHITECTURES:
+                raise ValueError("Collected PPO inputs require Room256")
+            trace = trace.steps
+        deck_mode = episode["deck_mode"]
+        if deck_mode not in ("fixed", "open"):
+            raise ValueError("deck_mode must be fixed or open")
+        if collected:
+            deck_indices = [index for index, step in enumerate(trace) if step.phase == _DECK_PHASE]
+        else:
+            deck_indices = [index for index, step in enumerate(trace) if step["kind"] == "deck"]
+        if deck_mode == "fixed" and deck_indices:
+            raise ValueError("fixed deck steps must be omitted")
+        if deck_mode == "open" and (trace or not failed):
+            if deck_indices != list(range(OPEN_DECK_STEPS)):
+                raise ValueError("open deck needs five contiguous, initial sampled steps")
+        if not trace:
+            if not failed:
+                raise ValueError("a successful episode needs at least one decision")
+            continue
+        old_values = ([step.old_value for step in trace] if collected
+                      else [v3._number(step["value"], "old value") for step in trace])
+        terminal_only = np.zeros(len(trace))
+        terminal_only[-1] = reward
+        advantages, targets = gae(terminal_only, old_values, gamma=gamma, gae_lambda=gae_lambda)
+        room256_item_table = None
+        if type(trace) is _Room256Trace and getattr(model, "architecture", None) in _ROOM_ARCHITECTURES:
+            room256_item_table = model._pack_room256_item_table(trace.item_rows)
+        ep_aux = None if failed else episode.get("aux_targets")
+        if ep_aux is not None:
+            ep_aux = np.asarray(ep_aux, dtype=np.float64)
+        for index, (record, old_value, base, target) in enumerate(
+                zip(trace, old_values, advantages, targets)):
+            advantage = float(base)
+            if collected:
+                if gamma == 1.0 and record.phase == _DECK_PHASE and len(record.prior) > 1:
+                    advantage = v3._number(reward - old_value, "deck advantage")
+                    deck_credits += 1
+                steps.append(replace(record, advantage=advantage, target=float(target), aux_target=ep_aux))
+                continue
+            multi = len(record["options"]) > 1
+            if "fork_baseline" in record:
+                fork = v3._number(record["fork_baseline"], "fork_baseline")
+                applied = gamma == 1.0 and multi
+                if applied:
+                    advantage = v3._number(reward - fork, "fork advantage")
+                forks.append({"episode_index": ep_index, "step_index": index, "kind": record["kind"],
+                              "fork_baseline": fork, "terminal_reward": reward,
+                              "gae_advantage": float(base), "actor_advantage": advantage,
+                              "applied": applied})
+            elif gamma == 1.0 and record["kind"] == "deck" and multi:
+                # The deck prefixes can precede 150+ decisions. Avoid lambda attenuation.
+                advantage = v3._number(reward - old_value, "deck advantage")
+                deck_credits += 1
+            step_obj = _recorded_step(model, record, old_value, advantage, float(target),
+                                      room256_item_table=room256_item_table)
+            if ep_aux is not None:
+                step_obj = replace(step_obj, aux_target=ep_aux)
+            steps.append(step_obj)
+        if deck_indices:
+            conditional = ([float(trace[index].old_log_probs[trace[index].selected])
+                            for index in deck_indices] if collected
+                           else [float(trace[index]["logp"]) for index in deck_indices])
+            openings.append({"episode_index": ep_index, "step_count": len(deck_indices),
+                             "conditional_logps": conditional, "joint_logp": math.fsum(conditional)})
+    if rewards[True] and rewards[False] and max(rewards[True]) >= min(rewards[False]):
+        raise ValueError("failure rewards must be below every successful terminal reward")
+    return steps, forks, deck_credits, len(rewards[True]), openings
+
+
+def _chunks(steps):
+    start = count = 0
+    for index, step in enumerate(steps):
+        width = len(step.prior)
+        if count and count + width > _BATCH_OPTIONS:
+            yield steps[start:index]
+            start = index
+            count = 0
+        count += width
+    if count:
+        yield steps[start:]
+
+
+def _joined_card_indices(steps):
+    if not any(step.card_indices is not None for step in steps):
+        return None
+    if len(steps) == 1:
+        return steps[0].card_indices
+    offset = 0
+    parts = []
+    for step in steps:
+        n = len(step.pack[1])
+        local = np.arange(n, dtype=np.intp) if step.card_indices is None else step.card_indices
+        parts.append(local + offset)
+        offset += n
+    return np.concatenate(parts)
+
+
+def _room_replay_items(params, steps):
+    # Project one episode table at a time. Gather in bounded spans to retain
+    # each row's original order and multiplicity in the per-decision reduction.
+    tables = {}
+    for step in steps:
+        if step.item_table is not None:
+            tables.setdefault(id(step.item_table), []).append(step)
+    weight = params["obs_item_w"]
+    if "critic_item_w" in params:
+        weight = np.concatenate((weight, params["critic_item_w"]), axis=1)
+    contexts = {}
+    for group in tables.values():
+        projected = np.tanh(group[0].item_table @ weight)
+        for start in range(0, len(group), 16):
+            block = group[start:start + 16]
+            indices = [step.pack[7] for step in block]
+            counts = np.array([len(index) for index in indices], dtype=np.intp)
+            nonempty = counts > 0
+            pooled = np.zeros((len(block), weight.shape[1]))
+            if np.any(nonempty):
+                offsets = (np.cumsum(counts) - counts)[nonempty]
+                encoded = projected[np.concatenate(indices)]
+                pooled[nonempty] = np.add.reduceat(encoded, offsets, axis=0) / np.sqrt(counts[nonempty, None])
+            contexts.update((id(step), row) for step, row in zip(block, pooled))
+    return contexts
+
+
+def _room_batch_pack(chunk, pooled_only):
+    packs = []
+    for step in chunk:
+        pack = step.pack
+        if pooled_only:
+            pack = (*pack[:7], None, pack[8])
+        elif step.item_table is not None:
+            pack = (*pack[:7], step.item_table[pack[7]], pack[8])
+        packs.append(pack)
+    return packs
+
+
+def _batch(model, steps, *, clip, entropy_coef, value_coef, grad=None, replay=False,
+           replay_timing=None):
+    params = model.params
+    split_policy = "critic_global_w" in params
+    stats = dict.fromkeys(("policy_loss", "value_loss", "entropy", "clip_fraction", "old_kl"), 0.0)
+    actor_counts = np.zeros(len(KINDS), dtype=int)
+    active = np.zeros(len(KINDS), dtype=bool)
+    buckets = [[] for _ in KINDS]
+    for step in steps:
+        buckets[step.phase].append(step)
+
+    with_grad = grad is not None
+    if with_grad:
+        actor_total = max(sum(len(step.prior) > 1 for step in steps), 1)
+        if not split_policy:
+            value_params = params | {"heads": params["value_w"][None, :]}
+            value_grad = grad | {"heads": grad["value_w"][None, :]}
+
+    timed = replay_timing is not None
+    pack_ns = forward_ns = check_ns = 0
+    room = getattr(model, "architecture", None) in _ROOM_ARCHITECTURES
+    replay_items = {}
+    if room and replay and not with_grad:
+        started = perf_counter_ns() if timed else 0
+        replay_items = _room_replay_items(params, steps)
+        if timed:
+            forward_ns += perf_counter_ns() - started
+    for phase, bucket in enumerate(buckets):
+        for chunk in _chunks(bucket):
+            if timed:
+                pack_started = perf_counter_ns()
+            if room:
+                pooled_only = phase != _DECK_PHASE and all(id(step) in replay_items for step in chunk)
+                contexts = np.stack([replay_items[id(step)] for step in chunk]) if pooled_only else None
+                packs = _room_batch_pack(chunk, pooled_only)
+                indices = _joined_card_indices(chunk)
+            else:
+                packs = [step.pack for step in chunk]
+            pack = packs[0] if len(packs) == 1 else tuple(
+                None if fields[0] is None else np.concatenate(fields, axis=0) for fields in zip(*packs))
+            if timed:
+                forward_started = perf_counter_ns()
+            if room:
+                residual, cache = model._forward_room(
+                    params, phase, pack, decision_sizes=tuple(len(s.prior) for s in chunk),
+                    card_indices=indices, item_context=contexts)
+            elif getattr(model, "architecture", None) in _CONTEXT_ARCHITECTURES:
+                residual, cache = model.forward(params, phase, pack,
+                                                decision_sizes=tuple(len(s.prior) for s in chunk))
+            else:
+                residual, cache = _forward(model, params, phase, pack)
+            if timed:
+                check_started = perf_counter_ns()
+            hidden = cache[-1]
+            values = model.critic_values(params, cache) if split_policy else None
+            if with_grad:
+                actor_derivative = np.zeros_like(residual)
+                critic_derivative = np.zeros(len(chunk)) if split_policy else np.zeros_like(residual)
+            start = 0
+            for decision, step in enumerate(chunk):
+                end = start + len(step.prior)
+                span = slice(start, end)
+                logits, log_probs = _distribution(residual[span], step.prior)
+                value = (v3._number(values[decision], "critic value") if split_policy
+                         else _value(params, hidden[span].mean(axis=0)))
+                if replay and step.network_logits is not None and not np.allclose(
+                        logits, step.network_logits, atol=_REPLAY_ATOL, rtol=0):
+                    raise ValueError("recorded network logits do not replay under frozen model")
+                if replay and (not np.allclose(log_probs, step.old_log_probs, atol=_REPLAY_ATOL, rtol=0)
+                               or not math.isclose(value, step.old_value, abs_tol=_REPLAY_ATOL, rel_tol=0)):
+                    raise ValueError("rollout log probabilities or value do not replay under frozen model")
+                error = value - step.target
+                stats["value_loss"] += 0.5 * error ** 2
+                if with_grad:
+                    if split_policy:
+                        critic_derivative[decision] = value_coef * error / len(steps)
+                    else:
+                        critic_derivative[span] = (value_coef * error) / (len(steps) * len(step.prior))
+                if len(step.prior) > 1:
+                    probs = np.exp(log_probs)
+                    entropy = -float(probs @ log_probs)
+                    log_ratio = float(log_probs[step.selected] - step.old_log_probs[step.selected])
+                    loss, slope, clipped = _clipped_loss(log_ratio, step.advantage, clip)
+                    stats["policy_loss"] += loss
+                    stats["entropy"] += entropy
+                    stats["clip_fraction"] += clipped
+                    stats["old_kl"] += float(np.exp(step.old_log_probs) @ (step.old_log_probs - log_probs))
+                    actor_counts[phase] += 1
+                    if with_grad:
+                        derivative = -slope * probs + entropy_coef * probs * (log_probs + entropy)
+                        derivative[step.selected] += slope
+                        actor_derivative[span] = derivative / actor_total
+                start = end
+            if timed:
+                check_ns += perf_counter_ns() - check_started
+                forward_ns += check_started - forward_started
+                pack_ns += forward_started - pack_started
+            if with_grad and np.any(actor_derivative):
+                active[phase] = True
+                _backward(model, params, phase, cache, actor_derivative, grad)
+            if with_grad and np.any(critic_derivative):
+                if split_policy:
+                    model.critic_backward(params, phase, cache, critic_derivative, grad)
+                else:
+                    # The old critic reuses the actor cache with a synthetic head.
+                    _backward(model, value_params, 0, cache, critic_derivative, value_grad)
+                    grad["value_bias"][0] += critic_derivative.sum()
+
+    if timed:
+        summary_started = perf_counter_ns()
+    actor_count = max(int(actor_counts.sum()), 1)
+    stats["value_loss"] /= max(len(steps), 1)
+    for name in ("policy_loss", "entropy", "clip_fraction", "old_kl"):
+        stats[name] /= actor_count
+    stats["loss"] = stats["policy_loss"] - entropy_coef * stats["entropy"] + value_coef * stats["value_loss"]
+    if timed:
+        replay_timing.update(
+            old_cpu64_pack_ns=pack_ns,
+            old_cpu64_forward_ns=forward_ns,
+            old_cpu64_check_ns=check_ns + (perf_counter_ns() - summary_started),
+        )
+    return stats, actor_counts, active
+
+
+def _collected_before(steps, *, entropy_coef, value_coef, **_):
+    # With the behavior policy on both sides, the ratio is one and KL is zero.
+    counts = np.zeros(len(KINDS), dtype=int)
+    policy_loss = entropy = value_loss = 0.0
+    for step in steps:
+        value_loss += 0.5 * (step.old_value - step.target) ** 2
+        if len(step.prior) > 1:
+            counts[step.phase] += 1
+            policy_loss -= step.advantage
+            entropy -= float(np.exp(step.old_log_probs) @ step.old_log_probs)
+    actors = max(int(counts.sum()), 1)
+    policy_loss /= actors
+    entropy /= actors
+    value_loss /= max(len(steps), 1)
+    return dict(policy_loss=policy_loss, entropy=entropy, value_loss=value_loss,
+                clip_fraction=0.0, old_kl=0.0,
+                loss=policy_loss - entropy_coef * entropy + value_coef * value_loss), counts
+
+
+def _integer(value, label):
+    if isinstance(value, bool) or not isinstance(value, (int, np.integer)) or value < 1:
+        raise ValueError(f"{label} must be a positive integer")
+    return int(value)
+
+
+def _adam(model, steps, rng, rate, epochs, batch_size, settings):
+    first = {name: np.zeros_like(weight) for name, weight in model.params.items()}
+    second = {name: np.zeros_like(weight) for name, weight in model.params.items()}
+    head_times = np.zeros(len(KINDS), dtype=int)
+    branch_times = [0, 0]
+    obs_times = {}
+    iteration = 0
+    for _ in range(epochs):
+        order = rng.permutation(len(steps))
+        for start in range(0, len(steps), batch_size):
+            selection = [steps[index] for index in order[start:start + batch_size]]
+            grad = {name: np.zeros_like(weight) for name, weight in model.params.items()}
+            _, _, active = _batch(model, selection, grad=grad, **settings)
+            params = {name: weight.copy() for name, weight in model.params.items()}
+            iteration += 1
+            head_times[active] += 1
+            branches = _context_branches(selection) if "ctx_self" in params else []
+            for branch in branches:
+                branch_times[branch] += 1
+            observations = _observation_params(selection) if "obs_up" in params else ()
+            for name in observations:
+                obs_times[name] = obs_times.get(name, 0) + 1
+            for name in params:
+                if not np.isfinite(grad[name]).all():
+                    raise ValueError(f"nonfinite gradient for {name}")
+                if name == "heads":
+                    updates = [(active, head_times[active, None])]
+                elif "ctx_self" in params and name.startswith("ctx_"):
+                    updates = [(b, branch_times[b]) for b in branches]
+                elif name.startswith("obs_"):
+                    updates = [(slice(None), obs_times[name])] if name in observations else []
+                else:
+                    updates = [(slice(None), iteration)]
+                for rows, time in updates:
+                    change = grad[name][rows]
+                    first[name][rows] = 0.9 * first[name][rows] + 0.1 * change
+                    second[name][rows] = 0.999 * second[name][rows] + 0.001 * change ** 2
+                    mean = first[name][rows] / (1 - 0.9 ** time)
+                    variance = second[name][rows] / (1 - 0.999 ** time)
+                    params[name][rows] -= rate * mean / (np.sqrt(variance) + 1e-8)
+            model = _with_params(model, params)
+    return model
+
+
+def update(model, episodes, *, gamma=1.0, gae_lambda=0.95, clip=0.2, entropy_coef=0.01,
+           value_coef=0.5, learning_rate=3e-4, epochs=4, batch_size=32, seed=0, replay_after=True):
+    """Run mini-batch clipped PPO from one frozen rollout model.
+
+    Episodes have steps, terminal_reward, failed and deck_mode (fixed/open).
+    A fixed opening omits deck steps. An open opening records five consecutive
+    initial deck decisions with their own legal prefix options and logp.
+    Successful rewards are centered race-time returns (higher is better).
+    The caller supplies negative failure rewards below the successful returns.
+    For gamma=1, an optional step fork_baseline overrides its actor advantage
+    with terminal_reward minus the independent same-state MC baseline. Without
+    a fork override, each sampled deck prefix gets full terminal credit minus
+    its old value. The critic always regresses the real-trajectory GAE targets.
+    Adam moments are local to this rollout update and used across its epochs.
+    Returns a new frozen model and a JSON-compatible report.
+    """
+    gamma = _unit_interval(gamma, "gamma")
+    gae_lambda = _unit_interval(gae_lambda, "gae_lambda")
+    clip = _unit_interval(clip, "clip")
+    entropy_coef = v3._number(entropy_coef, "entropy_coef")
+    value_coef = v3._number(value_coef, "value_coef")
+    learning_rate = v3._number(learning_rate, "learning_rate", positive=True)
+    epochs = _integer(epochs, "epochs")
+    batch_size = _integer(batch_size, "batch_size")
+    if not 0 < clip < 1 or min(entropy_coef, value_coef) < 0:
+        raise ValueError("clip must be in (0, 1) and loss coefficients must be nonnegative")
+    episodes = list(episodes)
+    if not episodes:
+        raise ValueError("PPO needs at least one episode")
+    steps, forks, deck_credits, failures, openings = _prepare(model, episodes, gamma, gae_lambda)
+    settings = {"clip": clip, "entropy_coef": entropy_coef, "value_coef": value_coef}
+    before, counts, _ = _batch(model, steps, replay=True, **settings)
+    trained = _adam(model, steps, np.random.default_rng(seed), learning_rate, epochs, batch_size, settings)
+    if replay_after:
+        after, _, _ = _batch(trained, steps, **settings)
+    else:
+        after = {"replayed": False}
+    delta = trained.params["heads"] - model.params["heads"]
+    return trained, {
+        "episodes": len(episodes), "failed_episodes": failures, "steps": len(steps),
+        "actor_samples": dict(zip(KINDS, counts.tolist())),
+        "actor_head_delta": dict(zip(KINDS, np.linalg.norm(delta, axis=1).tolist())),
+        "deck_steps": sum(opening["step_count"] for opening in openings),
+        "open_episodes_with_deck": len(openings), "deck_openings": openings,
+        "deck_credit_count": deck_credits,
+        "fork_baseline_count": len(forks), "fork_override_count": sum(row["applied"] for row in forks),
+        "fork_overrides": forks, "before": before, "after": after,
+    }
+
+
+def serialize(model):
+    return {**v3.serialize(model), "schema": SCHEMA}
+
+
+def deserialize(payload):
+    """Validate an exact 256-wide PPO checkpoint and freeze its float64 weights."""
+    metadata = {
+        "schema": SCHEMA, "feature_schema": v3.FEATURE_SCHEMA, "hidden_size": HIDDEN_SIZE,
+        "kinds": list(KINDS), "feature_dim": v3.FEATURE_DIM, "card_dim": v3.CARD_DIM,
+        "max_cards": v3.MAX_CARDS, "token_dim": v3.TOKEN_DIM,
+    }
+    if (not isinstance(payload, Mapping) or payload.keys() != metadata.keys() | {"params", "card_fields"}
+            or any(type(payload[key]) is not type(value) or payload[key] != value
+                   for key, value in metadata.items())):
+        raise ValueError("PPO checkpoint schema or dimensions do not match")
+    v3._card_fields(payload["card_fields"])
+    weights = payload["params"]
+    if not isinstance(weights, Mapping) or weights.keys() != _SHAPES.keys():
+        raise ValueError("unexpected PPO checkpoint parameter keys")
+    params = {name: v3._array(weights[name], name).copy() for name in _SHAPES}
+    if any(params[name].shape != shape for name, shape in _SHAPES.items()):
+        raise ValueError("PPO checkpoint parameter shape mismatch")
+    return _model(params)
+
+
+def save_model(model, path):
+    """Atomically write a deterministic UTF-8 JSON checkpoint."""
+    path = Path(path)
+    contents = json.dumps(serialize(model), allow_nan=False, ensure_ascii=False,
+                          sort_keys=True, indent=2) + "\n"
+    temporary = None
+    try:
+        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", newline="\n",
+                                            dir=path.parent, delete=False) as output:
+            temporary = Path(output.name)
+            output.write(contents)
+        os.replace(temporary, path)
+    finally:
+        if temporary is not None:
+            temporary.unlink(missing_ok=True)
+
+
+def load_model(path):
+    with Path(path).open(encoding="utf-8") as source:
+        return deserialize(json.load(source, object_pairs_hook=v3._unique_keys))

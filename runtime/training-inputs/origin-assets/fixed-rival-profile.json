@@ -1,0 +1,339 @@
+{
+  "schema": "jc-fixed-rival-profile-candidate-v1",
+  "status": "candidate_not_integrated",
+  "source_user_json": {
+    "character": "時代創世",
+    "costume": "璀璨的編纂者",
+    "rank": "UC9",
+    "score": 47299,
+    "stats": {
+      "speed": 1857,
+      "stamina": 1306,
+      "power": 1653,
+      "guts": 1519,
+      "wisdom": 1267
+    },
+    "aptitude": {
+      "turf": "A",
+      "dirt": "G",
+      "sprint": "G",
+      "mile": "B",
+      "medium": "S",
+      "long": "A",
+      "front_runner": "G",
+      "pace_chaser": "A",
+      "late_surger": "C",
+      "end_closer": "E"
+    },
+    "unique_skill": {
+      "name": "Weaving History",
+      "level": 6
+    },
+    "evolved_skills": [
+      "永永無窮",
+      "創世的一頁",
+      "開拓者的軌跡",
+      "通往未知的考驗"
+    ],
+    "gold_skills": [
+      "追上去！",
+      "全心全力",
+      "光芒圓刃",
+      "尾巴躍龍門",
+      "神速"
+    ],
+    "normal_skills": [
+      "惠福的船歌",
+      "夏日天空下的光暈",
+      "彎道靈巧○",
+      "直線靈巧",
+      "避開力竭賽馬娘",
+      "臨機應變",
+      "準備突圍",
+      "中距離直線○",
+      "前列直線◎",
+      "重整態勢",
+      "前列的訣竅◎",
+      "喜愛賽馬娘",
+      "咬住不放",
+      "優雅的步伐",
+      "初期靈巧",
+      "一步一步向前",
+      "滿腔鬥志",
+      "光明",
+      "競賽的精髓・體能"
+    ]
+  },
+  "native_rival": {
+    "stats": [
+      1857,
+      1306,
+      1653,
+      1519,
+      1267
+    ],
+    "turf": 7,
+    "middle": 8,
+    "senko": 7,
+    "skills": [
+      {
+        "id": 101331,
+        "level": 6
+      },
+      {
+        "id": 113301111,
+        "level": 1
+      },
+      {
+        "id": 113301211,
+        "level": 1
+      },
+      {
+        "id": 411011,
+        "level": 1
+      },
+      {
+        "id": 411021,
+        "level": 1
+      },
+      {
+        "id": 200461,
+        "level": 1
+      },
+      {
+        "id": 200511,
+        "level": 1
+      },
+      {
+        "id": 201113,
+        "level": 1
+      },
+      {
+        "id": 201612,
+        "level": 1
+      },
+      {
+        "id": 202551,
+        "level": 1
+      },
+      {
+        "id": 910151,
+        "level": 1
+      },
+      {
+        "id": 910321,
+        "level": 1
+      },
+      {
+        "id": 200332,
+        "level": 1
+      },
+      {
+        "id": 200362,
+        "level": 1
+      },
+      {
+        "id": 200492,
+        "level": 1
+      },
+      {
+        "id": 200502,
+        "level": 1
+      },
+      {
+        "id": 200582,
+        "level": 1
+      },
+      {
+        "id": 201102,
+        "level": 1
+      },
+      {
+        "id": 201311,
+        "level": 1
+      },
+      {
+        "id": 201362,
+        "level": 1
+      },
+      {
+        "id": 201531,
+        "level": 1
+      },
+      {
+        "id": 201591,
+        "level": 1
+      },
+      {
+        "id": 202472,
+        "level": 1
+      },
+      {
+        "id": 202532,
+        "level": 1
+      },
+      {
+        "id": 202802,
+        "level": 1
+      },
+      {
+        "id": 203362,
+        "level": 1
+      },
+      {
+        "id": 203472,
+        "level": 1
+      },
+      {
+        "id": 203642,
+        "level": 1
+      },
+      {
+        "id": 210101,
+        "level": 1
+      }
+    ],
+    "fan_count": 0,
+    "rarity": 5
+  },
+  "native_rival_status": "拟议对象：现有仓库Request拒绝未知rival字段；需新构建实现",
+  "assumptions": {
+    "fan_count": {
+      "value": 0,
+      "basis": "用户未给；原生 Request 可选字段缺省0，仅为诊断假设",
+      "impact": "写入 HorseInput；已收录25项触发式未见 fan_count，但未证明整套模型及缺项不受影响"
+    },
+    "rarity": {
+      "value": 5,
+      "basis": "用户未给星数；5采用现有native验证样例，仅为候选假设，不由UC9或固有Lv6推断",
+      "impact": "Request必填1..5并传入HorseInput；结果敏感性未验证"
+    },
+    "motivation": {
+      "value": 3,
+      "basis": "用户未给；现有horse()固定3，README称普通干劲",
+      "impact": "属于赛模固定设定，可能影响结果，未经敏感性实验"
+    },
+    "remaining_unknowns": [
+      "闸位、比赛中状态、实际发动、缺项效果、粉丝数、星数、干劲均未由用户提供或实测"
+    ]
+  },
+  "aptitude_code_basis": "timing._request ranks=GFEDCBAS，G=1…S=8",
+  "coverage": {
+    "catalog": {
+      "supported": 24,
+      "partial": 1,
+      "missing": 4,
+      "unsupported": 0
+    },
+    "missing_ids": [
+      411011,
+      411021,
+      910321,
+      202802
+    ],
+    "complete_current_native": false,
+    "current_catalog_admitted_subset": [
+      {
+        "id": 101331,
+        "level": 6
+      },
+      {
+        "id": 113301111,
+        "level": 1
+      },
+      {
+        "id": 113301211,
+        "level": 1
+      },
+      {
+        "id": 200461,
+        "level": 1
+      },
+      {
+        "id": 200511,
+        "level": 1
+      },
+      {
+        "id": 201113,
+        "level": 1
+      },
+      {
+        "id": 201612,
+        "level": 1
+      },
+      {
+        "id": 202551,
+        "level": 1
+      },
+      {
+        "id": 910151,
+        "level": 1
+      },
+      {
+        "id": 200332,
+        "level": 1
+      },
+      {
+        "id": 200362,
+        "level": 1
+      },
+      {
+        "id": 200492,
+        "level": 1
+      },
+      {
+        "id": 200502,
+        "level": 1
+      },
+      {
+        "id": 200582,
+        "level": 1
+      },
+      {
+        "id": 201102,
+        "level": 1
+      },
+      {
+        "id": 201311,
+        "level": 1
+      },
+      {
+        "id": 201362,
+        "level": 1
+      },
+      {
+        "id": 201531,
+        "level": 1
+      },
+      {
+        "id": 201591,
+        "level": 1
+      },
+      {
+        "id": 202472,
+        "level": 1
+      },
+      {
+        "id": 202532,
+        "level": 1
+      },
+      {
+        "id": 203362,
+        "level": 1
+      },
+      {
+        "id": 203472,
+        "level": 1
+      },
+      {
+        "id": 203642,
+        "level": 1
+      },
+      {
+        "id": 210101,
+        "level": 1
+      }
+    ],
+    "warning": "25项含一项partial及alpha近似；不能把子集当作完整对手或把missing静默当零"
+  }
+}

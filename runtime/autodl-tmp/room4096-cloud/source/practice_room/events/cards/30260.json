@@ -1,0 +1,59 @@
+{
+  "card_id": "support-30260",
+  "card_title_ja": "[グレイッシュPARTY☆]",
+  "source_urls": [
+    "https://gametora.com/zh-tw/umamusume/supports/30260-mejiro-mcqueen",
+    "https://gametora.com/ja/umamusume/supports/30260-mejiro-mcqueen"
+  ],
+  "source_notes": [
+    "目白麥昆 SSR [グレイッシュPARTY☆]，本次目标档位 Lv50。GameTora 卡页内嵌 eventData.zh_tw 与 eventData.ja 的事件 ID、顺序、选项和效果已对照。",
+    "连续事件为速度版独立链，与耐力版共用普通事件目录。普通事件中体力上限 +4 与当前体力分别结算。",
+    "采用社区卡表基础效果。台服无人岛实机结算、事件触发时点及发生率未知。"
+  ],
+  "chain": [
+    {
+      "title": "灰色調俱樂部成立",
+      "title_ja": "グレイッシュ倶楽部、結成",
+      "gametora_event_id": 1167,
+      "choices": [
+        {"label": "无选项", "effect": {"mood": 1, "hp": 10, "card_bond": 5}}
+      ]
+    },
+    {
+      "title": "灰色的釣魚日常",
+      "title_ja": "グレイな釣り日和",
+      "gametora_event_id": 1168,
+      "choices": [
+        {"label": "无选项", "effect": {"card_bond": 5, "stats": [15, 0, 0, 0, 0]}}
+      ]
+    },
+    {
+      "title": "灰色的卡拉OK大賽",
+      "title_ja": "グレイなカラオケ大会",
+      "gametora_event_id": 1169,
+      "choices": [
+        {"label": "无选项", "effect": {"hint": ["极尽炽烈", 1], "card_bond": 5, "stats": [20, 0, 0, 0, 0]}}
+      ]
+    }
+  ],
+  "random": [
+    {
+      "title": "為了維持體重",
+      "title_ja": "体重を保つ為",
+      "gametora_event_id": 19,
+      "choices": [
+        {"label": "赛前控制饮食", "effect": {"hp": -10, "card_bond": 5, "stats": [0, 15, 0, 0, 0]}},
+        {"label": "进食后加练", "effect": {"max_hp": 4, "card_bond": 5, "stats": [0, 5, 0, 0, 0]}}
+      ]
+    },
+    {
+      "title": "為了達到巔峰",
+      "title_ja": "高みに至る為",
+      "gametora_event_id": 20,
+      "choices": [
+        {"label": "练耐力与根性", "effect": {"card_bond": 5, "stats": [0, 5, 0, 5, 0]}},
+        {"label": "练起跑", "effect": {"hint": ["先駆け", 1], "card_bond": 5}}
+      ]
+    }
+  ]
+}

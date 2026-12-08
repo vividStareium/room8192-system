@@ -1,0 +1,3168 @@
+{
+  "schema": "jc-auto-checkpoint-evaluation/v1",
+  "panel_sha256": "af267d0bb84f9fbcae56da98524cfe57c1db8ec62f095ee348669d713c3b7954",
+  "checkpoint": "/root/room8192-system/runtime/system-room/history-artifacts/baseline-r20.npz",
+  "checkpoint_sha256": "10bf7a8cd64c87fe86b8c9912eea64b1311f56de7e1a71f0b1e74ee9ed252f19",
+  "opponents_sha256": "d630aeacf4d8ba2c95a35afa3351384ccc9b9588ae1b218391b5031ce67fe8c9",
+  "collection": {
+    "directory": "baseline",
+    "checkpoint_sha256": "10bf7a8cd64c87fe86b8c9912eea64b1311f56de7e1a71f0b1e74ee9ed252f19",
+    "episodes": [
+      {
+        "path": "episode-0000.json.gz",
+        "sha256": "091807b7ae4232f5a0f22876d38aa1d3adf80d0c633ee96de6b89fe0b02aeae1",
+        "job": {
+          "seed": 2128001,
+          "group": "FIXED",
+          "policy_seed": 2147409010,
+          "deck": [
+            [
+              "fine-motion-gratitude",
+              30
+            ],
+            [
+              "support-30259",
+              50
+            ],
+            [
+              "support-30256",
+              30
+            ],
+            [
+              "support-30153",
+              30
+            ],
+            [
+              "support-30170",
+              30
+            ],
+            [
+              "tucker-bryne-instinct",
+              50
+            ]
+          ]
+        }
+      },
+      {
+        "path": "episode-0001.json.gz",
+        "sha256": "6d09cb6a61763af8b406b74427a7644b95d036bc48ac2e7b945e7981ee40838a",
+        "job": {
+          "seed": 2128001,
+          "group": "OPEN",
+          "policy_seed": 2147409010
+        }
+      },
+      {
+        "path": "episode-0002.json.gz",
+        "sha256": "bea9f98fd53a10ebe6ffe0b9fa720037b26ac1cfeb098b4973600acd9572dd1d",
+        "job": {
+          "seed": 2128002,
+          "group": "FIXED",
+          "policy_seed": 2147410019,
+          "deck": [
+            [
+              "support-30170",
+              30
+            ],
+            [
+              "support-30259",
+              50
+            ],
+            [
+              "support-30255",
+              50
+            ],
+            [
+              "support-30217",
+              50
+            ],
+            [
+              "support-30280",
+              30
+            ],
+            [
+              "tucker-bryne-instinct",
+              50
+            ]
+          ]
+        }
+      },
+      {
+        "path": "episode-0003.json.gz",
+        "sha256": "cf6693d8e8c4b659264080e6ff02b901e8eba426d304b3ff95bf8757c2fa2925",
+        "job": {
+          "seed": 2128002,
+          "group": "OPEN",
+          "policy_seed": 2147410019
+        }
+      }
+    ],
+    "workers": 4,
+    "wall_seconds": 114.15380379999988,
+    "head_to_head": true,
+    "head_to_head_source_sha256": "750a2e8ac306e798392f5f0a7d2aef83fd78c9a2579a001e78b5b3a801c8afb8",
+    "manifest_sha256": "7a3a95eb3482a21ea3fd36e46068b74946530e356edc7d6f6a5d162036e4a051"
+  },
+  "episodes": [
+    {
+      "seed": 2128001,
+      "group": "FIXED",
+      "policy_seed": 2147409010,
+      "deck": [
+        [
+          "fine-motion-gratitude",
+          30
+        ],
+        [
+          "support-30259",
+          50
+        ],
+        [
+          "support-30256",
+          30
+        ],
+        [
+          "support-30153",
+          30
+        ],
+        [
+          "support-30170",
+          30
+        ],
+        [
+          "tucker-bryne-instinct",
+          50
+        ]
+      ],
+      "opening_sha256": "abee72c618c86ad2206d8549b57d1f4939c3f78e5213f4b18b24aa5ef7061a59",
+      "status": "ok",
+      "reason": null,
+      "turn": null,
+      "mean_raw_seconds": 118.03025076124403,
+      "native_input_sha256": "80756ae39919f34e48bb5823852100a60eaca91d29233ee0c9dcce1b7400d115",
+      "cultivation_score": null,
+      "known_cultivation_subtotal": 13535,
+      "score_status": "partial",
+      "head_to_head": {
+        "schema": "jc-auto-reference-head-to-head/v1",
+        "status": "ok",
+        "horse_label": "時代創世（璀璨的編纂者）UC9 47299",
+        "character": "時代創世",
+        "costume": "璀璨的編纂者",
+        "rank": "UC9",
+        "score": 47299,
+        "profile_path": "E:\\Uma-Training-Ops\\jc-rival-candidate\\fixed-rival-profile.json",
+        "profile_sha256": "172efb36e6ac54238d69c0f6681f6ab93cf252ebd39a1b62cd6d25d80b29da82",
+        "assumptions": {
+          "fan_count": {
+            "value": 0,
+            "basis": "用户未给；原生 Request 可选字段缺省0，仅为诊断假设",
+            "impact": "写入 HorseInput；已收录25项触发式未见 fan_count，但未证明整套模型及缺项不受影响"
+          },
+          "rarity": {
+            "value": 5,
+            "basis": "用户未给星数；5采用现有native验证样例，仅为候选假设，不由UC9或固有Lv6推断",
+            "impact": "Request必填1..5并传入HorseInput；结果敏感性未验证"
+          },
+          "motivation": {
+            "value": 3,
+            "basis": "用户未给；现有horse()固定3，README称普通干劲",
+            "impact": "属于赛模固定设定，可能影响结果，未经敏感性实验"
+          },
+          "remaining_unknowns": [
+            "闸位、比赛中状态、实际发动、缺项效果、粉丝数、星数、干劲均未由用户提供或实测"
+          ]
+        },
+        "descriptor_path": "E:\\Uma-Training-Ops\\jc-rival-candidate\\native-next\\release-descriptor.json",
+        "descriptor_sha256": "d4ba2fed4a07f336246d5f56c6a7bee5955d7ba040b58107134122ec140826c9",
+        "release_id": "jc-passive-202652-09cd0765",
+        "native_profile": "jc-rival-candidate-v2",
+        "engine_revision": "83b3ae13f54fceecbc69e45347176986e3cf074a",
+        "native_sha256": "09cd07658882b44eba9a5297013b8d2644448f7a6399e5a756c0c4aec4d86f89",
+        "candidate_manifest_sha256": "3b5a7a45432b3eb0e523598bd4d8b457a74fd55edf61c9b55bccdda4ad80e60b",
+        "data_sha256": {
+          "alpha_selected.json": "3f50411202dda11743eae810a834fdf5b56b5e4645acc064adfc2b026bd75dda",
+          "courseeventparam/10606.json": "b1e53bba15fef80d2f1c2b1acf58d6eff82d99d9ccc14daa04fe2183d37f748f",
+          "coursepath/an_pos_race10006_00_2400_00_0_0.json": "ad267c37593967e428245431bb203f27a53c781a6abd7b8031ba65207d6defe6",
+          "coursepath/an_pos_race10006_01_0000_00_0_0.json": "5ca1d785440d95112e717e6d91fc40e04cc784f94758990e33c02539f51450d8",
+          "master_sim.db": "091045a8861278eaac76eeab05fb5f2aaf32c0c563232558860c86d25bb73835",
+          "race_paramdefine.json": "05ab581a4ad1efc0a65d7454b009fa18eac3bf1efac5092edf9d3c3791a9a561"
+        },
+        "native_catalog_sha256": "64f28bb2ee2a25ab54793ab83a16ecd69a0a098fda35ed133fa19a9b0de4970d",
+        "player_input_sha256": "80756ae39919f34e48bb5823852100a60eaca91d29233ee0c9dcce1b7400d115",
+        "rival_input_sha256": "f9b12a636981ea9ebbbde04d4fcff1e75b4dd79adc860ba97761c00fd32f5df9",
+        "native_request_sha256": "73e67fa4a3bc5b38fe0d1e518310c30c1f1f7a24c25c6cabd3271019690daf67",
+        "admitted_rival_skill_ids": [
+          101331,
+          200332,
+          200362,
+          200461,
+          200492,
+          200502,
+          200511,
+          200582,
+          201102,
+          201113,
+          201311,
+          201362,
+          201531,
+          201591,
+          201612,
+          202472,
+          202532,
+          202551,
+          202802,
+          203362,
+          203472,
+          203642,
+          210101,
+          411011,
+          411021,
+          910151,
+          910321,
+          113301111,
+          113301211
+        ],
+        "group": {
+          "preset": "japan-cup-balanced-gates-v2",
+          "course_id": 10606,
+          "track_id": 10006,
+          "distance_m": 2400,
+          "horse_count": 18,
+          "synthetic_opponent_count": 16,
+          "opponents_sha256": "70cc70de7a24a437fd11ade07d8901005be82804d33712a1ac742e2efcdf42de",
+          "rival_target_id": "fixed-rival:43e536f456bfb0377b3fdcc5fe4619e7153207acd35f9f76f39fc81bbed22733",
+          "replaced_reference_id": "ref-09",
+          "race_seeds": [
+            240001,
+            240002,
+            240003,
+            240004,
+            240005,
+            240006,
+            240007,
+            240008,
+            240009,
+            240010,
+            240011,
+            240012,
+            240013,
+            240014,
+            240015,
+            240016,
+            240017,
+            240018,
+            240019,
+            240020,
+            240021,
+            240022,
+            240023,
+            240024,
+            240025,
+            240026,
+            240027,
+            240028,
+            240029,
+            240030,
+            240031,
+            240032,
+            240033,
+            240034,
+            240035,
+            240036
+          ],
+          "gates_sha256": "c10cf5c04d45742ca71c44ad84d07b74d00ba150023e4d5a8377438a5305b081",
+          "rival_gates_sha256": "5db3d4a33bd6a89bd0fd468b64647800c2416d836208b1df42b7b020e00ecb5e"
+        },
+        "group_sha256": "63a9617419f023d8357a3514590a1839dc33b19750e8adbc130bbb4c592f0673",
+        "replaced_reference_id": "ref-09",
+        "rival_target_id": "fixed-rival:43e536f456bfb0377b3fdcc5fe4619e7153207acd35f9f76f39fc81bbed22733",
+        "opponents_sha256": "70cc70de7a24a437fd11ade07d8901005be82804d33712a1ac742e2efcdf42de",
+        "gates_sha256": "c10cf5c04d45742ca71c44ad84d07b74d00ba150023e4d5a8377438a5305b081",
+        "rival_gates_sha256": "5db3d4a33bd6a89bd0fd468b64647800c2416d836208b1df42b7b020e00ecb5e",
+        "samples": [
+          {
+            "seed": 240001,
+            "player": {
+              "gate": 6,
+              "rank": 18,
+              "raw_seconds": 118.35503387451172
+            },
+            "rival": {
+              "gate": 15,
+              "rank": 1,
+              "raw_seconds": 114.67420196533203
+            },
+            "gap_seconds": 3.6808319091796875,
+            "outcome": "loss"
+          },
+          {
+            "seed": 240002,
+            "player": {
+              "gate": 17,
+              "rank": 17,
+              "raw_seconds": 118.27420043945312
+            },
+            "rival": {
+              "gate": 8,
+              "rank": 1,
+              "raw_seconds": 114.64409637451172
+            },
+            "gap_seconds": 3.6301040649414062,
+            "outcome": "loss"
+          },
+          {
+            "seed": 240003,
+            "player": {
+              "gate": 15,
+              "rank": 15,
+              "raw_seconds": 117.97222900390625
+            },
+            "rival": {
+              "gate": 6,
+              "rank": 1,
+              "raw_seconds": 114.64820098876953
+            },
+            "gap_seconds": 3.3240280151367188,
+            "outcome": "loss"
+          },
+          {
+            "seed": 240004,
+            "player": {
+              "gate": 12,
+              "rank": 14,
+              "raw_seconds": 117.78947448730469
+            },
+            "rival": {
+              "gate": 3,
+              "rank": 1,
+              "raw_seconds": 114.73313903808594
+            },
+            "gap_seconds": 3.05633544921875,
+            "outcome": "loss"
+          },
+          {
+            "seed": 240005,
+            "player": {
+              "gate": 7,
+              "rank": 11,
+              "raw_seconds": 117.65929412841797
+            },
+            "rival": {
+              "gate": 16,
+              "rank": 1,
+              "raw_seconds": 114.54791259765625
+            },
+            "gap_seconds": 3.1113815307617188,
+            "outcome": "loss"
+          },
+          {
+            "seed": 240006,
+            "player": {
+              "gate": 14,
+              "rank": 16,
+              "raw_seconds": 118.01612091064453
+            },
+            "rival": {
+              "gate": 5,
+              "rank": 1,
+              "raw_seconds": 114.76355743408203
+            },
+            "gap_seconds": 3.2525634765625,
+            "outcome": "loss"
+          },
+          {
+            "seed": 240007,
+            "player": {
+              "gate": 1,
+              "rank": 18,
+              "raw_seconds": 118.48441314697266
+            },
+            "rival": {
+              "gate": 10,
+              "rank": 1,
+              "raw_seconds": 114.8310546875
+            },
+            "gap_seconds": 3.6533584594726562,
+            "outcome": "loss"
+          },
+          {
+            "seed": 240008,
+            "player": {
+              "gate": 5,
+              "rank": 12,
+              "raw_seconds": 117.7062759399414
+            },
+            "rival": {
+              "gate": 14,
+              "rank": 1,
+              "raw_seconds": 114.95832061767578
+            },
+            "gap_seconds": 2.747955322265625,
+            "outcome": "loss"
+          },
+          {
+            "seed": 240009,
+            "player": {
+              "gate": 4,
+              "rank": 16,
+              "raw_seconds": 117.89916229248047
+            },
+            "rival": {
+              "gate": 13,
+              "rank": 1,
+              "raw_seconds": 114.53741455078125
+            },
+            "gap_seconds": 3.3617477416992188,
+            "outcome": "loss"
+          },
+          {
+            "seed": 240010,
+            "player": {
+              "gate": 11,
+              "rank": 14,
+              "raw_seconds": 117.95809936523438
+            },
+            "rival": {
+              "gate": 2,
+              "rank": 1,
+              "raw_seconds": 114.80350494384766
+            },
+            "gap_seconds": 3.1545944213867188,
+            "outcome": "loss"
+          },
+          {
+            "seed": 240011,
+            "player": {
+              "gate": 16,
+              "rank": 18,
+              "raw_seconds": 118.29595947265625
+            },
+            "rival": {
+              "gate": 7,
+              "rank": 1,
+              "raw_seconds": 114.52096557617188
+            },
+            "gap_seconds": 3.774993896484375,
+            "outcome": "loss"
+          },
+          {
+            "seed": 240012,
+            "player": {
+              "gate": 3,
+              "rank": 12,
+              "raw_seconds": 117.75047302246094
+            },
+            "rival": {
+              "gate": 12,
+              "rank": 1,
+              "raw_seconds": 114.50160217285156
+            },
+            "gap_seconds": 3.248870849609375,
+            "outcome": "loss"
+          },
+          {
+            "seed": 240013,
+            "player": {
+              "gate": 9,
+              "rank": 17,
+              "raw_seconds": 118.19345092773438
+            },
+            "rival": {
+              "gate": 18,
+              "rank": 1,
+              "raw_seconds": 114.88053131103516
+            },
+            "gap_seconds": 3.3129196166992188,
+            "outcome": "loss"
+          },
+          {
+            "seed": 240014,
+            "player": {
+              "gate": 8,
+              "rank": 15,
+              "raw_seconds": 118.07483673095703
+            },
+            "rival": {
+              "gate": 17,
+              "rank": 1,
+              "raw_seconds": 114.58575439453125
+            },
+            "gap_seconds": 3.4890823364257812,
+            "outcome": "loss"
+          },
+          {
+            "seed": 240015,
+            "player": {
+              "gate": 18,
+              "rank": 13,
+              "raw_seconds": 117.64789581298828
+            },
+            "rival": {
+              "gate": 9,
+              "rank": 1,
+              "raw_seconds": 115.1219482421875
+            },
+            "gap_seconds": 2.5259475708007812,
+            "outcome": "loss"
+          },
+          {
+            "seed": 240016,
+            "player": {
+              "gate": 2,
+              "rank": 17,
+              "raw_seconds": 118.23147583007812
+            },
+            "rival": {
+              "gate": 11,
+              "rank": 1,
+              "raw_seconds": 114.74883270263672
+            },
+            "gap_seconds": 3.4826431274414062,
+            "outcome": "loss"
+          },
+          {
+            "seed": 240017,
+            "player": {
+              "gate": 13,
+              "rank": 18,
+              "raw_seconds": 118.74443817138672
+            },
+            "rival": {
+              "gate": 4,
+              "rank": 1,
+              "raw_seconds": 114.62067413330078
+            },
+            "gap_seconds": 4.1237640380859375,
+            "outcome": "loss"
+          },
+          {
+            "seed": 240018,
+            "player": {
+              "gate": 10,
+              "rank": 14,
+              "raw_seconds": 117.89505004882812
+            },
+            "rival": {
+              "gate": 1,
+              "rank": 1,
+              "raw_seconds": 114.76837158203125
+            },
+            "gap_seconds": 3.126678466796875,
+            "outcome": "loss"
+          },
+          {
+            "seed": 240019,
+            "player": {
+              "gate": 2,
+              "rank": 15,
+              "raw_seconds": 117.72317504882812
+            },
+            "rival": {
+              "gate": 11,
+              "rank": 1,
+              "raw_seconds": 114.16727447509766
+            },
+            "gap_seconds": 3.5559005737304688,
+            "outcome": "loss"
+          },
+          {
+            "seed": 240020,
+            "player": {
+              "gate": 10,
+              "rank": 15,
+              "raw_seconds": 117.91043090820312
+            },
+            "rival": {
+              "gate": 1,
+              "rank": 1,
+              "raw_seconds": 114.40949249267578
+            },
+            "gap_seconds": 3.5009384155273438,
+            "outcome": "loss"
+          },
+          {
+            "seed": 240021,
+            "player": {
+              "gate": 16,
+              "rank": 14,
+              "raw_seconds": 117.75421142578125
+            },
+            "rival": {
+              "gate": 7,
+              "rank": 1,
+              "raw_seconds": 114.9175033569336
+            },
+            "gap_seconds": 2.8367080688476562,
+            "outcome": "loss"
+          },
+          {
+            "seed": 240022,
+            "player": {
+              "gate": 11,
+              "rank": 18,
+              "raw_seconds": 118.19709014892578
+            },
+            "rival": {
+              "gate": 2,
+              "rank": 1,
+              "raw_seconds": 114.56206512451172
+            },
+            "gap_seconds": 3.6350250244140625,
+            "outcome": "loss"
+          },
+          {
+            "seed": 240023,
+            "player": {
+              "gate": 14,
+              "rank": 16,
+              "raw_seconds": 117.98465728759766
+            },
+            "rival": {
+              "gate": 5,
+              "rank": 1,
+              "raw_seconds": 114.74054718017578
+            },
+            "gap_seconds": 3.244110107421875,
+            "outcome": "loss"
+          },
+          {
+            "seed": 240024,
+            "player": {
+              "gate": 3,
+              "rank": 18,
+              "raw_seconds": 118.75337219238281
+            },
+            "rival": {
+              "gate": 12,
+              "rank": 1,
+              "raw_seconds": 114.47893524169922
+            },
+            "gap_seconds": 4.274436950683594,
+            "outcome": "loss"
+          },
+          {
+            "seed": 240025,
+            "player": {
+              "gate": 12,
+              "rank": 18,
+              "raw_seconds": 118.67814636230469
+            },
+            "rival": {
+              "gate": 3,
+              "rank": 1,
+              "raw_seconds": 114.54393768310547
+            },
+            "gap_seconds": 4.134208679199219,
+            "outcome": "loss"
+          },
+          {
+            "seed": 240026,
+            "player": {
+              "gate": 17,
+              "rank": 14,
+              "raw_seconds": 117.89447784423828
+            },
+            "rival": {
+              "gate": 8,
+              "rank": 1,
+              "raw_seconds": 114.27717590332031
+            },
+            "gap_seconds": 3.6173019409179688,
+            "outcome": "loss"
+          },
+          {
+            "seed": 240027,
+            "player": {
+              "gate": 1,
+              "rank": 14,
+              "raw_seconds": 117.92249298095703
+            },
+            "rival": {
+              "gate": 10,
+              "rank": 1,
+              "raw_seconds": 114.65332794189453
+            },
+            "gap_seconds": 3.2691650390625,
+            "outcome": "loss"
+          },
+          {
+            "seed": 240028,
+            "player": {
+              "gate": 18,
+              "rank": 15,
+              "raw_seconds": 118.12966918945312
+            },
+            "rival": {
+              "gate": 9,
+              "rank": 1,
+              "raw_seconds": 114.80133819580078
+            },
+            "gap_seconds": 3.3283309936523438,
+            "outcome": "loss"
+          },
+          {
+            "seed": 240029,
+            "player": {
+              "gate": 15,
+              "rank": 18,
+              "raw_seconds": 118.54581451416016
+            },
+            "rival": {
+              "gate": 6,
+              "rank": 1,
+              "raw_seconds": 114.91018676757812
+            },
+            "gap_seconds": 3.6356277465820312,
+            "outcome": "loss"
+          },
+          {
+            "seed": 240030,
+            "player": {
+              "gate": 6,
+              "rank": 18,
+              "raw_seconds": 118.10250091552734
+            },
+            "rival": {
+              "gate": 15,
+              "rank": 1,
+              "raw_seconds": 114.58464050292969
+            },
+            "gap_seconds": 3.5178604125976562,
+            "outcome": "loss"
+          },
+          {
+            "seed": 240031,
+            "player": {
+              "gate": 8,
+              "rank": 15,
+              "raw_seconds": 117.958984375
+            },
+            "rival": {
+              "gate": 17,
+              "rank": 1,
+              "raw_seconds": 114.66787719726562
+            },
+            "gap_seconds": 3.291107177734375,
+            "outcome": "loss"
+          },
+          {
+            "seed": 240032,
+            "player": {
+              "gate": 9,
+              "rank": 12,
+              "raw_seconds": 117.68049621582031
+            },
+            "rival": {
+              "gate": 18,
+              "rank": 1,
+              "raw_seconds": 114.76874542236328
+            },
+            "gap_seconds": 2.9117507934570312,
+            "outcome": "loss"
+          },
+          {
+            "seed": 240033,
+            "player": {
+              "gate": 4,
+              "rank": 13,
+              "raw_seconds": 117.72347259521484
+            },
+            "rival": {
+              "gate": 13,
+              "rank": 1,
+              "raw_seconds": 114.65958404541016
+            },
+            "gap_seconds": 3.0638885498046875,
+            "outcome": "loss"
+          },
+          {
+            "seed": 240034,
+            "player": {
+              "gate": 5,
+              "rank": 15,
+              "raw_seconds": 117.77217864990234
+            },
+            "rival": {
+              "gate": 14,
+              "rank": 1,
+              "raw_seconds": 114.71047973632812
+            },
+            "gap_seconds": 3.0616989135742188,
+            "outcome": "loss"
+          },
+          {
+            "seed": 240035,
+            "player": {
+              "gate": 7,
+              "rank": 18,
+              "raw_seconds": 118.2354507446289
+            },
+            "rival": {
+              "gate": 16,
+              "rank": 1,
+              "raw_seconds": 114.92285919189453
+            },
+            "gap_seconds": 3.312591552734375,
+            "outcome": "loss"
+          },
+          {
+            "seed": 240036,
+            "player": {
+              "gate": 13,
+              "rank": 18,
+              "raw_seconds": 118.63615417480469
+            },
+            "rival": {
+              "gate": 4,
+              "rank": 1,
+              "raw_seconds": 114.7266616821289
+            },
+            "gap_seconds": 3.9094924926757812,
+            "outcome": "loss"
+          }
+        ],
+        "sample_count": 36,
+        "player_mean_raw_seconds": 118.0708516438802,
+        "rival_mean_raw_seconds": 114.6775754292806,
+        "mean_gap_seconds": 3.3932762145996094,
+        "wins": 0,
+        "losses": 36,
+        "ties": 0,
+        "outcome_basis": "raw_finish_seconds"
+      }
+    },
+    {
+      "seed": 2128001,
+      "group": "OPEN",
+      "policy_seed": 2147409010,
+      "deck": [
+        [
+          "support-30186",
+          50
+        ],
+        [
+          "support-30259",
+          50
+        ],
+        [
+          "support-30256",
+          30
+        ],
+        [
+          "support-30145",
+          50
+        ],
+        [
+          "support-30255",
+          50
+        ],
+        [
+          "tucker-bryne-instinct",
+          50
+        ]
+      ],
+      "opening_sha256": "9547c2ca41faa6cebfafc26ee8ea37a8e347d323b2567ff420003e58419a5c6e",
+      "status": "ok",
+      "reason": null,
+      "turn": null,
+      "mean_raw_seconds": 118.9148301018609,
+      "native_input_sha256": "bb31204876a77603d974bcdafd5113176555284e66c2c8f5fc580aa16522be9e",
+      "cultivation_score": 11937,
+      "known_cultivation_subtotal": 11937,
+      "score_status": "complete",
+      "head_to_head": {
+        "schema": "jc-auto-reference-head-to-head/v1",
+        "status": "ok",
+        "horse_label": "時代創世（璀璨的編纂者）UC9 47299",
+        "character": "時代創世",
+        "costume": "璀璨的編纂者",
+        "rank": "UC9",
+        "score": 47299,
+        "profile_path": "E:\\Uma-Training-Ops\\jc-rival-candidate\\fixed-rival-profile.json",
+        "profile_sha256": "172efb36e6ac54238d69c0f6681f6ab93cf252ebd39a1b62cd6d25d80b29da82",
+        "assumptions": {
+          "fan_count": {
+            "value": 0,
+            "basis": "用户未给；原生 Request 可选字段缺省0，仅为诊断假设",
+            "impact": "写入 HorseInput；已收录25项触发式未见 fan_count，但未证明整套模型及缺项不受影响"
+          },
+          "rarity": {
+            "value": 5,
+            "basis": "用户未给星数；5采用现有native验证样例，仅为候选假设，不由UC9或固有Lv6推断",
+            "impact": "Request必填1..5并传入HorseInput；结果敏感性未验证"
+          },
+          "motivation": {
+            "value": 3,
+            "basis": "用户未给；现有horse()固定3，README称普通干劲",
+            "impact": "属于赛模固定设定，可能影响结果，未经敏感性实验"
+          },
+          "remaining_unknowns": [
+            "闸位、比赛中状态、实际发动、缺项效果、粉丝数、星数、干劲均未由用户提供或实测"
+          ]
+        },
+        "descriptor_path": "E:\\Uma-Training-Ops\\jc-rival-candidate\\native-next\\release-descriptor.json",
+        "descriptor_sha256": "d4ba2fed4a07f336246d5f56c6a7bee5955d7ba040b58107134122ec140826c9",
+        "release_id": "jc-passive-202652-09cd0765",
+        "native_profile": "jc-rival-candidate-v2",
+        "engine_revision": "83b3ae13f54fceecbc69e45347176986e3cf074a",
+        "native_sha256": "09cd07658882b44eba9a5297013b8d2644448f7a6399e5a756c0c4aec4d86f89",
+        "candidate_manifest_sha256": "3b5a7a45432b3eb0e523598bd4d8b457a74fd55edf61c9b55bccdda4ad80e60b",
+        "data_sha256": {
+          "alpha_selected.json": "3f50411202dda11743eae810a834fdf5b56b5e4645acc064adfc2b026bd75dda",
+          "courseeventparam/10606.json": "b1e53bba15fef80d2f1c2b1acf58d6eff82d99d9ccc14daa04fe2183d37f748f",
+          "coursepath/an_pos_race10006_00_2400_00_0_0.json": "ad267c37593967e428245431bb203f27a53c781a6abd7b8031ba65207d6defe6",
+          "coursepath/an_pos_race10006_01_0000_00_0_0.json": "5ca1d785440d95112e717e6d91fc40e04cc784f94758990e33c02539f51450d8",
+          "master_sim.db": "091045a8861278eaac76eeab05fb5f2aaf32c0c563232558860c86d25bb73835",
+          "race_paramdefine.json": "05ab581a4ad1efc0a65d7454b009fa18eac3bf1efac5092edf9d3c3791a9a561"
+        },
+        "native_catalog_sha256": "64f28bb2ee2a25ab54793ab83a16ecd69a0a098fda35ed133fa19a9b0de4970d",
+        "player_input_sha256": "bb31204876a77603d974bcdafd5113176555284e66c2c8f5fc580aa16522be9e",
+        "rival_input_sha256": "f9b12a636981ea9ebbbde04d4fcff1e75b4dd79adc860ba97761c00fd32f5df9",
+        "native_request_sha256": "c85032f43f8d858376df59de62dfc3404dffe5663809a862bd48b49040ac1ef0",
+        "admitted_rival_skill_ids": [
+          101331,
+          200332,
+          200362,
+          200461,
+          200492,
+          200502,
+          200511,
+          200582,
+          201102,
+          201113,
+          201311,
+          201362,
+          201531,
+          201591,
+          201612,
+          202472,
+          202532,
+          202551,
+          202802,
+          203362,
+          203472,
+          203642,
+          210101,
+          411011,
+          411021,
+          910151,
+          910321,
+          113301111,
+          113301211
+        ],
+        "group": {
+          "preset": "japan-cup-balanced-gates-v2",
+          "course_id": 10606,
+          "track_id": 10006,
+          "distance_m": 2400,
+          "horse_count": 18,
+          "synthetic_opponent_count": 16,
+          "opponents_sha256": "70cc70de7a24a437fd11ade07d8901005be82804d33712a1ac742e2efcdf42de",
+          "rival_target_id": "fixed-rival:43e536f456bfb0377b3fdcc5fe4619e7153207acd35f9f76f39fc81bbed22733",
+          "replaced_reference_id": "ref-09",
+          "race_seeds": [
+            240001,
+            240002,
+            240003,
+            240004,
+            240005,
+            240006,
+            240007,
+            240008,
+            240009,
+            240010,
+            240011,
+            240012,
+            240013,
+            240014,
+            240015,
+            240016,
+            240017,
+            240018,
+            240019,
+            240020,
+            240021,
+            240022,
+            240023,
+            240024,
+            240025,
+            240026,
+            240027,
+            240028,
+            240029,
+            240030,
+            240031,
+            240032,
+            240033,
+            240034,
+            240035,
+            240036
+          ],
+          "gates_sha256": "c10cf5c04d45742ca71c44ad84d07b74d00ba150023e4d5a8377438a5305b081",
+          "rival_gates_sha256": "5db3d4a33bd6a89bd0fd468b64647800c2416d836208b1df42b7b020e00ecb5e"
+        },
+        "group_sha256": "63a9617419f023d8357a3514590a1839dc33b19750e8adbc130bbb4c592f0673",
+        "replaced_reference_id": "ref-09",
+        "rival_target_id": "fixed-rival:43e536f456bfb0377b3fdcc5fe4619e7153207acd35f9f76f39fc81bbed22733",
+        "opponents_sha256": "70cc70de7a24a437fd11ade07d8901005be82804d33712a1ac742e2efcdf42de",
+        "gates_sha256": "c10cf5c04d45742ca71c44ad84d07b74d00ba150023e4d5a8377438a5305b081",
+        "rival_gates_sha256": "5db3d4a33bd6a89bd0fd468b64647800c2416d836208b1df42b7b020e00ecb5e",
+        "samples": [
+          {
+            "seed": 240001,
+            "player": {
+              "gate": 6,
+              "rank": 18,
+              "raw_seconds": 118.6192855834961
+            },
+            "rival": {
+              "gate": 15,
+              "rank": 1,
+              "raw_seconds": 114.37866973876953
+            },
+            "gap_seconds": 4.2406158447265625,
+            "outcome": "loss"
+          },
+          {
+            "seed": 240002,
+            "player": {
+              "gate": 17,
+              "rank": 18,
+              "raw_seconds": 119.25617980957031
+            },
+            "rival": {
+              "gate": 8,
+              "rank": 1,
+              "raw_seconds": 114.70541381835938
+            },
+            "gap_seconds": 4.5507659912109375,
+            "outcome": "loss"
+          },
+          {
+            "seed": 240003,
+            "player": {
+              "gate": 15,
+              "rank": 18,
+              "raw_seconds": 119.05835723876953
+            },
+            "rival": {
+              "gate": 6,
+              "rank": 1,
+              "raw_seconds": 114.48145294189453
+            },
+            "gap_seconds": 4.576904296875,
+            "outcome": "loss"
+          },
+          {
+            "seed": 240004,
+            "player": {
+              "gate": 12,
+              "rank": 18,
+              "raw_seconds": 118.91352081298828
+            },
+            "rival": {
+              "gate": 3,
+              "rank": 1,
+              "raw_seconds": 114.66475677490234
+            },
+            "gap_seconds": 4.2487640380859375,
+            "outcome": "loss"
+          },
+          {
+            "seed": 240005,
+            "player": {
+              "gate": 7,
+              "rank": 18,
+              "raw_seconds": 119.170654296875
+            },
+            "rival": {
+              "gate": 16,
+              "rank": 1,
+              "raw_seconds": 114.67106628417969
+            },
+            "gap_seconds": 4.4995880126953125,
+            "outcome": "loss"
+          },
+          {
+            "seed": 240006,
+            "player": {
+              "gate": 14,
+              "rank": 18,
+              "raw_seconds": 119.32914733886719
+            },
+            "rival": {
+              "gate": 5,
+              "rank": 1,
+              "raw_seconds": 114.66973876953125
+            },
+            "gap_seconds": 4.6594085693359375,
+            "outcome": "loss"
+          },
+          {
+            "seed": 240007,
+            "player": {
+              "gate": 1,
+              "rank": 18,
+              "raw_seconds": 118.8783187866211
+            },
+            "rival": {
+              "gate": 10,
+              "rank": 1,
+              "raw_seconds": 114.894287109375
+            },
+            "gap_seconds": 3.9840316772460938,
+            "outcome": "loss"
+          },
+          {
+            "seed": 240008,
+            "player": {
+              "gate": 5,
+              "rank": 18,
+              "raw_seconds": 119.36141204833984
+            },
+            "rival": {
+              "gate": 14,
+              "rank": 1,
+              "raw_seconds": 114.84062957763672
+            },
+            "gap_seconds": 4.520782470703125,
+            "outcome": "loss"
+          },
+          {
+            "seed": 240009,
+            "player": {
+              "gate": 4,
+              "rank": 18,
+              "raw_seconds": 119.02600860595703
+            },
+            "rival": {
+              "gate": 13,
+              "rank": 1,
+              "raw_seconds": 114.2686996459961
+            },
+            "gap_seconds": 4.7573089599609375,
+            "outcome": "loss"
+          },
+          {
+            "seed": 240010,
+            "player": {
+              "gate": 11,
+              "rank": 18,
+              "raw_seconds": 118.87020111083984
+            },
+            "rival": {
+              "gate": 2,
+              "rank": 1,
+              "raw_seconds": 114.52793884277344
+            },
+            "gap_seconds": 4.342262268066406,
+            "outcome": "loss"
+          },
+          {
+            "seed": 240011,
+            "player": {
+              "gate": 16,
+              "rank": 18,
+              "raw_seconds": 118.55149841308594
+            },
+            "rival": {
+              "gate": 7,
+              "rank": 1,
+              "raw_seconds": 115.094482421875
+            },
+            "gap_seconds": 3.4570159912109375,
+            "outcome": "loss"
+          },
+          {
+            "seed": 240012,
+            "player": {
+              "gate": 3,
+              "rank": 18,
+              "raw_seconds": 118.52703857421875
+            },
+            "rival": {
+              "gate": 12,
+              "rank": 1,
+              "raw_seconds": 114.42864990234375
+            },
+            "gap_seconds": 4.098388671875,
+            "outcome": "loss"
+          },
+          {
+            "seed": 240013,
+            "player": {
+              "gate": 9,
+              "rank": 18,
+              "raw_seconds": 119.31422424316406
+            },
+            "rival": {
+              "gate": 18,
+              "rank": 1,
+              "raw_seconds": 114.8763198852539
+            },
+            "gap_seconds": 4.437904357910156,
+            "outcome": "loss"
+          },
+          {
+            "seed": 240014,
+            "player": {
+              "gate": 8,
+              "rank": 18,
+              "raw_seconds": 118.6761474609375
+            },
+            "rival": {
+              "gate": 17,
+              "rank": 1,
+              "raw_seconds": 114.11353302001953
+            },
+            "gap_seconds": 4.562614440917969,
+            "outcome": "loss"
+          },
+          {
+            "seed": 240015,
+            "player": {
+              "gate": 18,
+              "rank": 18,
+              "raw_seconds": 118.7543716430664
+            },
+            "rival": {
+              "gate": 9,
+              "rank": 1,
+              "raw_seconds": 114.5826187133789
+            },
+            "gap_seconds": 4.1717529296875,
+            "outcome": "loss"
+          },
+          {
+            "seed": 240016,
+            "player": {
+              "gate": 2,
+              "rank": 18,
+              "raw_seconds": 119.4593505859375
+            },
+            "rival": {
+              "gate": 11,
+              "rank": 1,
+              "raw_seconds": 114.9701156616211
+            },
+            "gap_seconds": 4.489234924316406,
+            "outcome": "loss"
+          },
+          {
+            "seed": 240017,
+            "player": {
+              "gate": 13,
+              "rank": 18,
+              "raw_seconds": 119.23411560058594
+            },
+            "rival": {
+              "gate": 4,
+              "rank": 1,
+              "raw_seconds": 114.93002319335938
+            },
+            "gap_seconds": 4.3040924072265625,
+            "outcome": "loss"
+          },
+          {
+            "seed": 240018,
+            "player": {
+              "gate": 10,
+              "rank": 18,
+              "raw_seconds": 118.7021484375
+            },
+            "rival": {
+              "gate": 1,
+              "rank": 1,
+              "raw_seconds": 114.46200561523438
+            },
+            "gap_seconds": 4.240142822265625,
+            "outcome": "loss"
+          },
+          {
+            "seed": 240019,
+            "player": {
+              "gate": 2,
+              "rank": 18,
+              "raw_seconds": 119.00820922851562
+            },
+            "rival": {
+              "gate": 11,
+              "rank": 1,
+              "raw_seconds": 114.92382049560547
+            },
+            "gap_seconds": 4.084388732910156,
+            "outcome": "loss"
+          },
+          {
+            "seed": 240020,
+            "player": {
+              "gate": 10,
+              "rank": 18,
+              "raw_seconds": 118.62692260742188
+            },
+            "rival": {
+              "gate": 1,
+              "rank": 1,
+              "raw_seconds": 114.7996826171875
+            },
+            "gap_seconds": 3.827239990234375,
+            "outcome": "loss"
+          },
+          {
+            "seed": 240021,
+            "player": {
+              "gate": 16,
+              "rank": 18,
+              "raw_seconds": 119.27090454101562
+            },
+            "rival": {
+              "gate": 7,
+              "rank": 1,
+              "raw_seconds": 114.855224609375
+            },
+            "gap_seconds": 4.415679931640625,
+            "outcome": "loss"
+          },
+          {
+            "seed": 240022,
+            "player": {
+              "gate": 11,
+              "rank": 18,
+              "raw_seconds": 119.19695281982422
+            },
+            "rival": {
+              "gate": 2,
+              "rank": 1,
+              "raw_seconds": 114.62311553955078
+            },
+            "gap_seconds": 4.5738372802734375,
+            "outcome": "loss"
+          },
+          {
+            "seed": 240023,
+            "player": {
+              "gate": 14,
+              "rank": 18,
+              "raw_seconds": 119.11402893066406
+            },
+            "rival": {
+              "gate": 5,
+              "rank": 1,
+              "raw_seconds": 115.08721160888672
+            },
+            "gap_seconds": 4.026817321777344,
+            "outcome": "loss"
+          },
+          {
+            "seed": 240024,
+            "player": {
+              "gate": 3,
+              "rank": 18,
+              "raw_seconds": 118.96126556396484
+            },
+            "rival": {
+              "gate": 12,
+              "rank": 1,
+              "raw_seconds": 114.7461166381836
+            },
+            "gap_seconds": 4.21514892578125,
+            "outcome": "loss"
+          },
+          {
+            "seed": 240025,
+            "player": {
+              "gate": 12,
+              "rank": 18,
+              "raw_seconds": 119.2738037109375
+            },
+            "rival": {
+              "gate": 3,
+              "rank": 1,
+              "raw_seconds": 114.76712799072266
+            },
+            "gap_seconds": 4.506675720214844,
+            "outcome": "loss"
+          },
+          {
+            "seed": 240026,
+            "player": {
+              "gate": 17,
+              "rank": 18,
+              "raw_seconds": 119.45465850830078
+            },
+            "rival": {
+              "gate": 8,
+              "rank": 1,
+              "raw_seconds": 114.35826873779297
+            },
+            "gap_seconds": 5.0963897705078125,
+            "outcome": "loss"
+          },
+          {
+            "seed": 240027,
+            "player": {
+              "gate": 1,
+              "rank": 18,
+              "raw_seconds": 119.2569351196289
+            },
+            "rival": {
+              "gate": 10,
+              "rank": 1,
+              "raw_seconds": 114.70521545410156
+            },
+            "gap_seconds": 4.551719665527344,
+            "outcome": "loss"
+          },
+          {
+            "seed": 240028,
+            "player": {
+              "gate": 18,
+              "rank": 18,
+              "raw_seconds": 118.68342590332031
+            },
+            "rival": {
+              "gate": 9,
+              "rank": 1,
+              "raw_seconds": 114.84127044677734
+            },
+            "gap_seconds": 3.8421554565429688,
+            "outcome": "loss"
+          },
+          {
+            "seed": 240029,
+            "player": {
+              "gate": 15,
+              "rank": 18,
+              "raw_seconds": 118.72329711914062
+            },
+            "rival": {
+              "gate": 6,
+              "rank": 1,
+              "raw_seconds": 114.81884002685547
+            },
+            "gap_seconds": 3.9044570922851562,
+            "outcome": "loss"
+          },
+          {
+            "seed": 240030,
+            "player": {
+              "gate": 6,
+              "rank": 18,
+              "raw_seconds": 118.74496459960938
+            },
+            "rival": {
+              "gate": 15,
+              "rank": 1,
+              "raw_seconds": 114.78941345214844
+            },
+            "gap_seconds": 3.9555511474609375,
+            "outcome": "loss"
+          },
+          {
+            "seed": 240031,
+            "player": {
+              "gate": 8,
+              "rank": 18,
+              "raw_seconds": 118.55059814453125
+            },
+            "rival": {
+              "gate": 17,
+              "rank": 1,
+              "raw_seconds": 114.64448547363281
+            },
+            "gap_seconds": 3.9061126708984375,
+            "outcome": "loss"
+          },
+          {
+            "seed": 240032,
+            "player": {
+              "gate": 9,
+              "rank": 18,
+              "raw_seconds": 118.87688446044922
+            },
+            "rival": {
+              "gate": 18,
+              "rank": 1,
+              "raw_seconds": 114.6710433959961
+            },
+            "gap_seconds": 4.205841064453125,
+            "outcome": "loss"
+          },
+          {
+            "seed": 240033,
+            "player": {
+              "gate": 4,
+              "rank": 17,
+              "raw_seconds": 118.35520935058594
+            },
+            "rival": {
+              "gate": 13,
+              "rank": 1,
+              "raw_seconds": 115.01451873779297
+            },
+            "gap_seconds": 3.3406906127929688,
+            "outcome": "loss"
+          },
+          {
+            "seed": 240034,
+            "player": {
+              "gate": 5,
+              "rank": 17,
+              "raw_seconds": 118.30171203613281
+            },
+            "rival": {
+              "gate": 14,
+              "rank": 1,
+              "raw_seconds": 114.67121887207031
+            },
+            "gap_seconds": 3.6304931640625,
+            "outcome": "loss"
+          },
+          {
+            "seed": 240035,
+            "player": {
+              "gate": 7,
+              "rank": 18,
+              "raw_seconds": 119.37000274658203
+            },
+            "rival": {
+              "gate": 16,
+              "rank": 1,
+              "raw_seconds": 114.40619659423828
+            },
+            "gap_seconds": 4.96380615234375,
+            "outcome": "loss"
+          },
+          {
+            "seed": 240036,
+            "player": {
+              "gate": 13,
+              "rank": 18,
+              "raw_seconds": 118.8819580078125
+            },
+            "rival": {
+              "gate": 4,
+              "rank": 1,
+              "raw_seconds": 114.56698608398438
+            },
+            "gap_seconds": 4.314971923828125,
+            "outcome": "loss"
+          }
+        ],
+        "sample_count": 36,
+        "player_mean_raw_seconds": 118.95426983303494,
+        "rival_mean_raw_seconds": 114.69028218587239,
+        "mean_gap_seconds": 4.263987647162543,
+        "wins": 0,
+        "losses": 36,
+        "ties": 0,
+        "outcome_basis": "raw_finish_seconds"
+      }
+    },
+    {
+      "seed": 2128002,
+      "group": "FIXED",
+      "policy_seed": 2147410019,
+      "deck": [
+        [
+          "support-30170",
+          30
+        ],
+        [
+          "support-30259",
+          50
+        ],
+        [
+          "support-30255",
+          50
+        ],
+        [
+          "support-30217",
+          50
+        ],
+        [
+          "support-30280",
+          30
+        ],
+        [
+          "tucker-bryne-instinct",
+          50
+        ]
+      ],
+      "opening_sha256": "8a02de994ce284a69a8248866a0be549f1aa33eda42e4befa43abbfa45a2bfbb",
+      "status": "ok",
+      "reason": null,
+      "turn": null,
+      "mean_raw_seconds": 118.6770846048991,
+      "native_input_sha256": "65b21369155a59e5645630db59c029388bad6d438e0e93b2935ea8a27c9ddbd4",
+      "cultivation_score": 11987,
+      "known_cultivation_subtotal": 11987,
+      "score_status": "complete",
+      "head_to_head": {
+        "schema": "jc-auto-reference-head-to-head/v1",
+        "status": "ok",
+        "horse_label": "時代創世（璀璨的編纂者）UC9 47299",
+        "character": "時代創世",
+        "costume": "璀璨的編纂者",
+        "rank": "UC9",
+        "score": 47299,
+        "profile_path": "E:\\Uma-Training-Ops\\jc-rival-candidate\\fixed-rival-profile.json",
+        "profile_sha256": "172efb36e6ac54238d69c0f6681f6ab93cf252ebd39a1b62cd6d25d80b29da82",
+        "assumptions": {
+          "fan_count": {
+            "value": 0,
+            "basis": "用户未给；原生 Request 可选字段缺省0，仅为诊断假设",
+            "impact": "写入 HorseInput；已收录25项触发式未见 fan_count，但未证明整套模型及缺项不受影响"
+          },
+          "rarity": {
+            "value": 5,
+            "basis": "用户未给星数；5采用现有native验证样例，仅为候选假设，不由UC9或固有Lv6推断",
+            "impact": "Request必填1..5并传入HorseInput；结果敏感性未验证"
+          },
+          "motivation": {
+            "value": 3,
+            "basis": "用户未给；现有horse()固定3，README称普通干劲",
+            "impact": "属于赛模固定设定，可能影响结果，未经敏感性实验"
+          },
+          "remaining_unknowns": [
+            "闸位、比赛中状态、实际发动、缺项效果、粉丝数、星数、干劲均未由用户提供或实测"
+          ]
+        },
+        "descriptor_path": "E:\\Uma-Training-Ops\\jc-rival-candidate\\native-next\\release-descriptor.json",
+        "descriptor_sha256": "d4ba2fed4a07f336246d5f56c6a7bee5955d7ba040b58107134122ec140826c9",
+        "release_id": "jc-passive-202652-09cd0765",
+        "native_profile": "jc-rival-candidate-v2",
+        "engine_revision": "83b3ae13f54fceecbc69e45347176986e3cf074a",
+        "native_sha256": "09cd07658882b44eba9a5297013b8d2644448f7a6399e5a756c0c4aec4d86f89",
+        "candidate_manifest_sha256": "3b5a7a45432b3eb0e523598bd4d8b457a74fd55edf61c9b55bccdda4ad80e60b",
+        "data_sha256": {
+          "alpha_selected.json": "3f50411202dda11743eae810a834fdf5b56b5e4645acc064adfc2b026bd75dda",
+          "courseeventparam/10606.json": "b1e53bba15fef80d2f1c2b1acf58d6eff82d99d9ccc14daa04fe2183d37f748f",
+          "coursepath/an_pos_race10006_00_2400_00_0_0.json": "ad267c37593967e428245431bb203f27a53c781a6abd7b8031ba65207d6defe6",
+          "coursepath/an_pos_race10006_01_0000_00_0_0.json": "5ca1d785440d95112e717e6d91fc40e04cc784f94758990e33c02539f51450d8",
+          "master_sim.db": "091045a8861278eaac76eeab05fb5f2aaf32c0c563232558860c86d25bb73835",
+          "race_paramdefine.json": "05ab581a4ad1efc0a65d7454b009fa18eac3bf1efac5092edf9d3c3791a9a561"
+        },
+        "native_catalog_sha256": "64f28bb2ee2a25ab54793ab83a16ecd69a0a098fda35ed133fa19a9b0de4970d",
+        "player_input_sha256": "65b21369155a59e5645630db59c029388bad6d438e0e93b2935ea8a27c9ddbd4",
+        "rival_input_sha256": "f9b12a636981ea9ebbbde04d4fcff1e75b4dd79adc860ba97761c00fd32f5df9",
+        "native_request_sha256": "21715446f8a7f46789fb6d6d2819ce5b7abf0ce5fa666b87b4c1aed665a3ea58",
+        "admitted_rival_skill_ids": [
+          101331,
+          200332,
+          200362,
+          200461,
+          200492,
+          200502,
+          200511,
+          200582,
+          201102,
+          201113,
+          201311,
+          201362,
+          201531,
+          201591,
+          201612,
+          202472,
+          202532,
+          202551,
+          202802,
+          203362,
+          203472,
+          203642,
+          210101,
+          411011,
+          411021,
+          910151,
+          910321,
+          113301111,
+          113301211
+        ],
+        "group": {
+          "preset": "japan-cup-balanced-gates-v2",
+          "course_id": 10606,
+          "track_id": 10006,
+          "distance_m": 2400,
+          "horse_count": 18,
+          "synthetic_opponent_count": 16,
+          "opponents_sha256": "70cc70de7a24a437fd11ade07d8901005be82804d33712a1ac742e2efcdf42de",
+          "rival_target_id": "fixed-rival:43e536f456bfb0377b3fdcc5fe4619e7153207acd35f9f76f39fc81bbed22733",
+          "replaced_reference_id": "ref-09",
+          "race_seeds": [
+            240001,
+            240002,
+            240003,
+            240004,
+            240005,
+            240006,
+            240007,
+            240008,
+            240009,
+            240010,
+            240011,
+            240012,
+            240013,
+            240014,
+            240015,
+            240016,
+            240017,
+            240018,
+            240019,
+            240020,
+            240021,
+            240022,
+            240023,
+            240024,
+            240025,
+            240026,
+            240027,
+            240028,
+            240029,
+            240030,
+            240031,
+            240032,
+            240033,
+            240034,
+            240035,
+            240036
+          ],
+          "gates_sha256": "c10cf5c04d45742ca71c44ad84d07b74d00ba150023e4d5a8377438a5305b081",
+          "rival_gates_sha256": "5db3d4a33bd6a89bd0fd468b64647800c2416d836208b1df42b7b020e00ecb5e"
+        },
+        "group_sha256": "63a9617419f023d8357a3514590a1839dc33b19750e8adbc130bbb4c592f0673",
+        "replaced_reference_id": "ref-09",
+        "rival_target_id": "fixed-rival:43e536f456bfb0377b3fdcc5fe4619e7153207acd35f9f76f39fc81bbed22733",
+        "opponents_sha256": "70cc70de7a24a437fd11ade07d8901005be82804d33712a1ac742e2efcdf42de",
+        "gates_sha256": "c10cf5c04d45742ca71c44ad84d07b74d00ba150023e4d5a8377438a5305b081",
+        "rival_gates_sha256": "5db3d4a33bd6a89bd0fd468b64647800c2416d836208b1df42b7b020e00ecb5e",
+        "samples": [
+          {
+            "seed": 240001,
+            "player": {
+              "gate": 6,
+              "rank": 18,
+              "raw_seconds": 118.37335968017578
+            },
+            "rival": {
+              "gate": 15,
+              "rank": 1,
+              "raw_seconds": 114.55280303955078
+            },
+            "gap_seconds": 3.820556640625,
+            "outcome": "loss"
+          },
+          {
+            "seed": 240002,
+            "player": {
+              "gate": 17,
+              "rank": 18,
+              "raw_seconds": 118.9333267211914
+            },
+            "rival": {
+              "gate": 8,
+              "rank": 1,
+              "raw_seconds": 114.75969696044922
+            },
+            "gap_seconds": 4.1736297607421875,
+            "outcome": "loss"
+          },
+          {
+            "seed": 240003,
+            "player": {
+              "gate": 15,
+              "rank": 13,
+              "raw_seconds": 117.95722198486328
+            },
+            "rival": {
+              "gate": 6,
+              "rank": 1,
+              "raw_seconds": 114.8197021484375
+            },
+            "gap_seconds": 3.1375198364257812,
+            "outcome": "loss"
+          },
+          {
+            "seed": 240004,
+            "player": {
+              "gate": 12,
+              "rank": 18,
+              "raw_seconds": 118.79169464111328
+            },
+            "rival": {
+              "gate": 3,
+              "rank": 1,
+              "raw_seconds": 114.63970947265625
+            },
+            "gap_seconds": 4.151985168457031,
+            "outcome": "loss"
+          },
+          {
+            "seed": 240005,
+            "player": {
+              "gate": 7,
+              "rank": 18,
+              "raw_seconds": 118.8891830444336
+            },
+            "rival": {
+              "gate": 16,
+              "rank": 1,
+              "raw_seconds": 114.66691589355469
+            },
+            "gap_seconds": 4.222267150878906,
+            "outcome": "loss"
+          },
+          {
+            "seed": 240006,
+            "player": {
+              "gate": 14,
+              "rank": 18,
+              "raw_seconds": 118.64260864257812
+            },
+            "rival": {
+              "gate": 5,
+              "rank": 1,
+              "raw_seconds": 114.93094635009766
+            },
+            "gap_seconds": 3.7116622924804688,
+            "outcome": "loss"
+          },
+          {
+            "seed": 240007,
+            "player": {
+              "gate": 1,
+              "rank": 18,
+              "raw_seconds": 118.42760467529297
+            },
+            "rival": {
+              "gate": 10,
+              "rank": 1,
+              "raw_seconds": 114.62003326416016
+            },
+            "gap_seconds": 3.8075714111328125,
+            "outcome": "loss"
+          },
+          {
+            "seed": 240008,
+            "player": {
+              "gate": 5,
+              "rank": 18,
+              "raw_seconds": 118.96407318115234
+            },
+            "rival": {
+              "gate": 14,
+              "rank": 1,
+              "raw_seconds": 114.84113311767578
+            },
+            "gap_seconds": 4.1229400634765625,
+            "outcome": "loss"
+          },
+          {
+            "seed": 240009,
+            "player": {
+              "gate": 4,
+              "rank": 18,
+              "raw_seconds": 118.79766082763672
+            },
+            "rival": {
+              "gate": 13,
+              "rank": 1,
+              "raw_seconds": 114.55322265625
+            },
+            "gap_seconds": 4.244438171386719,
+            "outcome": "loss"
+          },
+          {
+            "seed": 240010,
+            "player": {
+              "gate": 11,
+              "rank": 18,
+              "raw_seconds": 118.39404296875
+            },
+            "rival": {
+              "gate": 2,
+              "rank": 1,
+              "raw_seconds": 114.69922637939453
+            },
+            "gap_seconds": 3.6948165893554688,
+            "outcome": "loss"
+          },
+          {
+            "seed": 240011,
+            "player": {
+              "gate": 16,
+              "rank": 18,
+              "raw_seconds": 118.97643280029297
+            },
+            "rival": {
+              "gate": 7,
+              "rank": 1,
+              "raw_seconds": 114.63777160644531
+            },
+            "gap_seconds": 4.338661193847656,
+            "outcome": "loss"
+          },
+          {
+            "seed": 240012,
+            "player": {
+              "gate": 3,
+              "rank": 18,
+              "raw_seconds": 118.26119995117188
+            },
+            "rival": {
+              "gate": 12,
+              "rank": 1,
+              "raw_seconds": 114.53292083740234
+            },
+            "gap_seconds": 3.7282791137695312,
+            "outcome": "loss"
+          },
+          {
+            "seed": 240013,
+            "player": {
+              "gate": 9,
+              "rank": 18,
+              "raw_seconds": 118.60894775390625
+            },
+            "rival": {
+              "gate": 18,
+              "rank": 1,
+              "raw_seconds": 114.84039306640625
+            },
+            "gap_seconds": 3.7685546875,
+            "outcome": "loss"
+          },
+          {
+            "seed": 240014,
+            "player": {
+              "gate": 8,
+              "rank": 18,
+              "raw_seconds": 118.48445892333984
+            },
+            "rival": {
+              "gate": 17,
+              "rank": 1,
+              "raw_seconds": 114.15204620361328
+            },
+            "gap_seconds": 4.3324127197265625,
+            "outcome": "loss"
+          },
+          {
+            "seed": 240015,
+            "player": {
+              "gate": 18,
+              "rank": 18,
+              "raw_seconds": 118.4961929321289
+            },
+            "rival": {
+              "gate": 9,
+              "rank": 1,
+              "raw_seconds": 114.62928771972656
+            },
+            "gap_seconds": 3.8669052124023438,
+            "outcome": "loss"
+          },
+          {
+            "seed": 240016,
+            "player": {
+              "gate": 2,
+              "rank": 18,
+              "raw_seconds": 118.70868682861328
+            },
+            "rival": {
+              "gate": 11,
+              "rank": 1,
+              "raw_seconds": 114.57275390625
+            },
+            "gap_seconds": 4.135932922363281,
+            "outcome": "loss"
+          },
+          {
+            "seed": 240017,
+            "player": {
+              "gate": 13,
+              "rank": 15,
+              "raw_seconds": 118.2640151977539
+            },
+            "rival": {
+              "gate": 4,
+              "rank": 1,
+              "raw_seconds": 114.72796630859375
+            },
+            "gap_seconds": 3.5360488891601562,
+            "outcome": "loss"
+          },
+          {
+            "seed": 240018,
+            "player": {
+              "gate": 10,
+              "rank": 18,
+              "raw_seconds": 118.49555206298828
+            },
+            "rival": {
+              "gate": 1,
+              "rank": 1,
+              "raw_seconds": 114.83186340332031
+            },
+            "gap_seconds": 3.6636886596679688,
+            "outcome": "loss"
+          },
+          {
+            "seed": 240019,
+            "player": {
+              "gate": 2,
+              "rank": 18,
+              "raw_seconds": 118.85760498046875
+            },
+            "rival": {
+              "gate": 11,
+              "rank": 1,
+              "raw_seconds": 114.67992401123047
+            },
+            "gap_seconds": 4.177680969238281,
+            "outcome": "loss"
+          },
+          {
+            "seed": 240020,
+            "player": {
+              "gate": 10,
+              "rank": 18,
+              "raw_seconds": 118.52719116210938
+            },
+            "rival": {
+              "gate": 1,
+              "rank": 1,
+              "raw_seconds": 114.48681640625
+            },
+            "gap_seconds": 4.040374755859375,
+            "outcome": "loss"
+          },
+          {
+            "seed": 240021,
+            "player": {
+              "gate": 16,
+              "rank": 18,
+              "raw_seconds": 118.58740997314453
+            },
+            "rival": {
+              "gate": 7,
+              "rank": 1,
+              "raw_seconds": 114.756103515625
+            },
+            "gap_seconds": 3.8313064575195312,
+            "outcome": "loss"
+          },
+          {
+            "seed": 240022,
+            "player": {
+              "gate": 11,
+              "rank": 18,
+              "raw_seconds": 118.63666534423828
+            },
+            "rival": {
+              "gate": 2,
+              "rank": 1,
+              "raw_seconds": 114.7957534790039
+            },
+            "gap_seconds": 3.840911865234375,
+            "outcome": "loss"
+          },
+          {
+            "seed": 240023,
+            "player": {
+              "gate": 14,
+              "rank": 18,
+              "raw_seconds": 118.90559387207031
+            },
+            "rival": {
+              "gate": 5,
+              "rank": 1,
+              "raw_seconds": 114.97661590576172
+            },
+            "gap_seconds": 3.9289779663085938,
+            "outcome": "loss"
+          },
+          {
+            "seed": 240024,
+            "player": {
+              "gate": 3,
+              "rank": 18,
+              "raw_seconds": 118.57294464111328
+            },
+            "rival": {
+              "gate": 12,
+              "rank": 1,
+              "raw_seconds": 114.58784484863281
+            },
+            "gap_seconds": 3.9850997924804688,
+            "outcome": "loss"
+          },
+          {
+            "seed": 240025,
+            "player": {
+              "gate": 12,
+              "rank": 18,
+              "raw_seconds": 118.76425170898438
+            },
+            "rival": {
+              "gate": 3,
+              "rank": 1,
+              "raw_seconds": 114.7183609008789
+            },
+            "gap_seconds": 4.045890808105469,
+            "outcome": "loss"
+          },
+          {
+            "seed": 240026,
+            "player": {
+              "gate": 17,
+              "rank": 18,
+              "raw_seconds": 118.47142791748047
+            },
+            "rival": {
+              "gate": 8,
+              "rank": 1,
+              "raw_seconds": 114.67447662353516
+            },
+            "gap_seconds": 3.7969512939453125,
+            "outcome": "loss"
+          },
+          {
+            "seed": 240027,
+            "player": {
+              "gate": 1,
+              "rank": 18,
+              "raw_seconds": 118.84239196777344
+            },
+            "rival": {
+              "gate": 10,
+              "rank": 1,
+              "raw_seconds": 114.76612854003906
+            },
+            "gap_seconds": 4.076263427734375,
+            "outcome": "loss"
+          },
+          {
+            "seed": 240028,
+            "player": {
+              "gate": 18,
+              "rank": 16,
+              "raw_seconds": 118.23590850830078
+            },
+            "rival": {
+              "gate": 9,
+              "rank": 1,
+              "raw_seconds": 114.5810775756836
+            },
+            "gap_seconds": 3.6548309326171875,
+            "outcome": "loss"
+          },
+          {
+            "seed": 240029,
+            "player": {
+              "gate": 15,
+              "rank": 18,
+              "raw_seconds": 119.19867706298828
+            },
+            "rival": {
+              "gate": 6,
+              "rank": 1,
+              "raw_seconds": 114.876953125
+            },
+            "gap_seconds": 4.321723937988281,
+            "outcome": "loss"
+          },
+          {
+            "seed": 240030,
+            "player": {
+              "gate": 6,
+              "rank": 18,
+              "raw_seconds": 118.54334259033203
+            },
+            "rival": {
+              "gate": 15,
+              "rank": 1,
+              "raw_seconds": 114.6222915649414
+            },
+            "gap_seconds": 3.921051025390625,
+            "outcome": "loss"
+          },
+          {
+            "seed": 240031,
+            "player": {
+              "gate": 8,
+              "rank": 18,
+              "raw_seconds": 118.71038818359375
+            },
+            "rival": {
+              "gate": 17,
+              "rank": 1,
+              "raw_seconds": 114.51860046386719
+            },
+            "gap_seconds": 4.1917877197265625,
+            "outcome": "loss"
+          },
+          {
+            "seed": 240032,
+            "player": {
+              "gate": 9,
+              "rank": 18,
+              "raw_seconds": 118.33837890625
+            },
+            "rival": {
+              "gate": 18,
+              "rank": 1,
+              "raw_seconds": 114.78797912597656
+            },
+            "gap_seconds": 3.5503997802734375,
+            "outcome": "loss"
+          },
+          {
+            "seed": 240033,
+            "player": {
+              "gate": 4,
+              "rank": 18,
+              "raw_seconds": 118.52010345458984
+            },
+            "rival": {
+              "gate": 13,
+              "rank": 1,
+              "raw_seconds": 114.48153686523438
+            },
+            "gap_seconds": 4.038566589355469,
+            "outcome": "loss"
+          },
+          {
+            "seed": 240034,
+            "player": {
+              "gate": 5,
+              "rank": 18,
+              "raw_seconds": 118.68944549560547
+            },
+            "rival": {
+              "gate": 14,
+              "rank": 1,
+              "raw_seconds": 114.56237030029297
+            },
+            "gap_seconds": 4.1270751953125,
+            "outcome": "loss"
+          },
+          {
+            "seed": 240035,
+            "player": {
+              "gate": 7,
+              "rank": 13,
+              "raw_seconds": 117.71170806884766
+            },
+            "rival": {
+              "gate": 16,
+              "rank": 1,
+              "raw_seconds": 114.86613464355469
+            },
+            "gap_seconds": 2.8455734252929688,
+            "outcome": "loss"
+          },
+          {
+            "seed": 240036,
+            "player": {
+              "gate": 13,
+              "rank": 18,
+              "raw_seconds": 118.36048126220703
+            },
+            "rival": {
+              "gate": 4,
+              "rank": 1,
+              "raw_seconds": 114.71463775634766
+            },
+            "gap_seconds": 3.645843505859375,
+            "outcome": "loss"
+          }
+        ],
+        "sample_count": 36,
+        "player_mean_raw_seconds": 118.58167160881891,
+        "rival_mean_raw_seconds": 114.6794999440511,
+        "mean_gap_seconds": 3.902171664767795,
+        "wins": 0,
+        "losses": 36,
+        "ties": 0,
+        "outcome_basis": "raw_finish_seconds"
+      }
+    },
+    {
+      "seed": 2128002,
+      "group": "OPEN",
+      "policy_seed": 2147410019,
+      "deck": [
+        [
+          "support-30167",
+          50
+        ],
+        [
+          "support-30170",
+          30
+        ],
+        [
+          "support-30256",
+          30
+        ],
+        [
+          "support-30217",
+          50
+        ],
+        [
+          "support-30260",
+          50
+        ],
+        [
+          "tucker-bryne-instinct",
+          50
+        ]
+      ],
+      "opening_sha256": "3109337031ac3d45ed1c4ee9e4eef475d2c7289c0518c1977e56629ba73c2a69",
+      "status": "ok",
+      "reason": null,
+      "turn": null,
+      "mean_raw_seconds": 118.02207141452365,
+      "native_input_sha256": "41bae416af974df831f691820218db414b656de8391ce148bf22cfe49134b675",
+      "cultivation_score": 12993,
+      "known_cultivation_subtotal": 12993,
+      "score_status": "complete",
+      "head_to_head": {
+        "schema": "jc-auto-reference-head-to-head/v1",
+        "status": "ok",
+        "horse_label": "時代創世（璀璨的編纂者）UC9 47299",
+        "character": "時代創世",
+        "costume": "璀璨的編纂者",
+        "rank": "UC9",
+        "score": 47299,
+        "profile_path": "E:\\Uma-Training-Ops\\jc-rival-candidate\\fixed-rival-profile.json",
+        "profile_sha256": "172efb36e6ac54238d69c0f6681f6ab93cf252ebd39a1b62cd6d25d80b29da82",
+        "assumptions": {
+          "fan_count": {
+            "value": 0,
+            "basis": "用户未给；原生 Request 可选字段缺省0，仅为诊断假设",
+            "impact": "写入 HorseInput；已收录25项触发式未见 fan_count，但未证明整套模型及缺项不受影响"
+          },
+          "rarity": {
+            "value": 5,
+            "basis": "用户未给星数；5采用现有native验证样例，仅为候选假设，不由UC9或固有Lv6推断",
+            "impact": "Request必填1..5并传入HorseInput；结果敏感性未验证"
+          },
+          "motivation": {
+            "value": 3,
+            "basis": "用户未给；现有horse()固定3，README称普通干劲",
+            "impact": "属于赛模固定设定，可能影响结果，未经敏感性实验"
+          },
+          "remaining_unknowns": [
+            "闸位、比赛中状态、实际发动、缺项效果、粉丝数、星数、干劲均未由用户提供或实测"
+          ]
+        },
+        "descriptor_path": "E:\\Uma-Training-Ops\\jc-rival-candidate\\native-next\\release-descriptor.json",
+        "descriptor_sha256": "d4ba2fed4a07f336246d5f56c6a7bee5955d7ba040b58107134122ec140826c9",
+        "release_id": "jc-passive-202652-09cd0765",
+        "native_profile": "jc-rival-candidate-v2",
+        "engine_revision": "83b3ae13f54fceecbc69e45347176986e3cf074a",
+        "native_sha256": "09cd07658882b44eba9a5297013b8d2644448f7a6399e5a756c0c4aec4d86f89",
+        "candidate_manifest_sha256": "3b5a7a45432b3eb0e523598bd4d8b457a74fd55edf61c9b55bccdda4ad80e60b",
+        "data_sha256": {
+          "alpha_selected.json": "3f50411202dda11743eae810a834fdf5b56b5e4645acc064adfc2b026bd75dda",
+          "courseeventparam/10606.json": "b1e53bba15fef80d2f1c2b1acf58d6eff82d99d9ccc14daa04fe2183d37f748f",
+          "coursepath/an_pos_race10006_00_2400_00_0_0.json": "ad267c37593967e428245431bb203f27a53c781a6abd7b8031ba65207d6defe6",
+          "coursepath/an_pos_race10006_01_0000_00_0_0.json": "5ca1d785440d95112e717e6d91fc40e04cc784f94758990e33c02539f51450d8",
+          "master_sim.db": "091045a8861278eaac76eeab05fb5f2aaf32c0c563232558860c86d25bb73835",
+          "race_paramdefine.json": "05ab581a4ad1efc0a65d7454b009fa18eac3bf1efac5092edf9d3c3791a9a561"
+        },
+        "native_catalog_sha256": "64f28bb2ee2a25ab54793ab83a16ecd69a0a098fda35ed133fa19a9b0de4970d",
+        "player_input_sha256": "41bae416af974df831f691820218db414b656de8391ce148bf22cfe49134b675",
+        "rival_input_sha256": "f9b12a636981ea9ebbbde04d4fcff1e75b4dd79adc860ba97761c00fd32f5df9",
+        "native_request_sha256": "1fc4acb34a234b40a99536cc00d083281b238397b294b8ae35a5c29dafb9ecf4",
+        "admitted_rival_skill_ids": [
+          101331,
+          200332,
+          200362,
+          200461,
+          200492,
+          200502,
+          200511,
+          200582,
+          201102,
+          201113,
+          201311,
+          201362,
+          201531,
+          201591,
+          201612,
+          202472,
+          202532,
+          202551,
+          202802,
+          203362,
+          203472,
+          203642,
+          210101,
+          411011,
+          411021,
+          910151,
+          910321,
+          113301111,
+          113301211
+        ],
+        "group": {
+          "preset": "japan-cup-balanced-gates-v2",
+          "course_id": 10606,
+          "track_id": 10006,
+          "distance_m": 2400,
+          "horse_count": 18,
+          "synthetic_opponent_count": 16,
+          "opponents_sha256": "70cc70de7a24a437fd11ade07d8901005be82804d33712a1ac742e2efcdf42de",
+          "rival_target_id": "fixed-rival:43e536f456bfb0377b3fdcc5fe4619e7153207acd35f9f76f39fc81bbed22733",
+          "replaced_reference_id": "ref-09",
+          "race_seeds": [
+            240001,
+            240002,
+            240003,
+            240004,
+            240005,
+            240006,
+            240007,
+            240008,
+            240009,
+            240010,
+            240011,
+            240012,
+            240013,
+            240014,
+            240015,
+            240016,
+            240017,
+            240018,
+            240019,
+            240020,
+            240021,
+            240022,
+            240023,
+            240024,
+            240025,
+            240026,
+            240027,
+            240028,
+            240029,
+            240030,
+            240031,
+            240032,
+            240033,
+            240034,
+            240035,
+            240036
+          ],
+          "gates_sha256": "c10cf5c04d45742ca71c44ad84d07b74d00ba150023e4d5a8377438a5305b081",
+          "rival_gates_sha256": "5db3d4a33bd6a89bd0fd468b64647800c2416d836208b1df42b7b020e00ecb5e"
+        },
+        "group_sha256": "63a9617419f023d8357a3514590a1839dc33b19750e8adbc130bbb4c592f0673",
+        "replaced_reference_id": "ref-09",
+        "rival_target_id": "fixed-rival:43e536f456bfb0377b3fdcc5fe4619e7153207acd35f9f76f39fc81bbed22733",
+        "opponents_sha256": "70cc70de7a24a437fd11ade07d8901005be82804d33712a1ac742e2efcdf42de",
+        "gates_sha256": "c10cf5c04d45742ca71c44ad84d07b74d00ba150023e4d5a8377438a5305b081",
+        "rival_gates_sha256": "5db3d4a33bd6a89bd0fd468b64647800c2416d836208b1df42b7b020e00ecb5e",
+        "samples": [
+          {
+            "seed": 240001,
+            "player": {
+              "gate": 6,
+              "rank": 14,
+              "raw_seconds": 118.05477142333984
+            },
+            "rival": {
+              "gate": 15,
+              "rank": 1,
+              "raw_seconds": 114.70599365234375
+            },
+            "gap_seconds": 3.3487777709960938,
+            "outcome": "loss"
+          },
+          {
+            "seed": 240002,
+            "player": {
+              "gate": 17,
+              "rank": 18,
+              "raw_seconds": 118.68328094482422
+            },
+            "rival": {
+              "gate": 8,
+              "rank": 1,
+              "raw_seconds": 114.52062225341797
+            },
+            "gap_seconds": 4.16265869140625,
+            "outcome": "loss"
+          },
+          {
+            "seed": 240003,
+            "player": {
+              "gate": 15,
+              "rank": 13,
+              "raw_seconds": 117.734375
+            },
+            "rival": {
+              "gate": 6,
+              "rank": 1,
+              "raw_seconds": 114.4476547241211
+            },
+            "gap_seconds": 3.2867202758789062,
+            "outcome": "loss"
+          },
+          {
+            "seed": 240004,
+            "player": {
+              "gate": 12,
+              "rank": 13,
+              "raw_seconds": 117.78874206542969
+            },
+            "rival": {
+              "gate": 3,
+              "rank": 1,
+              "raw_seconds": 114.75462341308594
+            },
+            "gap_seconds": 3.03411865234375,
+            "outcome": "loss"
+          },
+          {
+            "seed": 240005,
+            "player": {
+              "gate": 7,
+              "rank": 16,
+              "raw_seconds": 117.82408905029297
+            },
+            "rival": {
+              "gate": 16,
+              "rank": 1,
+              "raw_seconds": 114.89299011230469
+            },
+            "gap_seconds": 2.9310989379882812,
+            "outcome": "loss"
+          },
+          {
+            "seed": 240006,
+            "player": {
+              "gate": 14,
+              "rank": 10,
+              "raw_seconds": 117.58365631103516
+            },
+            "rival": {
+              "gate": 5,
+              "rank": 1,
+              "raw_seconds": 115.01170349121094
+            },
+            "gap_seconds": 2.5719528198242188,
+            "outcome": "loss"
+          },
+          {
+            "seed": 240007,
+            "player": {
+              "gate": 1,
+              "rank": 18,
+              "raw_seconds": 118.48076629638672
+            },
+            "rival": {
+              "gate": 10,
+              "rank": 1,
+              "raw_seconds": 114.83808135986328
+            },
+            "gap_seconds": 3.6426849365234375,
+            "outcome": "loss"
+          },
+          {
+            "seed": 240008,
+            "player": {
+              "gate": 5,
+              "rank": 18,
+              "raw_seconds": 119.06159210205078
+            },
+            "rival": {
+              "gate": 14,
+              "rank": 1,
+              "raw_seconds": 114.87287902832031
+            },
+            "gap_seconds": 4.188713073730469,
+            "outcome": "loss"
+          },
+          {
+            "seed": 240009,
+            "player": {
+              "gate": 4,
+              "rank": 18,
+              "raw_seconds": 118.7467269897461
+            },
+            "rival": {
+              "gate": 13,
+              "rank": 1,
+              "raw_seconds": 114.30435943603516
+            },
+            "gap_seconds": 4.4423675537109375,
+            "outcome": "loss"
+          },
+          {
+            "seed": 240010,
+            "player": {
+              "gate": 11,
+              "rank": 14,
+              "raw_seconds": 117.70384216308594
+            },
+            "rival": {
+              "gate": 2,
+              "rank": 1,
+              "raw_seconds": 114.56493377685547
+            },
+            "gap_seconds": 3.1389083862304688,
+            "outcome": "loss"
+          },
+          {
+            "seed": 240011,
+            "player": {
+              "gate": 16,
+              "rank": 15,
+              "raw_seconds": 118.01726531982422
+            },
+            "rival": {
+              "gate": 7,
+              "rank": 1,
+              "raw_seconds": 114.90969848632812
+            },
+            "gap_seconds": 3.1075668334960938,
+            "outcome": "loss"
+          },
+          {
+            "seed": 240012,
+            "player": {
+              "gate": 3,
+              "rank": 16,
+              "raw_seconds": 118.03593444824219
+            },
+            "rival": {
+              "gate": 12,
+              "rank": 1,
+              "raw_seconds": 114.67666625976562
+            },
+            "gap_seconds": 3.3592681884765625,
+            "outcome": "loss"
+          },
+          {
+            "seed": 240013,
+            "player": {
+              "gate": 9,
+              "rank": 18,
+              "raw_seconds": 118.60615539550781
+            },
+            "rival": {
+              "gate": 18,
+              "rank": 1,
+              "raw_seconds": 114.87184143066406
+            },
+            "gap_seconds": 3.73431396484375,
+            "outcome": "loss"
+          },
+          {
+            "seed": 240014,
+            "player": {
+              "gate": 8,
+              "rank": 16,
+              "raw_seconds": 118.02849578857422
+            },
+            "rival": {
+              "gate": 17,
+              "rank": 1,
+              "raw_seconds": 114.40275573730469
+            },
+            "gap_seconds": 3.6257400512695312,
+            "outcome": "loss"
+          },
+          {
+            "seed": 240015,
+            "player": {
+              "gate": 18,
+              "rank": 18,
+              "raw_seconds": 118.4155502319336
+            },
+            "rival": {
+              "gate": 9,
+              "rank": 1,
+              "raw_seconds": 114.43089294433594
+            },
+            "gap_seconds": 3.9846572875976562,
+            "outcome": "loss"
+          },
+          {
+            "seed": 240016,
+            "player": {
+              "gate": 2,
+              "rank": 18,
+              "raw_seconds": 119.05919647216797
+            },
+            "rival": {
+              "gate": 11,
+              "rank": 1,
+              "raw_seconds": 114.8944091796875
+            },
+            "gap_seconds": 4.164787292480469,
+            "outcome": "loss"
+          },
+          {
+            "seed": 240017,
+            "player": {
+              "gate": 13,
+              "rank": 12,
+              "raw_seconds": 117.74512481689453
+            },
+            "rival": {
+              "gate": 4,
+              "rank": 1,
+              "raw_seconds": 114.75880432128906
+            },
+            "gap_seconds": 2.9863204956054688,
+            "outcome": "loss"
+          },
+          {
+            "seed": 240018,
+            "player": {
+              "gate": 10,
+              "rank": 13,
+              "raw_seconds": 117.74353790283203
+            },
+            "rival": {
+              "gate": 1,
+              "rank": 1,
+              "raw_seconds": 114.6856918334961
+            },
+            "gap_seconds": 3.0578460693359375,
+            "outcome": "loss"
+          },
+          {
+            "seed": 240019,
+            "player": {
+              "gate": 2,
+              "rank": 18,
+              "raw_seconds": 118.30032348632812
+            },
+            "rival": {
+              "gate": 11,
+              "rank": 1,
+              "raw_seconds": 114.71219635009766
+            },
+            "gap_seconds": 3.5881271362304688,
+            "outcome": "loss"
+          },
+          {
+            "seed": 240020,
+            "player": {
+              "gate": 10,
+              "rank": 18,
+              "raw_seconds": 118.14950561523438
+            },
+            "rival": {
+              "gate": 1,
+              "rank": 1,
+              "raw_seconds": 114.97593688964844
+            },
+            "gap_seconds": 3.1735687255859375,
+            "outcome": "loss"
+          },
+          {
+            "seed": 240021,
+            "player": {
+              "gate": 16,
+              "rank": 18,
+              "raw_seconds": 118.3382339477539
+            },
+            "rival": {
+              "gate": 7,
+              "rank": 1,
+              "raw_seconds": 115.10075378417969
+            },
+            "gap_seconds": 3.2374801635742188,
+            "outcome": "loss"
+          },
+          {
+            "seed": 240022,
+            "player": {
+              "gate": 11,
+              "rank": 15,
+              "raw_seconds": 118.0180435180664
+            },
+            "rival": {
+              "gate": 2,
+              "rank": 1,
+              "raw_seconds": 114.43389129638672
+            },
+            "gap_seconds": 3.5841522216796875,
+            "outcome": "loss"
+          },
+          {
+            "seed": 240023,
+            "player": {
+              "gate": 14,
+              "rank": 17,
+              "raw_seconds": 118.01216125488281
+            },
+            "rival": {
+              "gate": 5,
+              "rank": 1,
+              "raw_seconds": 114.7003173828125
+            },
+            "gap_seconds": 3.3118438720703125,
+            "outcome": "loss"
+          },
+          {
+            "seed": 240024,
+            "player": {
+              "gate": 3,
+              "rank": 18,
+              "raw_seconds": 118.57501220703125
+            },
+            "rival": {
+              "gate": 12,
+              "rank": 1,
+              "raw_seconds": 114.69001007080078
+            },
+            "gap_seconds": 3.8850021362304688,
+            "outcome": "loss"
+          },
+          {
+            "seed": 240025,
+            "player": {
+              "gate": 12,
+              "rank": 15,
+              "raw_seconds": 117.97246551513672
+            },
+            "rival": {
+              "gate": 3,
+              "rank": 1,
+              "raw_seconds": 114.6082534790039
+            },
+            "gap_seconds": 3.3642120361328125,
+            "outcome": "loss"
+          },
+          {
+            "seed": 240026,
+            "player": {
+              "gate": 17,
+              "rank": 18,
+              "raw_seconds": 118.67867279052734
+            },
+            "rival": {
+              "gate": 8,
+              "rank": 1,
+              "raw_seconds": 114.47969055175781
+            },
+            "gap_seconds": 4.198982238769531,
+            "outcome": "loss"
+          },
+          {
+            "seed": 240027,
+            "player": {
+              "gate": 1,
+              "rank": 18,
+              "raw_seconds": 118.63004302978516
+            },
+            "rival": {
+              "gate": 10,
+              "rank": 1,
+              "raw_seconds": 114.6929931640625
+            },
+            "gap_seconds": 3.9370498657226562,
+            "outcome": "loss"
+          },
+          {
+            "seed": 240028,
+            "player": {
+              "gate": 18,
+              "rank": 13,
+              "raw_seconds": 117.86512756347656
+            },
+            "rival": {
+              "gate": 9,
+              "rank": 1,
+              "raw_seconds": 114.72059631347656
+            },
+            "gap_seconds": 3.14453125,
+            "outcome": "loss"
+          },
+          {
+            "seed": 240029,
+            "player": {
+              "gate": 15,
+              "rank": 18,
+              "raw_seconds": 118.29967498779297
+            },
+            "rival": {
+              "gate": 6,
+              "rank": 1,
+              "raw_seconds": 114.66421508789062
+            },
+            "gap_seconds": 3.6354598999023438,
+            "outcome": "loss"
+          },
+          {
+            "seed": 240030,
+            "player": {
+              "gate": 6,
+              "rank": 18,
+              "raw_seconds": 118.30530548095703
+            },
+            "rival": {
+              "gate": 15,
+              "rank": 1,
+              "raw_seconds": 115.05825805664062
+            },
+            "gap_seconds": 3.2470474243164062,
+            "outcome": "loss"
+          },
+          {
+            "seed": 240031,
+            "player": {
+              "gate": 8,
+              "rank": 13,
+              "raw_seconds": 117.85823059082031
+            },
+            "rival": {
+              "gate": 17,
+              "rank": 1,
+              "raw_seconds": 114.49658966064453
+            },
+            "gap_seconds": 3.3616409301757812,
+            "outcome": "loss"
+          },
+          {
+            "seed": 240032,
+            "player": {
+              "gate": 9,
+              "rank": 10,
+              "raw_seconds": 117.48652648925781
+            },
+            "rival": {
+              "gate": 18,
+              "rank": 1,
+              "raw_seconds": 114.5030517578125
+            },
+            "gap_seconds": 2.9834747314453125,
+            "outcome": "loss"
+          },
+          {
+            "seed": 240033,
+            "player": {
+              "gate": 4,
+              "rank": 18,
+              "raw_seconds": 118.63504028320312
+            },
+            "rival": {
+              "gate": 13,
+              "rank": 1,
+              "raw_seconds": 115.23591613769531
+            },
+            "gap_seconds": 3.3991241455078125,
+            "outcome": "loss"
+          },
+          {
+            "seed": 240034,
+            "player": {
+              "gate": 5,
+              "rank": 17,
+              "raw_seconds": 118.33200073242188
+            },
+            "rival": {
+              "gate": 14,
+              "rank": 1,
+              "raw_seconds": 114.6141357421875
+            },
+            "gap_seconds": 3.717864990234375,
+            "outcome": "loss"
+          },
+          {
+            "seed": 240035,
+            "player": {
+              "gate": 7,
+              "rank": 18,
+              "raw_seconds": 118.42874908447266
+            },
+            "rival": {
+              "gate": 16,
+              "rank": 1,
+              "raw_seconds": 114.9297103881836
+            },
+            "gap_seconds": 3.4990386962890625,
+            "outcome": "loss"
+          },
+          {
+            "seed": 240036,
+            "player": {
+              "gate": 13,
+              "rank": 18,
+              "raw_seconds": 118.90229034423828
+            },
+            "rival": {
+              "gate": 4,
+              "rank": 1,
+              "raw_seconds": 114.37044525146484
+            },
+            "gap_seconds": 4.5318450927734375,
+            "outcome": "loss"
+          }
+        ],
+        "sample_count": 36,
+        "player_mean_raw_seconds": 118.22501415676541,
+        "rival_mean_raw_seconds": 114.70921007792155,
+        "mean_gap_seconds": 3.5158040788438587,
+        "wins": 0,
+        "losses": 36,
+        "ties": 0,
+        "outcome_basis": "raw_finish_seconds"
+      }
+    }
+  ],
+  "summary": {
+    "episodes": 4,
+    "finished": 4,
+    "truncated": 0,
+    "eliminated": 0,
+    "failure_reasons": [],
+    "mean_raw_seconds": 118.41105922063193,
+    "mean_cultivation_score": 12305.666666666666,
+    "observed_mean_raw_seconds": 118.41105922063193,
+    "observed_mean_cultivation_score": 12305.666666666666,
+    "complete_panel": true,
+    "complete_panel_mean_raw_seconds": 118.41105922063193,
+    "complete_panel_mean_cultivation_score": null,
+    "mean_known_cultivation_subtotal": 12613.0,
+    "score_counts": {
+      "complete": 3,
+      "partial": 1,
+      "unavailable": 0,
+      "unfinished": 0
+    },
+    "expected_best_of_three_raw_seconds": 118.11009108026822,
+    "best_of_three": {
+      "objective": "jc_best_of_three_careers_v1",
+      "draws": 3,
+      "with_replacement": true,
+      "races_per_career": 36,
+      "failure_raw_seconds": 136.0,
+      "status_counts": {
+        "ok": 4,
+        "truncated": 0,
+        "eliminated": 0
+      },
+      "eligible": true
+    }
+  },
+  "groups": {
+    "FIXED": {
+      "episodes": 2,
+      "finished": 2,
+      "truncated": 0,
+      "eliminated": 0,
+      "failure_reasons": [],
+      "mean_raw_seconds": 118.35366768307156,
+      "mean_cultivation_score": 11987.0,
+      "observed_mean_raw_seconds": 118.35366768307156,
+      "observed_mean_cultivation_score": 11987.0,
+      "complete_panel": true,
+      "complete_panel_mean_raw_seconds": 118.35366768307156,
+      "complete_panel_mean_cultivation_score": null,
+      "mean_known_cultivation_subtotal": 12761.0,
+      "score_counts": {
+        "complete": 1,
+        "partial": 1,
+        "unavailable": 0,
+        "unfinished": 0
+      }
+    },
+    "OPEN": {
+      "episodes": 2,
+      "finished": 2,
+      "truncated": 0,
+      "eliminated": 0,
+      "failure_reasons": [],
+      "mean_raw_seconds": 118.46845075819228,
+      "mean_cultivation_score": 12465.0,
+      "observed_mean_raw_seconds": 118.46845075819228,
+      "observed_mean_cultivation_score": 12465.0,
+      "complete_panel": true,
+      "complete_panel_mean_raw_seconds": 118.46845075819228,
+      "complete_panel_mean_cultivation_score": 12465.0,
+      "mean_known_cultivation_subtotal": 12465.0,
+      "score_counts": {
+        "complete": 2,
+        "partial": 0,
+        "unavailable": 0,
+        "unfinished": 0
+      }
+    }
+  },
+  "head_to_head": {
+    "schema": "jc-auto-head-to-head-summary/v1",
+    "status": "ok",
+    "episodes": 4,
+    "finished": 4,
+    "sample_count": 144,
+    "total_races": 144,
+    "player_mean_raw_seconds": 118.45795181062486,
+    "rival_mean_raw_seconds": 114.68914190928142,
+    "mean_gap_seconds": 3.7688099013434515,
+    "wins": 0,
+    "losses": 144,
+    "ties": 0,
+    "outcome_basis": "raw_finish_seconds",
+    "tie_rule": "exact_raw_seconds_equal_native_ranks_retained",
+    "horse_label": "時代創世（璀璨的編纂者）UC9 47299",
+    "profile_sha256": "172efb36e6ac54238d69c0f6681f6ab93cf252ebd39a1b62cd6d25d80b29da82",
+    "opponents_sha256": "70cc70de7a24a437fd11ade07d8901005be82804d33712a1ac742e2efcdf42de",
+    "rival_gates_sha256": "5db3d4a33bd6a89bd0fd468b64647800c2416d836208b1df42b7b020e00ecb5e",
+    "rival_target_id": "fixed-rival:43e536f456bfb0377b3fdcc5fe4619e7153207acd35f9f76f39fc81bbed22733",
+    "group_sha256": "63a9617419f023d8357a3514590a1839dc33b19750e8adbc130bbb4c592f0673",
+    "groups": {
+      "FIXED": {
+        "schema": "jc-auto-head-to-head-summary/v1",
+        "status": "ok",
+        "episodes": 2,
+        "finished": 2,
+        "sample_count": 72,
+        "total_races": 72,
+        "player_mean_raw_seconds": 118.32626162634955,
+        "rival_mean_raw_seconds": 114.67853768666585,
+        "mean_gap_seconds": 3.6477239396837025,
+        "wins": 0,
+        "losses": 72,
+        "ties": 0,
+        "outcome_basis": "raw_finish_seconds",
+        "tie_rule": "exact_raw_seconds_equal_native_ranks_retained",
+        "horse_label": "時代創世（璀璨的編纂者）UC9 47299",
+        "profile_sha256": "172efb36e6ac54238d69c0f6681f6ab93cf252ebd39a1b62cd6d25d80b29da82",
+        "opponents_sha256": "70cc70de7a24a437fd11ade07d8901005be82804d33712a1ac742e2efcdf42de",
+        "rival_gates_sha256": "5db3d4a33bd6a89bd0fd468b64647800c2416d836208b1df42b7b020e00ecb5e",
+        "rival_target_id": "fixed-rival:43e536f456bfb0377b3fdcc5fe4619e7153207acd35f9f76f39fc81bbed22733",
+        "group_sha256": "63a9617419f023d8357a3514590a1839dc33b19750e8adbc130bbb4c592f0673"
+      },
+      "OPEN": {
+        "schema": "jc-auto-head-to-head-summary/v1",
+        "status": "ok",
+        "episodes": 2,
+        "finished": 2,
+        "sample_count": 72,
+        "total_races": 72,
+        "player_mean_raw_seconds": 118.58964199490018,
+        "rival_mean_raw_seconds": 114.69974613189697,
+        "mean_gap_seconds": 3.889895863003201,
+        "wins": 0,
+        "losses": 72,
+        "ties": 0,
+        "outcome_basis": "raw_finish_seconds",
+        "tie_rule": "exact_raw_seconds_equal_native_ranks_retained",
+        "horse_label": "時代創世（璀璨的編纂者）UC9 47299",
+        "profile_sha256": "172efb36e6ac54238d69c0f6681f6ab93cf252ebd39a1b62cd6d25d80b29da82",
+        "opponents_sha256": "70cc70de7a24a437fd11ade07d8901005be82804d33712a1ac742e2efcdf42de",
+        "rival_gates_sha256": "5db3d4a33bd6a89bd0fd468b64647800c2416d836208b1df42b7b020e00ecb5e",
+        "rival_target_id": "fixed-rival:43e536f456bfb0377b3fdcc5fe4619e7153207acd35f9f76f39fc81bbed22733",
+        "group_sha256": "63a9617419f023d8357a3514590a1839dc33b19750e8adbc130bbb4c592f0673"
+      }
+    }
+  },
+  "head_to_head_profile_sha256": "172efb36e6ac54238d69c0f6681f6ab93cf252ebd39a1b62cd6d25d80b29da82"
+}

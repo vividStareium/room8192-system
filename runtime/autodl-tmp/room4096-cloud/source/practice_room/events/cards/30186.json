@@ -1,0 +1,58 @@
+{
+  "card_id": "support-30186",
+  "card_title_ja": "[Balliamo?]",
+  "source_urls": [
+    "https://gametora.com/zh-tw/umamusume/supports/30186-gentildonna",
+    "https://xn--gck1f423k.xn--1bvt37a.tools/supports/30186/event",
+    "https://gamewith.jp/uma-musume/article/show/437705"
+  ],
+  "source_note": "GameTora 繁中卡頁的事件基礎值與 U-tools 日文卡表逐項相符。標題取自繁中卡頁，選項為日文簡譯。各選項只列一種結果；兩表均未列成功率、滿體力替代獎勵、體力上限變化、心情、狀態或提前中止。台服實際結算及事件發生率未驗證。",
+  "source_disagreement": "GameWith 在普通事件「力 is Justice.」下選項寫作「下り坂巧者◯」。採 GameTora 技能 ID 202172 與 U-tools 的「下り坂巧者」，提示 +1。",
+  "chain": [
+    {
+      "title": "強大的容器蘊藏著堅強的心",
+      "title_ja": "強き器に強き心",
+      "gametora_event_id": 992,
+      "choices": [
+        {"label": "幸好沒吵起來……", "effect": {"hint": ["マイル直線○", 1], "card_bond": 5}},
+        {"label": "妳真有自制力", "effect": {"hint": ["中距離直線○", 1], "card_bond": 5}}
+      ]
+    },
+    {
+      "title": "強大的容器蘊藏著高貴的花",
+      "title_ja": "強き器に気高き華",
+      "gametora_event_id": 993,
+      "choices": [
+        {"label": "無選項", "effect": {"stats": [10, 0, 0, 0, 0], "card_bond": 5}}
+      ]
+    },
+    {
+      "title": "強大的容器蘊藏著「心技腳」",
+      "title_ja": "強き器に『心技脚』あり",
+      "gametora_event_id": 994,
+      "choices": [
+        {"label": "無選項", "effect": {"stats": [10, 0, 0, 0, 0], "hint": ["アガッてきた！", 1], "card_bond": 5}}
+      ]
+    }
+  ],
+  "random": [
+    {
+      "title": "力量 is Beautiful.",
+      "title_ja": "力 is Beautiful.",
+      "gametora_event_id": 193,
+      "choices": [
+        {"label": "好、好驚人的力量……！", "effect": {"stats": [0, 0, 20, 0, 0], "card_bond": 5}},
+        {"label": "有什麼訣竅嗎……", "effect": {"pt": 30, "card_bond": 5}}
+      ]
+    },
+    {
+      "title": "力量 is Justice.",
+      "title_ja": "力 is Justice.",
+      "gametora_event_id": 194,
+      "choices": [
+        {"label": "速度和意志力都非比尋常", "effect": {"stats": [10, 0, 0, 10, 0], "card_bond": 5}},
+        {"label": "下坡也處理得很好……", "effect": {"hint": ["下り坂巧者", 1], "card_bond": 5}}
+      ]
+    }
+  ]
+}

@@ -1,0 +1,56 @@
+{
+  "card_id": "support-30019",
+  "source_urls": [
+    "https://gametora.com/zh-tw/umamusume/supports/30019-haru-urara",
+    "https://gamewith.jp/uma-musume/article/show/257922",
+    "https://game8.jp/umamusume/374286",
+    "https://wikiwiki.jp/vip_umamusu/ハルウララ【うらら～な休日】"
+  ],
+  "source_notes": [
+    "根性 SSR［烏菈菈～的假日］春烏菈菈（うらら～な休日），本卡组 Lv50。以 GameTora 本卡繁中页面的 eventData.zh_tw 与 eventData.ja 对照标题、选项顺序和基础效果，普通选项中文为简译。",
+    "GameWith 的「伏兵冲刺」上选只列技能提示；GameTora、Game8 和日文 Wiki 另列卡主羁绊 +5，取 +5。Game8 的连续一、二段未列羁绊；GameTora、GameWith 和日文 Wiki 均列卡主羁绊 +5。",
+    "两项提示的技能 ID 分别为 200481（どこ吹く風／充耳不聞）与 200302（伏兵○）。三段连续事件均无选项，普通事件各有两个选项，每项只列一种结果。来源未列满体力替代奖励、体力上限变化、状态或提前中止。体力按练习引擎现有上限结算。",
+    "各项均为社区卡表的离线练习值；台服无人岛实机数值与事件触发率未核实。"
+  ],
+  "chain": [
+    {
+      "title": "跟米米一起努力！",
+      "title_ja": "ライスちゃんとがんばる！",
+      "choices": [
+        {"label": "无选项", "effect": {"hp": 10, "card_bond": 5}}
+      ]
+    },
+    {
+      "title": "跟帝帝一起努力！",
+      "title_ja": "キングちゃんとがんばる！",
+      "choices": [
+        {"label": "无选项", "effect": {"hp": 10, "mood": 1, "card_bond": 5}}
+      ]
+    },
+    {
+      "title": "跟大家的聲援一起努力！",
+      "title_ja": "みんなの応援でがんばる！",
+      "choices": [
+        {"label": "无选项", "effect": {"hp": 15, "hint": ["充耳不闻", 1], "card_bond": 5}}
+      ]
+    }
+  ],
+  "random": [
+    {
+      "title": "烏菈菈☆準備考試",
+      "title_ja": "うららん☆テスト勉強",
+      "choices": [
+        {"label": "跟着节奏更容易记住", "effect": {"hp": 10, "stats": [0, 0, 0, 0, 5], "card_bond": 5}},
+        {"label": "有奖励就有干劲", "effect": {"mood": 1, "stats": [0, 0, 0, 0, 5], "card_bond": 5}}
+      ]
+    },
+    {
+      "title": "烏菈菈☆伏兵衝刺！",
+      "title_ja": "うららん☆ふくへーダッシュ！",
+      "choices": [
+        {"label": "解释伏兵的意思", "effect": {"hint": ["伏兵○", 1], "card_bond": 5}},
+        {"label": "劝她休息", "effect": {"hp": 10, "mood": 1, "card_bond": 5}}
+      ]
+    }
+  ]
+}

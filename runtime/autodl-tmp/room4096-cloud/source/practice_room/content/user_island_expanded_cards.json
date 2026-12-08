@@ -1,0 +1,1764 @@
+[
+  {
+    "card_id": "support-30022",
+    "support_card_id": 30022,
+    "character_id": "mejiro-mcqueen",
+    "name": "目白麦昆",
+    "title": "『エース』として",
+    "type": "stamina",
+    "rarity": "SSR",
+    "effect_units": "legacy-card-units-v1",
+    "note": "无条件固有效果已计入面板。面板采用社区同级资料，台服数值待核。",
+    "profiles": [
+      {
+        "level": 50,
+        "limit_break": 4,
+        "mode": "effective_snapshot",
+        "includes_unique": true,
+        "effects": {
+          "friendship": 30,
+          "training": 0,
+          "motivation": 30,
+          "bond": 20,
+          "specialty": 50,
+          "bonus": [
+            0,
+            1,
+            0,
+            1,
+            0,
+            0
+          ],
+          "race": 5,
+          "fans": 10,
+          "hint_lv": 2,
+          "hint_rate": 10,
+          "initial": [
+            0,
+            20,
+            0,
+            0,
+            0
+          ],
+          "event_heal": 0,
+          "event_effect": 0,
+          "fail_drop": 0,
+          "cost_drop": 0
+        },
+        "initial_skill_pt": 0,
+        "conditional_effects": []
+      }
+    ],
+    "hint_skill_ids": [],
+    "hint_skill_names_ja": [
+      "京都レース場○",
+      "道悪○",
+      "雨の日○",
+      "コーナー巧者○",
+      "直線巧者",
+      "スタミナキープ",
+      "抜け出し準備",
+      "深呼吸",
+      "内弁慶",
+      "別腹タンク"
+    ],
+    "hint_status": [
+      0,
+      6,
+      0,
+      2,
+      0,
+      0
+    ],
+    "event_ids": [
+      "events-support-30022"
+    ],
+    "coverage": {
+      "events": "sourced_practice_pack",
+      "hint_skill_id_mapping": "bwiki_and_legacy_ids",
+      "tw_server_values": "unknown"
+    },
+    "source_ids": [
+      "umasim-e9bb2939-30022"
+    ],
+    "source": {
+      "url": "https://raw.githubusercontent.com/mee1080/umasim/e9bb2939ba117ea93e556790c353ed3edec27eab/data/support_card.txt",
+      "sha256": "6f454be4093e7fc137e7406c73255d25e1dd4a23ed67c141744fcff422922f2f",
+      "lookup": {
+        "id": 30022,
+        "talent": 4,
+        "level": 50
+      },
+      "scope": "社区模拟器同级练习值",
+      "gametora": "https://gametora.com/ja/umamusume/supports/30022-mejiro-mcqueen"
+    }
+  },
+  {
+    "card_id": "support-30260",
+    "support_card_id": 30260,
+    "character_id": "mejiro-mcqueen",
+    "name": "目白麦昆",
+    "title": "グレイッシュPARTY☆",
+    "type": "speed",
+    "rarity": "SSR",
+    "effect_units": "legacy-card-units-v1",
+    "note": "条件固有效果满足条件时另算。面板采用社区同级资料，台服数值待核。",
+    "profiles": [
+      {
+        "level": 50,
+        "limit_break": 4,
+        "mode": "base_plus_conditional",
+        "includes_unique": false,
+        "effects": {
+          "friendship": 30,
+          "training": 5,
+          "motivation": 20,
+          "bond": 20,
+          "specialty": 35,
+          "bonus": [
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          "race": 5,
+          "fans": 15,
+          "hint_lv": 1,
+          "hint_rate": 20,
+          "initial": [
+            30,
+            0,
+            0,
+            0,
+            0
+          ],
+          "event_heal": 0,
+          "event_effect": 0,
+          "fail_drop": 0,
+          "cost_drop": 0
+        },
+        "initial_skill_pt": 0,
+        "conditional_effects": [
+          {
+            "when": {
+              "bond_at_least": 80
+            },
+            "add": {
+              "bonus": [
+                2,
+                0,
+                0,
+                0,
+                0,
+                0
+              ]
+            }
+          }
+        ]
+      }
+    ],
+    "hint_skill_ids": [],
+    "hint_skill_names_ja": [
+      "臨機応変",
+      "別腹タンク",
+      "長距離コーナー○",
+      "栄養補給",
+      "先行のコツ○",
+      "攻めの姿勢",
+      "勝利に向かって"
+    ],
+    "hint_status": [
+      6,
+      0,
+      2,
+      0,
+      0,
+      0
+    ],
+    "event_ids": [
+      "events-support-30260"
+    ],
+    "coverage": {
+      "events": "sourced_practice_pack",
+      "hint_skill_id_mapping": "bwiki_and_legacy_ids",
+      "tw_server_values": "unknown"
+    },
+    "source_ids": [
+      "umasim-e9bb2939-30260"
+    ],
+    "source": {
+      "url": "https://raw.githubusercontent.com/mee1080/umasim/e9bb2939ba117ea93e556790c353ed3edec27eab/data/support_card.txt",
+      "sha256": "6f454be4093e7fc137e7406c73255d25e1dd4a23ed67c141744fcff422922f2f",
+      "lookup": {
+        "id": 30260,
+        "talent": 4,
+        "level": 50
+      },
+      "scope": "社区模拟器同级练习值",
+      "gametora": "https://gametora.com/ja/umamusume/supports/30260-mejiro-mcqueen"
+    }
+  },
+  {
+    "card_id": "support-30007",
+    "support_card_id": 30007,
+    "character_id": "el-condor-pasa",
+    "name": "神鹰",
+    "title": "パッションチャンピオーナ！",
+    "type": "power",
+    "rarity": "SSR",
+    "effect_units": "legacy-card-units-v1",
+    "note": "无条件固有效果已计入面板。面板采用社区同级资料，台服数值待核。",
+    "profiles": [
+      {
+        "level": 30,
+        "limit_break": 0,
+        "mode": "effective_snapshot",
+        "includes_unique": true,
+        "effects": {
+          "friendship": 26.5,
+          "training": 0,
+          "motivation": 30,
+          "bond": 20,
+          "specialty": 62,
+          "bonus": [
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          "race": 5,
+          "fans": 15,
+          "hint_lv": 0,
+          "hint_rate": 0,
+          "initial": [
+            0,
+            0,
+            15,
+            0,
+            0
+          ],
+          "event_heal": 0,
+          "event_effect": 0,
+          "fail_drop": 0,
+          "cost_drop": 0
+        },
+        "initial_skill_pt": 0,
+        "conditional_effects": []
+      }
+    ],
+    "hint_skill_ids": [],
+    "hint_skill_names_ja": [
+      "根幹距離○",
+      "晴れの日○",
+      "抜け出し準備",
+      "テンポアップ",
+      "中距離直線○",
+      "ホークアイ",
+      "先行直線○"
+    ],
+    "hint_status": [
+      0,
+      2,
+      6,
+      0,
+      0,
+      0
+    ],
+    "event_ids": [
+      "events-support-30007"
+    ],
+    "coverage": {
+      "events": "sourced_practice_pack",
+      "hint_skill_id_mapping": "bwiki_and_legacy_ids",
+      "tw_server_values": "unknown"
+    },
+    "source_ids": [
+      "umasim-e9bb2939-30007"
+    ],
+    "source": {
+      "url": "https://raw.githubusercontent.com/mee1080/umasim/e9bb2939ba117ea93e556790c353ed3edec27eab/data/support_card.txt",
+      "sha256": "6f454be4093e7fc137e7406c73255d25e1dd4a23ed67c141744fcff422922f2f",
+      "lookup": {
+        "id": 30007,
+        "talent": 0,
+        "level": 30
+      },
+      "scope": "社区模拟器同级练习值",
+      "gametora": "https://gametora.com/ja/umamusume/supports/30007-el-condor-pasa"
+    }
+  },
+  {
+    "card_id": "fine-motion-gratitude",
+    "support_card_id": 30010,
+    "character_id": "fine-motion",
+    "name": "美妙姿势",
+    "title": "感謝は指先まで込めて",
+    "type": "wisdom",
+    "rarity": "SSR",
+    "effect_units": "legacy-card-units-v1",
+    "note": "无条件固有效果已计入面板。面板采用社区同级资料，台服数值待核。",
+    "profiles": [
+      {
+        "level": 30,
+        "limit_break": 0,
+        "mode": "effective_snapshot",
+        "includes_unique": true,
+        "effects": {
+          "friendship": 32,
+          "training": 10,
+          "motivation": 0,
+          "bond": 15,
+          "specialty": 20,
+          "bonus": [
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          "race": 5,
+          "fans": 15,
+          "hint_lv": 0,
+          "hint_rate": 0,
+          "initial": [
+            0,
+            0,
+            0,
+            0,
+            25
+          ],
+          "event_heal": 0,
+          "event_effect": 0,
+          "fail_drop": 0,
+          "cost_drop": 0,
+          "wisdom_heal": 3
+        },
+        "initial_skill_pt": 0,
+        "conditional_effects": []
+      }
+    ],
+    "hint_skill_ids": [],
+    "hint_skill_names_ja": [
+      "右回り○",
+      "秋ウマ娘○",
+      "外枠得意○",
+      "直線加速",
+      "垂れウマ回避"
+    ],
+    "hint_status": [
+      0,
+      0,
+      0,
+      0,
+      6,
+      5
+    ],
+    "event_ids": [
+      "fine-motion-gratitude-legacy-events"
+    ],
+    "coverage": {
+      "events": "legacy_binding",
+      "hint_skill_id_mapping": "bwiki_and_legacy_ids",
+      "tw_server_values": "unknown"
+    },
+    "source_ids": [
+      "umasim-e9bb2939-30010"
+    ],
+    "source": {
+      "url": "https://raw.githubusercontent.com/mee1080/umasim/e9bb2939ba117ea93e556790c353ed3edec27eab/data/support_card.txt",
+      "sha256": "6f454be4093e7fc137e7406c73255d25e1dd4a23ed67c141744fcff422922f2f",
+      "lookup": {
+        "id": 30010,
+        "talent": 0,
+        "level": 30
+      },
+      "scope": "社区模拟器同级练习值",
+      "gametora": "https://gametora.com/ja/umamusume/supports/30010-fine-motion"
+    }
+  },
+  {
+    "card_id": "support-30167",
+    "support_card_id": 30167,
+    "character_id": "fine-motion",
+    "name": "美妙姿势",
+    "title": "Hello my clover",
+    "type": "speed",
+    "rarity": "SSR",
+    "effect_units": "legacy-card-units-v1",
+    "note": "条件固有效果满足条件时另算。面板采用社区同级资料，台服数值待核。",
+    "profiles": [
+      {
+        "level": 50,
+        "limit_break": 4,
+        "mode": "base_plus_conditional",
+        "includes_unique": false,
+        "effects": {
+          "friendship": 20,
+          "training": 0,
+          "motivation": 30,
+          "bond": 25,
+          "specialty": 35,
+          "bonus": [
+            1,
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          "race": 10,
+          "fans": 15,
+          "hint_lv": 0,
+          "hint_rate": 0,
+          "initial": [
+            20,
+            0,
+            0,
+            0,
+            0
+          ],
+          "event_heal": 0,
+          "event_effect": 0,
+          "fail_drop": 0,
+          "cost_drop": 0
+        },
+        "initial_skill_pt": 0,
+        "conditional_effects": [
+          {
+            "when": {
+              "bond_at_least": 80
+            },
+            "add": {
+              "training": 10
+            }
+          }
+        ]
+      }
+    ],
+    "hint_skill_ids": [],
+    "hint_skill_names_ja": [
+      "右回り○",
+      "ポジションセンス",
+      "スタミナキープ",
+      "積極策",
+      "テンポアップ",
+      "攻めの姿勢"
+    ],
+    "hint_status": [
+      6,
+      0,
+      2,
+      0,
+      0,
+      0
+    ],
+    "event_ids": [
+      "events-support-30167"
+    ],
+    "coverage": {
+      "events": "sourced_practice_pack",
+      "hint_skill_id_mapping": "bwiki_and_legacy_ids",
+      "tw_server_values": "unknown"
+    },
+    "source_ids": [
+      "umasim-e9bb2939-30167"
+    ],
+    "source": {
+      "url": "https://raw.githubusercontent.com/mee1080/umasim/e9bb2939ba117ea93e556790c353ed3edec27eab/data/support_card.txt",
+      "sha256": "6f454be4093e7fc137e7406c73255d25e1dd4a23ed67c141744fcff422922f2f",
+      "lookup": {
+        "id": 30167,
+        "talent": 4,
+        "level": 50
+      },
+      "scope": "社区模拟器同级练习值",
+      "gametora": "https://gametora.com/ja/umamusume/supports/30167-fine-motion"
+    }
+  },
+  {
+    "card_id": "support-30121",
+    "support_card_id": 30121,
+    "character_id": "mihono-bourbon",
+    "name": "美浦波旁",
+    "title": "U & Me",
+    "type": "speed",
+    "rarity": "SSR",
+    "effect_units": "legacy-card-units-v1",
+    "note": "条件固有效果满足条件时另算。面板采用社区同级资料，台服数值待核。",
+    "profiles": [
+      {
+        "level": 50,
+        "limit_break": 4,
+        "mode": "base_plus_conditional",
+        "includes_unique": false,
+        "effects": {
+          "friendship": 20,
+          "training": 0,
+          "motivation": 0,
+          "bond": 30,
+          "specialty": 35,
+          "bonus": [
+            2,
+            0,
+            0,
+            0,
+            0,
+            1
+          ],
+          "race": 0,
+          "fans": 0,
+          "hint_lv": 2,
+          "hint_rate": 40,
+          "initial": [
+            20,
+            0,
+            0,
+            0,
+            0
+          ],
+          "event_heal": 0,
+          "event_effect": 0,
+          "fail_drop": 0,
+          "cost_drop": 0
+        },
+        "initial_skill_pt": 0,
+        "conditional_effects": [
+          {
+            "when": {
+              "bond_at_least": 80
+            },
+            "add": {
+              "training": 10
+            }
+          }
+        ]
+      }
+    ],
+    "hint_skill_ids": [],
+    "hint_skill_names_ja": [
+      "集中力",
+      "ポジションセンス",
+      "先駆け",
+      "先頭プライド",
+      "逃げ直線○",
+      "逃げコーナー○"
+    ],
+    "hint_status": [
+      6,
+      0,
+      2,
+      0,
+      0,
+      0
+    ],
+    "event_ids": [
+      "events-support-30121"
+    ],
+    "coverage": {
+      "events": "sourced_practice_pack",
+      "hint_skill_id_mapping": "bwiki_and_legacy_ids",
+      "tw_server_values": "unknown"
+    },
+    "source_ids": [
+      "umasim-e9bb2939-30121"
+    ],
+    "source": {
+      "url": "https://raw.githubusercontent.com/mee1080/umasim/e9bb2939ba117ea93e556790c353ed3edec27eab/data/support_card.txt",
+      "sha256": "6f454be4093e7fc137e7406c73255d25e1dd4a23ed67c141744fcff422922f2f",
+      "lookup": {
+        "id": 30121,
+        "talent": 4,
+        "level": 50
+      },
+      "scope": "社区模拟器同级练习值",
+      "gametora": "https://gametora.com/ja/umamusume/supports/30121-mihono-bourbon"
+    }
+  },
+  {
+    "card_id": "support-30153",
+    "support_card_id": 30153,
+    "character_id": "gold-city",
+    "name": "黄金城市",
+    "title": "優しい月",
+    "type": "guts",
+    "rarity": "SSR",
+    "effect_units": "legacy-card-units-v1",
+    "note": "条件固有效果满足条件时另算。面板采用社区同级资料，台服数值待核。",
+    "profiles": [
+      {
+        "level": 30,
+        "limit_break": 0,
+        "mode": "base_plus_conditional",
+        "includes_unique": false,
+        "effects": {
+          "friendship": 25,
+          "training": 5,
+          "motivation": 20,
+          "bond": 25,
+          "specialty": 35,
+          "bonus": [
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          "race": 1,
+          "fans": 5,
+          "hint_lv": 0,
+          "hint_rate": 0,
+          "initial": [
+            15,
+            0,
+            0,
+            0,
+            0
+          ],
+          "event_heal": 0,
+          "event_effect": 0,
+          "fail_drop": 0,
+          "cost_drop": 0
+        },
+        "initial_skill_pt": 0,
+        "conditional_effects": [
+          {
+            "when": {
+              "bond_at_least": 100
+            },
+            "add": {
+              "bonus": [
+                0,
+                0,
+                0,
+                3,
+                0,
+                0
+              ]
+            }
+          }
+        ]
+      }
+    ],
+    "hint_skill_ids": [],
+    "hint_skill_names_ja": [
+      "マイルコーナー○",
+      "負けん気",
+      "布石",
+      "尻尾上がり",
+      "一足飛び",
+      "向こう見ず",
+      "心弾んで"
+    ],
+    "hint_status": [
+      1,
+      0,
+      1,
+      6,
+      0,
+      0
+    ],
+    "event_ids": [
+      "events-support-30153"
+    ],
+    "coverage": {
+      "events": "sourced_practice_pack",
+      "hint_skill_id_mapping": "bwiki_and_legacy_ids",
+      "tw_server_values": "unknown"
+    },
+    "source_ids": [
+      "umasim-e9bb2939-30153"
+    ],
+    "source": {
+      "url": "https://raw.githubusercontent.com/mee1080/umasim/e9bb2939ba117ea93e556790c353ed3edec27eab/data/support_card.txt",
+      "sha256": "6f454be4093e7fc137e7406c73255d25e1dd4a23ed67c141744fcff422922f2f",
+      "lookup": {
+        "id": 30153,
+        "talent": 0,
+        "level": 30
+      },
+      "scope": "社区模拟器同级练习值",
+      "gametora": "https://gametora.com/ja/umamusume/supports/30153-gold-city"
+    }
+  },
+  {
+    "card_id": "support-30170",
+    "support_card_id": 30170,
+    "character_id": "king-halo",
+    "name": "帝王光辉",
+    "title": "我が舞、巡りて",
+    "type": "guts",
+    "rarity": "SSR",
+    "effect_units": "legacy-card-units-v1",
+    "note": "条件固有效果满足条件时另算。面板采用社区同级资料，台服数值待核。",
+    "profiles": [
+      {
+        "level": 30,
+        "limit_break": 0,
+        "mode": "base_plus_conditional",
+        "includes_unique": false,
+        "effects": {
+          "friendship": 15,
+          "training": 0,
+          "motivation": 0,
+          "bond": 20,
+          "specialty": 35,
+          "bonus": [
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          "race": 1,
+          "fans": 5,
+          "hint_lv": 2,
+          "hint_rate": 40,
+          "initial": [
+            0,
+            0,
+            25,
+            0,
+            0
+          ],
+          "event_heal": 0,
+          "event_effect": 0,
+          "fail_drop": 0,
+          "cost_drop": 0
+        },
+        "initial_skill_pt": 0,
+        "conditional_effects": [
+          {
+            "when": {
+              "owned_speed_skill_cap": 3
+            },
+            "add": {
+              "bonus": [
+                1,
+                0,
+                0,
+                0,
+                0,
+                0
+              ]
+            }
+          }
+        ]
+      }
+    ],
+    "hint_skill_ids": [],
+    "hint_skill_names_ja": [
+      "外差し準備",
+      "スプリントギア",
+      "短距離直線○",
+      "仕掛け準備",
+      "恐れぬ心",
+      "プレッシャー",
+      "ひたむき前進"
+    ],
+    "hint_status": [
+      1,
+      0,
+      1,
+      6,
+      0,
+      0
+    ],
+    "event_ids": [
+      "events-support-30170"
+    ],
+    "coverage": {
+      "events": "sourced_practice_pack",
+      "hint_skill_id_mapping": "bwiki_and_legacy_ids",
+      "tw_server_values": "unknown"
+    },
+    "source_ids": [
+      "umasim-e9bb2939-30170"
+    ],
+    "source": {
+      "url": "https://raw.githubusercontent.com/mee1080/umasim/e9bb2939ba117ea93e556790c353ed3edec27eab/data/support_card.txt",
+      "sha256": "6f454be4093e7fc137e7406c73255d25e1dd4a23ed67c141744fcff422922f2f",
+      "lookup": {
+        "id": 30170,
+        "talent": 0,
+        "level": 30
+      },
+      "scope": "社区模拟器同级练习值",
+      "gametora": "https://gametora.com/ja/umamusume/supports/30170-king-halo"
+    }
+  },
+  {
+    "card_id": "support-30118",
+    "support_card_id": 30118,
+    "character_id": "symboli-kris-s",
+    "name": "克莉斯耶丝象征",
+    "title": "A Win Foreshadowed",
+    "type": "stamina",
+    "rarity": "SSR",
+    "effect_units": "legacy-card-units-v1",
+    "note": "条件固有效果满足条件时另算。面板采用社区同级资料，台服数值待核。",
+    "profiles": [
+      {
+        "level": 50,
+        "limit_break": 4,
+        "mode": "base_plus_conditional",
+        "includes_unique": false,
+        "effects": {
+          "friendship": 30,
+          "training": 5,
+          "motivation": 30,
+          "bond": 30,
+          "specialty": 50,
+          "bonus": [
+            0,
+            0,
+            0,
+            0,
+            0,
+            1
+          ],
+          "race": 5,
+          "fans": 10,
+          "hint_lv": 2,
+          "hint_rate": 30,
+          "initial": [
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          "event_heal": 0,
+          "event_effect": 0,
+          "fail_drop": 0,
+          "cost_drop": 0
+        },
+        "initial_skill_pt": 0,
+        "conditional_effects": [
+          {
+            "when": {
+              "bond_at_least": 80
+            },
+            "add": {
+              "bonus": [
+                0,
+                0,
+                0,
+                2,
+                0,
+                0
+              ]
+            }
+          }
+        ]
+      }
+    ],
+    "hint_skill_ids": [],
+    "hint_skill_names_ja": [
+      "コーナー回復○",
+      "差し切り体勢",
+      "長距離直線○",
+      "パス上手",
+      "差しコーナー○",
+      "十万バリキ",
+      "恐れぬ心",
+      "がむしゃら"
+    ],
+    "hint_status": [
+      0,
+      6,
+      0,
+      2,
+      0,
+      0
+    ],
+    "event_ids": [
+      "events-support-30118"
+    ],
+    "coverage": {
+      "events": "sourced_practice_pack",
+      "hint_skill_id_mapping": "bwiki_and_legacy_ids",
+      "tw_server_values": "unknown"
+    },
+    "source_ids": [
+      "umasim-e9bb2939-30118"
+    ],
+    "source": {
+      "url": "https://raw.githubusercontent.com/mee1080/umasim/e9bb2939ba117ea93e556790c353ed3edec27eab/data/support_card.txt",
+      "sha256": "6f454be4093e7fc137e7406c73255d25e1dd4a23ed67c141744fcff422922f2f",
+      "lookup": {
+        "id": 30118,
+        "talent": 4,
+        "level": 50
+      },
+      "scope": "社区模拟器同级练习值",
+      "gametora": "https://gametora.com/ja/umamusume/supports/30118-symboli-kris-s"
+    }
+  },
+  {
+    "card_id": "support-30145",
+    "support_card_id": 30145,
+    "character_id": "tanino-gimlet",
+    "name": "谷水琴蕾",
+    "title": "Welcome to Umayuru",
+    "type": "power",
+    "rarity": "SSR",
+    "effect_units": "legacy-card-units-v1",
+    "note": "条件固有效果满足条件时另算。面板采用社区同级资料，台服数值待核。",
+    "profiles": [
+      {
+        "level": 50,
+        "limit_break": 4,
+        "mode": "base_plus_conditional",
+        "includes_unique": false,
+        "effects": {
+          "friendship": 25,
+          "training": 0,
+          "motivation": 30,
+          "bond": 10,
+          "specialty": 0,
+          "bonus": [
+            0,
+            1,
+            0,
+            0,
+            0,
+            0
+          ],
+          "race": 5,
+          "fans": 10,
+          "hint_lv": 1,
+          "hint_rate": 20,
+          "initial": [
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          "event_heal": 0,
+          "event_effect": 0,
+          "fail_drop": 0,
+          "cost_drop": 0
+        },
+        "initial_skill_pt": 0,
+        "conditional_effects": [
+          {
+            "when": {
+              "bond_at_least": 80
+            },
+            "add": {
+              "bonus": [
+                0,
+                0,
+                2,
+                0,
+                0,
+                0
+              ]
+            }
+          }
+        ]
+      }
+    ],
+    "hint_skill_ids": [],
+    "hint_skill_names_ja": [
+      "良バ場○",
+      "直線一気",
+      "上昇気流",
+      "ホークアイ",
+      "ワンチャンス",
+      "前のめり"
+    ],
+    "hint_status": [
+      0,
+      2,
+      6,
+      0,
+      0,
+      0
+    ],
+    "event_ids": [
+      "events-support-30145"
+    ],
+    "coverage": {
+      "events": "sourced_practice_pack",
+      "hint_skill_id_mapping": "bwiki_and_legacy_ids",
+      "tw_server_values": "unknown"
+    },
+    "source_ids": [
+      "umasim-e9bb2939-30145"
+    ],
+    "source": {
+      "url": "https://raw.githubusercontent.com/mee1080/umasim/e9bb2939ba117ea93e556790c353ed3edec27eab/data/support_card.txt",
+      "sha256": "6f454be4093e7fc137e7406c73255d25e1dd4a23ed67c141744fcff422922f2f",
+      "lookup": {
+        "id": 30145,
+        "talent": 4,
+        "level": 50
+      },
+      "scope": "社区模拟器同级练习值",
+      "gametora": "https://gametora.com/ja/umamusume/supports/30145-tanino-gimlet"
+    }
+  },
+  {
+    "card_id": "support-30211",
+    "support_card_id": 30211,
+    "character_id": "copano-rickey",
+    "name": "小林历奇",
+    "title": "Lucky☆Summertime",
+    "type": "wisdom",
+    "rarity": "SSR",
+    "effect_units": "legacy-card-units-v1",
+    "note": "条件固有效果满足条件时另算。面板采用社区同级资料，台服数值待核。",
+    "profiles": [
+      {
+        "level": 30,
+        "limit_break": 0,
+        "mode": "base_plus_conditional",
+        "includes_unique": false,
+        "effects": {
+          "friendship": 25,
+          "training": 5,
+          "motivation": 40,
+          "bond": 0,
+          "specialty": 50,
+          "bonus": [
+            0,
+            0,
+            0,
+            0,
+            0,
+            1
+          ],
+          "race": 5,
+          "fans": 10,
+          "hint_lv": 2,
+          "hint_rate": 30,
+          "initial": [
+            25,
+            0,
+            0,
+            0,
+            0
+          ],
+          "event_heal": 0,
+          "event_effect": 0,
+          "fail_drop": 0,
+          "cost_drop": 0,
+          "wisdom_heal": 3
+        },
+        "initial_skill_pt": 0,
+        "conditional_effects": [
+          {
+            "when": {
+              "bond_at_least": 80
+            },
+            "add": {
+              "bonus": [
+                0,
+                0,
+                0,
+                0,
+                1,
+                1
+              ]
+            }
+          }
+        ]
+      }
+    ],
+    "hint_skill_ids": [],
+    "hint_skill_names_ja": [
+      "左回り○",
+      "地固め",
+      "交流重賞○",
+      "明るい兆し",
+      "砂浴び○",
+      "踏み込み上手",
+      "自信家",
+      "ダート直線○",
+      "ダートコーナー○"
+    ],
+    "hint_status": [
+      0,
+      0,
+      0,
+      0,
+      6,
+      5
+    ],
+    "event_ids": [
+      "events-support-30211"
+    ],
+    "coverage": {
+      "events": "sourced_practice_pack",
+      "hint_skill_id_mapping": "bwiki_and_legacy_ids",
+      "tw_server_values": "unknown"
+    },
+    "source_ids": [
+      "umasim-e9bb2939-30211"
+    ],
+    "source": {
+      "url": "https://raw.githubusercontent.com/mee1080/umasim/e9bb2939ba117ea93e556790c353ed3edec27eab/data/support_card.txt",
+      "sha256": "6f454be4093e7fc137e7406c73255d25e1dd4a23ed67c141744fcff422922f2f",
+      "lookup": {
+        "id": 30211,
+        "talent": 0,
+        "level": 30
+      },
+      "scope": "社区模拟器同级练习值",
+      "gametora": "https://gametora.com/ja/umamusume/supports/30211-copano-rickey"
+    }
+  },
+  {
+    "card_id": "support-30255",
+    "support_card_id": 30255,
+    "character_id": "air-messiah",
+    "name": "空中弥赛亚",
+    "title": "いつか深まる若草",
+    "type": "wisdom",
+    "rarity": "SSR",
+    "effect_units": "legacy-card-units-v1",
+    "note": "条件固有效果满足条件时另算。面板采用社区同级资料，台服数值待核。",
+    "profiles": [
+      {
+        "level": 50,
+        "limit_break": 4,
+        "mode": "base_plus_conditional",
+        "includes_unique": false,
+        "effects": {
+          "friendship": 25,
+          "training": 0,
+          "motivation": 40,
+          "bond": 30,
+          "specialty": 50,
+          "bonus": [
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          "race": 5,
+          "fans": 10,
+          "hint_lv": 2,
+          "hint_rate": 40,
+          "initial": [
+            0,
+            0,
+            0,
+            0,
+            25
+          ],
+          "event_heal": 0,
+          "event_effect": 0,
+          "fail_drop": 0,
+          "cost_drop": 0,
+          "wisdom_heal": 5
+        },
+        "initial_skill_pt": 0,
+        "conditional_effects": [
+          {
+            "when": {
+              "bond_at_least": 80
+            },
+            "add": {
+              "bonus": [
+                1,
+                0,
+                0,
+                0,
+                1,
+                0
+              ]
+            }
+          }
+        ]
+      }
+    ],
+    "hint_skill_ids": [],
+    "hint_skill_names_ja": [
+      "根幹距離○",
+      "臨機応変",
+      "位置取り押し上げ",
+      "がんばり屋",
+      "登山家",
+      "端緒",
+      "駆け降り"
+    ],
+    "hint_status": [
+      0,
+      0,
+      0,
+      0,
+      6,
+      5
+    ],
+    "event_ids": [
+      "events-support-30255"
+    ],
+    "coverage": {
+      "events": "sourced_practice_pack",
+      "hint_skill_id_mapping": "bwiki_and_legacy_ids",
+      "tw_server_values": "unknown"
+    },
+    "source_ids": [
+      "umasim-e9bb2939-30255"
+    ],
+    "source": {
+      "url": "https://raw.githubusercontent.com/mee1080/umasim/e9bb2939ba117ea93e556790c353ed3edec27eab/data/support_card.txt",
+      "sha256": "6f454be4093e7fc137e7406c73255d25e1dd4a23ed67c141744fcff422922f2f",
+      "lookup": {
+        "id": 30255,
+        "talent": 4,
+        "level": 50
+      },
+      "scope": "社区模拟器同级练习值",
+      "gametora": "https://gametora.com/ja/umamusume/supports/30255-air-messiah"
+    }
+  },
+  {
+    "card_id": "support-30263",
+    "support_card_id": 30263,
+    "character_id": "vivlos",
+    "name": "比布鲁斯",
+    "title": "極上スマイルはっし～ん♪",
+    "type": "power",
+    "rarity": "SSR",
+    "effect_units": "legacy-card-units-v1",
+    "note": "条件固有效果满足条件时另算。面板采用 GameTora 同级资料，台服数值待核。",
+    "profiles": [
+      {
+        "level": 50,
+        "limit_break": 4,
+        "mode": "base_plus_conditional",
+        "includes_unique": false,
+        "effects": {
+          "friendship": 30,
+          "training": 0,
+          "motivation": 30,
+          "bond": 35,
+          "specialty": 50,
+          "bonus": [
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          "race": 10,
+          "fans": 15,
+          "hint_lv": 1,
+          "hint_rate": 20,
+          "initial": [
+            0,
+            0,
+            25,
+            0,
+            0
+          ],
+          "event_heal": 0,
+          "event_effect": 0,
+          "fail_drop": 0,
+          "cost_drop": 0
+        },
+        "initial_skill_pt": 0,
+        "conditional_effects": [
+          {
+            "when": {
+              "bond_at_least": 80
+            },
+            "add": {
+              "bonus": [
+                0,
+                0,
+                2,
+                0,
+                0,
+                0
+              ]
+            }
+          }
+        ]
+      }
+    ],
+    "hint_skill_ids": [],
+    "hint_skill_names_ja": [
+      "自信家",
+      "差しのコツ○",
+      "負けん気",
+      "十万バリキ",
+      "下り坂巧者",
+      "一歩から",
+      "アクセラレーション"
+    ],
+    "hint_status": [
+      0,
+      2,
+      6,
+      0,
+      0,
+      0
+    ],
+    "event_ids": [
+      "events-support-30263"
+    ],
+    "coverage": {
+      "events": "sourced_practice_pack",
+      "hint_skill_id_mapping": "bwiki_and_legacy_ids",
+      "tw_server_values": "unknown"
+    },
+    "source_ids": [
+      "gametora-30263"
+    ],
+    "source": {
+      "url": "https://gametora.com/ja/umamusume/supports/30263-vivlos",
+      "lookup": {
+        "id": 30263,
+        "talent": 4,
+        "level": 50
+      },
+      "scope": "GameTora 同级练习值",
+      "gametora": "https://gametora.com/ja/umamusume/supports/30263-vivlos"
+    }
+  },
+  {
+    "card_id": "support-30113",
+    "support_card_id": 30113,
+    "character_id": "biwa-hayahide",
+    "name": "琵琶晨光",
+    "title": "烏托邦設計師",
+    "type": "stamina",
+    "rarity": "SSR",
+    "effect_units": "legacy-card-units-v1",
+    "note": "羈絆達 80 時，訓練效果加 10。面板採用公開同級資料，台服數值待核。",
+    "profiles": [
+      {
+        "level": 50,
+        "limit_break": 4,
+        "mode": "base_plus_conditional",
+        "includes_unique": false,
+        "effects": {
+          "friendship": 20,
+          "training": 0,
+          "motivation": 0,
+          "bond": 20,
+          "specialty": 50,
+          "bonus": [
+            0,
+            2,
+            0,
+            0,
+            0,
+            1
+          ],
+          "race": 5,
+          "fans": 10,
+          "hint_lv": 3,
+          "hint_rate": 50,
+          "initial": [
+            0,
+            20,
+            0,
+            0,
+            0
+          ],
+          "event_heal": 0,
+          "event_effect": 0,
+          "fail_drop": 0,
+          "cost_drop": 0
+        },
+        "initial_skill_pt": 0,
+        "conditional_effects": [
+          {
+            "when": {
+              "bond_at_least": 80
+            },
+            "add": {
+              "training": 10
+            }
+          }
+        ]
+      }
+    ],
+    "hint_skill_ids": [],
+    "hint_skill_names_ja": [
+      "阪神レース場○",
+      "道悪○",
+      "外枠得意○",
+      "曇りの日○",
+      "スタミナキープ",
+      "パス上手",
+      "先行直線○",
+      "先行のコツ○",
+      "尻尾上がり",
+      "真っ向勝負",
+      "抜かりなし"
+    ],
+    "hint_status": [
+      0,
+      6,
+      0,
+      2,
+      0,
+      0
+    ],
+    "event_ids": [
+      "events-support-30113"
+    ],
+    "coverage": {
+      "events": "sourced_practice_pack",
+      "hint_skill_id_mapping": "bwiki_and_legacy_ids",
+      "tw_server_values": "unknown"
+    },
+    "source_ids": [
+      "umasim-e9bb2939-30113"
+    ],
+    "source": {
+      "url": "https://raw.githubusercontent.com/mee1080/umasim/e9bb2939ba117ea93e556790c353ed3edec27eab/data/support_card.txt",
+      "sha256": "6f454be4093e7fc137e7406c73255d25e1dd4a23ed67c141744fcff422922f2f",
+      "lookup": {
+        "id": 30113,
+        "talent": 4,
+        "level": 50
+      },
+      "scope": "公開社群 Lv50 練習值，與 GameTora 卡頁對照",
+      "gametora": "https://gametora.com/ja/umamusume/supports/30113-biwa-hayahide",
+      "gametora_tw": "https://gametora.com/zh-tw/umamusume/supports/30113-biwa-hayahide"
+    }
+  },
+  {
+    "card_id": "support-30136",
+    "support_card_id": 30136,
+    "character_id": "symboli-kris-s",
+    "name": "克莉斯耶絲象徵",
+    "title": "Unyielding resolve",
+    "type": "guts",
+    "rarity": "SSR",
+    "effect_units": "legacy-card-units-v1",
+    "profiles": [
+      {
+        "level": 50,
+        "limit_break": 4,
+        "mode": "base_plus_conditional",
+        "includes_unique": false,
+        "effects": {
+          "friendship": 20,
+          "training": 10,
+          "motivation": 0,
+          "bond": 30,
+          "specialty": 65,
+          "bonus": [
+            0,
+            0,
+            0,
+            0,
+            0,
+            1
+          ],
+          "race": 0,
+          "fans": 0,
+          "hint_lv": 2,
+          "hint_rate": 40,
+          "initial": [
+            0,
+            0,
+            0,
+            30,
+            0
+          ],
+          "event_heal": 0,
+          "event_effect": 0,
+          "fail_drop": 0,
+          "cost_drop": 0
+        },
+        "initial_skill_pt": 0,
+        "conditional_effects": [
+          {
+            "when": {
+              "bond_at_least": 80
+            },
+            "add": {
+              "bonus": [
+                0,
+                0,
+                0,
+                2,
+                0,
+                0
+              ]
+            }
+          }
+        ]
+      }
+    ],
+    "hint_skill_ids": [],
+    "hint_skill_names_ja": [
+      "中距離コーナー○",
+      "差しコーナー○",
+      "十万バリキ",
+      "ありったけ",
+      "闘争心",
+      "恐れぬ心"
+    ],
+    "hint_status": [
+      1,
+      0,
+      1,
+      6,
+      0,
+      0
+    ],
+    "event_ids": [
+      "events-support-30136"
+    ],
+    "coverage": {
+      "events": "sourced_practice_pack",
+      "hint_skill_id_mapping": "bwiki_and_legacy_ids",
+      "tw_server_values": "unknown"
+    },
+    "source_ids": [
+      "umasim-e9bb2939-30136"
+    ],
+    "source": {
+      "url": "https://raw.githubusercontent.com/mee1080/umasim/e9bb2939ba117ea93e556790c353ed3edec27eab/data/support_card.txt",
+      "sha256": "6f454be4093e7fc137e7406c73255d25e1dd4a23ed67c141744fcff422922f2f",
+      "lookup": {
+        "id": 30136,
+        "talent": 4,
+        "level": 50
+      },
+      "scope": "Lv50 base panel and bond-80 unique checked against matching public card data.",
+      "gametora": "https://gametora.com/ja/umamusume/supports/30136-symboli-kris-s",
+      "gametora_tw": "https://gametora.com/zh-tw/umamusume/supports/30136-symboli-kris-s"
+    },
+    "note": "羈絆達 80 時，意志力加成 +2。"
+  },
+  {
+    "card_id": "support-30187",
+    "support_card_id": 30187,
+    "character_id": "orfevre",
+    "name": "黃金巨匠",
+    "title": "唯君臨矣。",
+    "type": "guts",
+    "rarity": "SSR",
+    "effect_units": "legacy-card-units-v1",
+    "profiles": [
+      {
+        "level": 30,
+        "limit_break": 0,
+        "mode": "base_plus_conditional",
+        "includes_unique": false,
+        "effects": {
+          "friendship": 25,
+          "training": 0,
+          "motivation": 0,
+          "bond": 25,
+          "specialty": 50,
+          "bonus": [
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          "race": 5,
+          "fans": 15,
+          "hint_lv": 2,
+          "hint_rate": 30,
+          "initial": [
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          "event_heal": 0,
+          "event_effect": 0,
+          "fail_drop": 0,
+          "cost_drop": 0
+        },
+        "initial_skill_pt": 0,
+        "conditional_effects": [
+          {
+            "when": {
+              "bond_at_least": 80,
+              "deck_support_type_count_cap": 2
+            },
+            "add": {
+              "bonus": [
+                1,
+                1,
+                1,
+                1,
+                1,
+                1
+              ]
+            }
+          }
+        ]
+      }
+    ],
+    "hint_skill_ids": [],
+    "hint_skill_names_ja": [
+      "コーナー巧者○",
+      "垂れウマ回避",
+      "尻尾上がり",
+      "遊びはおしまいっ！",
+      "快速",
+      "込み上げる熱",
+      "渾身の足取り"
+    ],
+    "hint_status": [
+      1,
+      0,
+      1,
+      6,
+      0,
+      0
+    ],
+    "event_ids": [
+      "events-support-30187"
+    ],
+    "coverage": {
+      "events": "sourced_practice_pack",
+      "hint_skill_id_mapping": "bwiki_and_legacy_ids",
+      "tw_server_values": "unknown"
+    },
+    "source_ids": [
+      "umasim-e9bb2939-30187"
+    ],
+    "source": {
+      "url": "https://raw.githubusercontent.com/mee1080/umasim/e9bb2939ba117ea93e556790c353ed3edec27eab/data/support_card.txt",
+      "sha256": "6f454be4093e7fc137e7406c73255d25e1dd4a23ed67c141744fcff422922f2f",
+      "lookup": {
+        "id": 30187,
+        "talent": 0,
+        "level": 30
+      },
+      "scope": "公開 Lv30 0 凸面板；卡種、固有及提示與 GameTora 卡頁對照。",
+      "gametora": "https://gametora.com/ja/umamusume/supports/30187-orfevre",
+      "gametora_tw": "https://gametora.com/zh-tw/umamusume/supports/30187-orfevre"
+    },
+    "note": "羈絆達 80 時，按支援卡組類型每張提供對應加成 +1，每項上限 +2。"
+  },
+  {
+    "card_id": "support-30264",
+    "support_card_id": 30264,
+    "character_id": "stay-gold",
+    "name": "黃金旅程",
+    "title": "隨心所欲的流星",
+    "type": "guts",
+    "rarity": "SSR",
+    "effect_units": "legacy-card-units-v1",
+    "note": "Lv50 面板依 GameTora 日本服資料；台服數值未獨立核实。卡事件依 BWIKI 與 GameTora 登記，末段結果機率未知。",
+    "profiles": [
+      {
+        "level": 50,
+        "limit_break": 4,
+        "mode": "base_plus_conditional",
+        "includes_unique": false,
+        "effects": {
+          "friendship": 35,
+          "training": 5,
+          "motivation": 20,
+          "bond": 30,
+          "specialty": 100,
+          "bonus": [
+            0,
+            0,
+            0,
+            1,
+            0,
+            1
+          ],
+          "race": 5,
+          "fans": 15,
+          "hint_lv": 3,
+          "hint_rate": 50,
+          "initial": [
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          "event_heal": 0,
+          "event_effect": 0,
+          "fail_drop": 0,
+          "cost_drop": 0
+        },
+        "initial_skill_pt": 50,
+        "conditional_effects": [
+          {
+            "when": {
+              "bond_at_least": 80,
+              "deck_support_type_count_cap": 2
+            },
+            "add": {
+              "bonus": [
+                1,
+                1,
+                1,
+                1,
+                1,
+                1
+              ]
+            }
+          }
+        ]
+      }
+    ],
+    "hint_skill_ids": [],
+    "hint_skill_names_ja": [
+      "コーナー巧者○",
+      "ウマ好み",
+      "スリップストリーム",
+      "しとやかな足取り",
+      "イグニッション",
+      "折れない心",
+      "一歩ずつ前へ",
+      "比類なき",
+      "夢への挑戦",
+      "心惹かれて",
+      "気ままな足取り",
+      "地固め"
+    ],
+    "hint_status": [
+      1,
+      0,
+      1,
+      6,
+      0,
+      0
+    ],
+    "event_ids": ["events-support-30264"],
+    "coverage": {
+      "events": "sourced_practice_pack",
+      "hint_skill_id_mapping": "GameTora numeric ids cross-referenced with BWIKI rows",
+      "tw_server_values": "not_independently_verified"
+    },
+    "source_ids": [
+      "gametora-30264"
+    ],
+    "source": {
+      "url": "https://gametora.com/ja/umamusume/supports/30264-stay-gold",
+      "lookup": {
+        "id": 30264,
+        "talent": 4,
+        "level": 50
+      },
+      "scope": "GameTora 日本服 4 凸 Lv50 面板與支援提示；於 2026-12-05 讀取。"
+    }
+  }
+]

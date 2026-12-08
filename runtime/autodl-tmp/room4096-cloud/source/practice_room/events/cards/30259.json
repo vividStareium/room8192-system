@@ -1,0 +1,58 @@
+{
+  "card_id": "support-30259",
+  "card_title_ja": "[ゼッタイ☆天才伝説]",
+  "source_urls": [
+    "https://gametora.com/zh-tw/umamusume/supports/30259-fusaichi-pandora",
+    "https://xn--gck1f423k.xn--1bvt37a.tools/supports/30259/event",
+    "https://gamewith.jp/uma-musume/article/show/510855"
+  ],
+  "source_note": "GameTora 繁中卡頁的事件基礎值與 U-tools 日文卡表逐項相符。標題取自繁中卡頁，選項為日文簡譯。各選項只列一種結果；兩表均未列成功率、滿體力替代獎勵、體力上限變化、心情、狀態或提前中止。台服實際結算及事件發生率未驗證。",
+  "source_disagreement": "GameWith 在普通事件「這世界不就是能拿就拿嗎？」上選項列出「乗り換え上手」提示及智力 +20。採 GameTora 技能 ID 203172 與 U-tools 的「切り替え上手」提示 +1、卡主羈絆 +5。智力 +20 僅列於下選項。",
+  "chain": [
+    {
+      "title": "與「我們」的契合度",
+      "title_ja": "“私たち”との相性",
+      "gametora_event_id": 1186,
+      "choices": [
+        {"label": "無選項", "effect": {"hp": 5, "stats": [5, 0, 0, 0, 0], "card_bond": 5}}
+      ]
+    },
+    {
+      "title": "相似的bloodline☆",
+      "title_ja": "似たものbloodline☆",
+      "gametora_event_id": 1187,
+      "choices": [
+        {"label": "賽車遊戲", "effect": {"stats": [15, 0, 0, 0, 0], "card_bond": 5}},
+        {"label": "打鼓遊戲", "effect": {"hp": 5, "stats": [5, 0, 5, 0, 0], "card_bond": 5}}
+      ]
+    },
+    {
+      "title": "魔法師的徒弟",
+      "title_ja": "魔法使いの弟子",
+      "gametora_event_id": 1188,
+      "choices": [
+        {"label": "無選項", "effect": {"stats": [15, 0, 0, 0, 0], "pt": 10, "hint": ["勇迅円刃", 1], "card_bond": 5}}
+      ]
+    }
+  ],
+  "random": [
+    {
+      "title": "嬌慣懶散的天才♡",
+      "title_ja": "能ある鷹はゆるふわです♡",
+      "gametora_event_id": 237,
+      "choices": [
+        {"label": "好好準備再上吧！", "effect": {"hp": 15, "card_bond": 5}},
+        {"label": "試試臨時抱佛腳吧", "effect": {"stats": [10, 0, 0, 0, 0], "pt": 10, "card_bond": 5}}
+      ]
+    },
+    {
+      "title": "這世界不就是能拿就拿嗎？",
+      "title_ja": "この世はテイク＆テイクじゃね？",
+      "gametora_event_id": 238,
+      "choices": [
+        {"label": "我才不上這個當……！", "effect": {"hint": ["切り替え上手", 1], "card_bond": 5}},
+        {"label": "要不要幫妳弄到手呢……", "effect": {"stats": [0, 0, 0, 0, 20], "card_bond": 5}}
+      ]
+    }
+  ]
+}

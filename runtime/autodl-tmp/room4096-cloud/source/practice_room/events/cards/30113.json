@@ -1,0 +1,59 @@
+{
+  "card_id": "support-30113",
+  "card_title_ja": "[ユークロニア・アーキテクト]",
+  "source_urls": [
+    "https://gametora.com/zh-tw/umamusume/supports/30113-biwa-hayahide",
+    "https://gametora.com/ja/umamusume/supports/30113-biwa-hayahide"
+  ],
+  "source_notes": [
+    "琵琶晨光 SSR [烏托邦設計師]。繁中及日文卡頁的事件 ID、順序、選項及效果一致。事件標題採繁中資料，選項由來源日文簡譯。",
+    "採用公開資料的基礎事件效果。台服無人島實機結算、觸發時點及發生率待核。"
+  ],
+  "chain": [
+    {
+      "title": "關於老家業務上產生的各種問題",
+      "title_ja": "実家業務において生じる諸問題について",
+      "gametora_event_id": 779,
+      "choices": [
+        {"label": "無選項", "effect": {"mood": 1, "pt": 10, "card_bond": 5}}
+      ]
+    },
+    {
+      "title": "關於活用虛擬實境之認知修正",
+      "title_ja": "仮想空間を活用した認知の修正について",
+      "gametora_event_id": 780,
+      "choices": [
+        {"label": "大家能一起玩得開心，真好！", "effect": {"stats": [0, 20, 0, 0, 0], "card_bond": 5}},
+        {"label": "準備得順利嗎？", "effect": {"pt": 10, "hint": ["抜け出し準備", 1], "card_bond": 5}}
+      ]
+    },
+    {
+      "title": "關於負責人特質對宴會造成之影響",
+      "title_ja": "幹事の特性が宴会に与える影響について",
+      "gametora_event_id": 781,
+      "choices": [
+        {"label": "無選項", "effect": {"stats": [0, 10, 0, 0, 0], "hint": ["VIP常客", 1], "card_bond": 5}}
+      ]
+    }
+  ],
+  "random": [
+    {
+      "title": "極限的模態邏輯",
+      "title_ja": "ぎりぎり様相論",
+      "gametora_event_id": 53,
+      "choices": [
+        {"label": "訓練到最後一刻", "effect": {"stats": [0, 0, 15, 0, 0], "card_bond": 5}},
+        {"label": "觀察前一場比賽", "effect": {"stats": [10, 0, 0, 0, 0], "pt": 15, "card_bond": 5}}
+      ]
+    },
+    {
+      "title": "脫離安全牌理論",
+      "title_ja": "脱・無難論",
+      "gametora_event_id": 54,
+      "choices": [
+        {"label": "與其思考，先行動吧", "effect": {"hp": -10, "hint": ["内弁慶", 1], "card_bond": 5}},
+        {"label": "受傷就得不償失了", "effect": {"hp": 10, "stats": [0, 10, 0, 0, 0], "card_bond": 5}}
+      ]
+    }
+  ]
+}

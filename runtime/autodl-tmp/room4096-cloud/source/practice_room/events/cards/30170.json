@@ -1,0 +1,60 @@
+{
+  "card_id": "support-30170",
+  "card_title_ja": "[我が舞、巡りて]",
+  "source_urls": [
+    "https://gametora.com/zh-tw/umamusume/supports/30170-king-halo",
+    "https://gametora.com/ja/umamusume/supports/30170-king-halo"
+  ],
+  "source_notes": [
+    "帝王光輝 SSR [我が舞、巡りて]，本次目标档位 Lv30。GameTora 卡页内嵌 eventData.zh_tw 与 eventData.ja 的事件 ID、顺序、选项和效果已对照。",
+    "采用社区卡表基础效果。台服无人岛实机结算、事件触发时点及发生率未知。"
+  ],
+  "chain": [
+    {
+      "title": "帝王的作風／烹飪篇",
+      "title_ja": "キングの流儀／クッキング編",
+      "gametora_event_id": 941,
+      "choices": [
+        {"label": "无选项", "effect": {"hp": 10, "pt": 15, "card_bond": 5}}
+      ]
+    },
+    {
+      "title": "帝王的作風／裝扮篇",
+      "title_ja": "キングの流儀／ドレスアップ編",
+      "gametora_event_id": 942,
+      "choices": [
+        {"label": "称赞模型", "effect": {"card_bond": 5, "stats": [15, 0, 15, 0, 0]}},
+        {"label": "称赞设计", "effect": {"hp": 10, "pt": 10, "card_bond": 5, "stats": [0, 0, 0, 10, 0]}}
+      ]
+    },
+    {
+      "title": "帝王的作風／傳承篇",
+      "title_ja": "キングの流儀／相伝編",
+      "gametora_event_id": 943,
+      "choices": [
+        {"label": "称赞成品", "effect": {"hint": ["威风凛凛", 1], "card_bond": 5, "stats": [15, 0, 15, 0, 0]}},
+        {"label": "问她为何得意", "effect": {"hp": 15, "hint": ["坚守信念", 1], "stats": [0, 0, 0, 15, 0]}}
+      ]
+    }
+  ],
+  "random": [
+    {
+      "title": "給你陪我的權利！",
+      "title_ja": "付き合う権利をあげる！",
+      "gametora_event_id": 91,
+      "choices": [
+        {"label": "并跑训练", "effect": {"hp": -20, "card_bond": 5, "stats": [10, 0, 10, 0, 5]}},
+        {"label": "练习助威", "effect": {"mood": -1, "card_bond": 5, "stats": [0, 0, 0, 25, 0]}}
+      ]
+    },
+    {
+      "title": "給你建議我的權利！",
+      "title_ja": "助言する権利をあげる！",
+      "gametora_event_id": 92,
+      "choices": [
+        {"label": "讨论根性", "effect": {"card_bond": 5, "stats": [0, 0, 0, 10, 5]}},
+        {"label": "讨论发力时机", "effect": {"hint": ["尾段加速", 1], "card_bond": 5}}
+      ]
+    }
+  ]
+}

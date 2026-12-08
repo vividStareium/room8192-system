@@ -1,0 +1,316 @@
+{
+  "schema": "jc-room256-trial-seed/v1",
+  "architecture": "deep256_room256_trial",
+  "trial_root": "D:\\Uma-Training-Ops\\room-auto-20261128\\training-room256-trial",
+  "production_state_sha256": "06114a8c35871e768ff37020cd00b865567e407daa36b8817024e1eb7c6cc6a2",
+  "parent": {
+    "path": "D:\\Uma-Training-Ops\\room-auto-20261128\\training-ready-8\\work\\round-000007-train-q7puqw6x\\train\\checkpoint.npz",
+    "sha256": "4ac967487fcb76bac11d12afc54e93614941a91e54002a06bc9258223480dddf"
+  },
+  "seed": {
+    "path": "E:\\Uma-Training-Ops\\room256-trial-source\\seed\\room256-seed.npz",
+    "sha256": "10bf7a8cd64c87fe86b8c9912eea64b1311f56de7e1a71f0b1e74ee9ed252f19"
+  },
+  "seed_method": "First 256 ancestral trunk channels, both axes of residual matrices, and trunk axes of heads/value/ctx_down/ctx_up/obs_query/obs_up; all token512, context256 and observation dimensions unchanged. Deterministic weights-only selection; not behavior preserving; no optimizer state.",
+  "slicing": {
+    "token_w": {
+      "parent_shape": [
+        80,
+        512
+      ],
+      "trial_shape": [
+        80,
+        512
+      ]
+    },
+    "token_b": {
+      "parent_shape": [
+        512
+      ],
+      "trial_shape": [
+        512
+      ]
+    },
+    "self_w": {
+      "parent_shape": [
+        512,
+        512
+      ],
+      "trial_shape": [
+        512,
+        512
+      ]
+    },
+    "peer_w": {
+      "parent_shape": [
+        512,
+        512
+      ],
+      "trial_shape": [
+        512,
+        512
+      ]
+    },
+    "interaction_b": {
+      "parent_shape": [
+        512
+      ],
+      "trial_shape": [
+        512
+      ]
+    },
+    "trunk_w": {
+      "parent_shape": [
+        2308,
+        4096
+      ],
+      "trial_shape": [
+        2308,
+        256
+      ]
+    },
+    "trunk_b": {
+      "parent_shape": [
+        4096
+      ],
+      "trial_shape": [
+        256
+      ]
+    },
+    "residual_1_w": {
+      "parent_shape": [
+        4096,
+        4096
+      ],
+      "trial_shape": [
+        256,
+        256
+      ]
+    },
+    "residual_1_b": {
+      "parent_shape": [
+        4096
+      ],
+      "trial_shape": [
+        256
+      ]
+    },
+    "residual_2_w": {
+      "parent_shape": [
+        4096,
+        4096
+      ],
+      "trial_shape": [
+        256,
+        256
+      ]
+    },
+    "residual_2_b": {
+      "parent_shape": [
+        4096
+      ],
+      "trial_shape": [
+        256
+      ]
+    },
+    "residual_3_w": {
+      "parent_shape": [
+        4096,
+        4096
+      ],
+      "trial_shape": [
+        256,
+        256
+      ]
+    },
+    "residual_3_b": {
+      "parent_shape": [
+        4096
+      ],
+      "trial_shape": [
+        256
+      ]
+    },
+    "residual_4_w": {
+      "parent_shape": [
+        4096,
+        4096
+      ],
+      "trial_shape": [
+        256,
+        256
+      ]
+    },
+    "residual_4_b": {
+      "parent_shape": [
+        4096
+      ],
+      "trial_shape": [
+        256
+      ]
+    },
+    "heads": {
+      "parent_shape": [
+        6,
+        4096
+      ],
+      "trial_shape": [
+        6,
+        256
+      ]
+    },
+    "value_w": {
+      "parent_shape": [
+        4096
+      ],
+      "trial_shape": [
+        256
+      ]
+    },
+    "value_bias": {
+      "parent_shape": [
+        1
+      ],
+      "trial_shape": [
+        1
+      ]
+    },
+    "ctx_down": {
+      "parent_shape": [
+        2,
+        4096,
+        256
+      ],
+      "trial_shape": [
+        2,
+        256,
+        256
+      ]
+    },
+    "ctx_side": {
+      "parent_shape": [
+        2,
+        32,
+        256
+      ],
+      "trial_shape": [
+        2,
+        32,
+        256
+      ]
+    },
+    "ctx_b1": {
+      "parent_shape": [
+        2,
+        256
+      ],
+      "trial_shape": [
+        2,
+        256
+      ]
+    },
+    "ctx_self": {
+      "parent_shape": [
+        2,
+        256,
+        256
+      ],
+      "trial_shape": [
+        2,
+        256,
+        256
+      ]
+    },
+    "ctx_peer": {
+      "parent_shape": [
+        2,
+        256,
+        256
+      ],
+      "trial_shape": [
+        2,
+        256,
+        256
+      ]
+    },
+    "ctx_b2": {
+      "parent_shape": [
+        2,
+        256
+      ],
+      "trial_shape": [
+        2,
+        256
+      ]
+    },
+    "ctx_up": {
+      "parent_shape": [
+        2,
+        256,
+        4096
+      ],
+      "trial_shape": [
+        2,
+        256,
+        256
+      ]
+    },
+    "obs_item_w": {
+      "parent_shape": [
+        24,
+        64
+      ],
+      "trial_shape": [
+        24,
+        64
+      ]
+    },
+    "obs_global_w": {
+      "parent_shape": [
+        94,
+        64
+      ],
+      "trial_shape": [
+        94,
+        64
+      ]
+    },
+    "obs_query": {
+      "parent_shape": [
+        4096,
+        64
+      ],
+      "trial_shape": [
+        256,
+        64
+      ]
+    },
+    "obs_up": {
+      "parent_shape": [
+        64,
+        4096
+      ],
+      "trial_shape": [
+        64,
+        256
+      ]
+    }
+  },
+  "parameter_count": 2004353,
+  "next_seed": 1800000116,
+  "release": {
+    "descriptor_path": "E:\\Uma-Training-Ops\\jc-rival-candidate\\native-next\\release-descriptor.json",
+    "descriptor_sha256": "d4ba2fed4a07f336246d5f56c6a7bee5955d7ba040b58107134122ec140826c9"
+  },
+  "reference_profile": {
+    "path": "E:\\Uma-Training-Ops\\jc-rival-candidate\\fixed-rival-profile.json",
+    "sha256": "172efb36e6ac54238d69c0f6681f6ab93cf252ebd39a1b62cd6d25d80b29da82",
+    "identity": {
+      "character": "時代創世",
+      "costume": "璀璨的編纂者",
+      "rank": "UC9",
+      "score": 47299
+    }
+  },
+  "preferences_sha256": "f92c4321ac0206e77034ed268b895eb3d2c853969e6e5c9a38691d205905e508"
+}

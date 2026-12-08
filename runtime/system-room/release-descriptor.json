@@ -1,0 +1,10 @@
+{
+  "schema": "jc-release-assets-candidate/v1",
+  "release_id": "jc-passive-202652-1727db4b",
+  "engine_revision": "83b3ae13f54fceecbc69e45347176986e3cf074a",
+  "exe_path": "/root/room8192-system/runtime/training-inputs/native/japan_cup_passive_202652",
+  "exe_sha256": "1727db4b76ab1bfed320018270c324103ee58b7dba07801afff757674b6cdfbb",
+  "manifest_path": "/root/room8192-system/runtime/training-inputs/native/rival_data_manifest.final.json",
+  "manifest_sha256": "3b5a7a45432b3eb0e523598bd4d8b457a74fd55edf61c9b55bccdda4ad80e60b",
+  "data_dir": "/root/room8192-system/runtime/training-inputs/native/data-rival-final"
+}

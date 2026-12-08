@@ -1,0 +1,8 @@
+// Room token, bounded fetch/JSON, and the POST request contract.
+const token='__TOKEN__';
+
+async function timedFetch(route,options={}){let timer;const controller=typeof AbortController==='function'?new AbortController():null;try{return await Promise.race([fetch(route,{...options,...(controller?{signal:controller.signal}:{})}),new Promise((_,reject)=>{timer=setTimeout(()=>{controller?.abort();reject(Error('请求超时'))},5000)})])}finally{clearTimeout(timer)}}
+async function timedJson(response){let timer;try{return await Promise.race([response.json(),new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error('响应超时')),5000)})])}finally{clearTimeout(timer)}}
+
+async function request(route,body,extraHeaders={}){if(pendingOperation()&&!['/api/state','/api/operation/status','/api/skill-purchase-status','/api/evolution-status','/api/plan-status','/api/race-status','/api/trace','/api/trace-export','/api/training-episode','/api/presentation-zh','/api/history-zh'].includes(route))throw Error('Operation pending; query before writing.');if(operationSupportedRoutes.has(route)&&await operationEnabled())throw Error('Durable business route is not ready');return rawRequest(route,body,extraHeaders)}
+async function rawRequest(route,body,extraHeaders={}){if(route==='/api/reset'&&typeof clearLegacyPresentation==='function')clearLegacyPresentation();const response=await timedFetch(route,{method:'POST',headers:{'Content-Type':'application/json','X-Room-Token':token,...extraHeaders},body:JSON.stringify(body||{})});const data=await timedJson(response);if(!response.ok){const e=Error(data.error||'请求失败');e.conflict=data.conflict;throw e}return data}

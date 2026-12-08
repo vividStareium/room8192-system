@@ -1,0 +1,113 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>时代创世 · 无人岛练习房</title>
+<style>
+:root{--ink:#183a36;--muted:#60746c;--green:#176a54;--line:#dbe4db;--paper:#f7f8f1;--gold:#ae7023}
+*{box-sizing:border-box}body{margin:0;background:var(--paper);color:var(--ink);font:15px/1.6 "Microsoft YaHei",system-ui,sans-serif}main{max-width:1270px;margin:auto;padding:30px 24px 50px}button,input{font:inherit}button{cursor:pointer;border:1px solid var(--line);border-radius:10px;background:white;color:var(--ink);padding:10px 15px;transition:.15s}button:hover:enabled{border-color:var(--green);background:#edf6ee}button:disabled{opacity:.45;cursor:default}.primary{background:var(--green);border-color:var(--green);color:white}.primary:hover:enabled{background:#125340}h1{font-size:32px;line-height:1.3;margin:6px 0 14px;letter-spacing:1px}h2{font-size:19px;margin:0 0 14px}h3{font-size:15px;margin:8px 0}.eyebrow{font-size:12px;color:var(--green);letter-spacing:3px;font-weight:bold}.hero{display:flex;justify-content:space-between;gap:20px;align-items:start;margin-bottom:20px}.badge{display:inline-block;font-size:12px;background:#dfecdf;color:#35624d;padding:4px 10px;border-radius:20px}.notice{border-left:4px solid #c28a3c;background:#fff1d9;border-radius:8px;padding:12px 16px;margin:14px 0 22px}.notice strong{display:block}.sub,.muted{color:var(--muted)}.sub{font-size:13px}p{margin:6px 0 12px}.toolbar{display:flex;flex-wrap:wrap;align-items:center;gap:10px;margin-bottom:20px}input{width:85px;padding:8px;border:1px solid var(--line);border-radius:8px;background:white;color:var(--ink)}label{font-size:13px}.layout{display:grid;grid-template-columns:minmax(0,1.9fr) minmax(300px,1fr);gap:20px}.panel{border:1px solid var(--line);border-radius:16px;background:#fff;padding:22px;margin-bottom:20px;box-shadow:0 3px 14px #233d2710}.row{display:flex;gap:15px;justify-content:space-between;align-items:center}.metrics{display:grid;grid-template-columns:repeat(5,1fr);gap:10px;margin:18px 0}.metric{background:#f3f6f0;border-radius:10px;padding:12px 10px}.metric strong{display:block;font-size:27px;line-height:1.4;font-variant-numeric:tabular-nums}.bar{height:5px;border-radius:5px;background:#e4eae2;overflow:hidden;margin-top:7px}.bar span{display:block;height:100%;background:#37866b}.vital{display:grid;grid-template-columns:1.6fr 1fr 1fr;gap:15px}.vital strong{font-size:19px}#actions{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}.training{text-align:left;padding:12px 14px}.training b{font-size:17px}.training .gain{display:block;font-size:13px;margin:4px 0}.training .minor{font-size:12px;color:var(--muted)}.special{border-color:#bc9d5d;background:#fff7e7}.wide{grid-column:1/-1}.goal{padding:13px 15px;border-radius:10px;background:#edf4ee;margin:16px 0}.goal strong{display:block}.goals{display:flex;gap:6px;flex-wrap:wrap}.dot{font-size:12px;padding:3px 9px;border:1px solid var(--line);border-radius:15px}.dot.passed{background:#def0e2;border-color:#bed9c4}.dot.current{border-color:#bc8f34;background:#fff5d8}.card{border-bottom:1px solid #edf0e8;padding:12px 0}.card:first-child{padding-top:0}.card:last-child{border-bottom:0}.card .name{font-weight:bold}.rainbow{background:linear-gradient(90deg,#fff1d4,#f3e8fc,#dcf4f0);padding:1px 7px;border-radius:8px;font-size:12px}.card .bar{height:4px}.facility{display:flex;justify-content:space-between;border-bottom:1px solid #edf0e8;padding:7px 0;font-size:14px}.build{background:#fff8e7;border-color:#e9d8ae}#buildChoices{display:flex;flex-wrap:wrap;gap:8px;margin:12px 0}#planList{font-size:13px}.choice-group{width:100%;border:1px solid var(--line);border-radius:10px;padding:10px}.choice-options{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:8px}.choice-option{background:white;border:1px solid var(--line);border-radius:8px;padding:10px}.choice-option button{width:100%;text-align:left}.choice-option p{margin:6px 0 0}.facility-state{margin:12px 0;padding:10px;background:#f3f6f0;border-radius:8px}.scores{display:grid;grid-template-columns:repeat(4,1fr);gap:10px;margin:15px 0}.score{background:#f1f5ef;padding:12px;border-radius:10px}.score strong{display:block;font-size:24px}.score.after{background:#e0f0e7}#chart{width:100%;height:90px;background:#f7f9f4;border-radius:8px}#log{max-height:280px;overflow:auto;font-size:13px;line-height:1.8}.log-entry{padding:5px 0;border-bottom:1px solid #edf0e8}.log-entry:first-child{color:var(--green);font-weight:600}details{margin-top:12px}summary{cursor:pointer;font-size:13px;color:var(--green)}.detail{font-size:13px;color:var(--muted);padding:10px 0;overflow-wrap:anywhere}.factor{display:inline-block;padding:2px 7px;border-radius:5px;background:#f1f4ec;margin:2px;font-size:12px}.factor.blue{background:#e4efff}.factor.red{background:#ffe7ed}.factor.green{background:#e1f3e1}#error{background:#ffe9e4;color:#983a25;padding:10px 14px;border-radius:8px;margin-bottom:16px}#status{font-size:13px;color:var(--green);min-height:23px}.finish{font-size:22px;color:var(--green);margin:12px 0}footer{font-size:12px;color:var(--muted);padding-top:10px}ul{padding-left:20px}.hidden{display:none!important}@media(max-width:900px){.layout{grid-template-columns:1fr}.hero{display:block}.metrics{gap:5px}.metric{padding:10px 7px}.metric strong{font-size:23px}.scores{grid-template-columns:repeat(2,1fr)}}@media(max-width:520px){main{padding:20px 12px}.panel{padding:16px}h1{font-size:26px}.metrics{grid-template-columns:repeat(3,1fr)}#actions{grid-template-columns:1fr}.vital{grid-template-columns:1fr 1fr}.toolbar button{width:100%}}
+.deck-dialog{width:min(630px,94vw);max-height:88vh;overflow:auto;border:1px solid var(--line);border-radius:16px;padding:22px;color:var(--ink)}.deck-dialog::backdrop{background:#17271fc7}.deck-slots{display:grid;gap:8px;margin:16px 0}.deck-slot{display:grid;grid-template-columns:auto minmax(0,1fr) auto;align-items:center;gap:8px}.deck-slot select{min-width:0;max-width:100%;font:inherit;background:white;color:var(--ink);padding:7px;border:1px solid var(--line);border-radius:8px}.deck-dialog .toolbar{margin:12px 0 0}
+.pool-settings-list{list-style:none;padding:0}.pool-settings-list li{display:flex;flex-wrap:wrap;gap:8px 14px;align-items:center;border-bottom:1px solid var(--line);padding:8px 0}.pool-settings-list li>span:first-child{flex:1 1 190px}.pool-settings-list input{width:auto;margin-right:5px}.pool-settings-list button{padding:5px 10px}
+.scores.cup-clocks{grid-template-columns:repeat(auto-fit,minmax(min(100%,210px),1fr))}
+#japanCup table{border-collapse:collapse;margin-top:8px}
+#japanCup th,#japanCup td{padding:3px 12px 3px 0;text-align:left}
+#japanCup .cup-samples{overflow-x:auto}
+</style>
+</head>
+<body><main>
+<header class="hero"><div><span class="eyebrow">无人岛练习</span><h1>时代创世 · 无人岛练习房</h1><p class="muted">点一个按钮，过一个回合。慢慢试，也能让小网络来试。</p></div><span class="badge">满星角色 · 六张支援卡 · 仅本机</span></header>
+<div class="notice">育成过程中的比赛按练习假设第 1 名结算，粉丝和奖励为参考估计。现有卡池合法六卡成品的日本杯用时在终局另行模拟。</div>
+<div class="toolbar"><span id="actualSeed" class="sub"></span><button id="reset" onclick="showDeckPicker()" disabled>重新开始（选卡）</button><button type="button" id="openExpandedSettings" onclick="showExpandedPoolSettings()" disabled>卡池设置</button></div><p class="sub">每局随机生成种子；相性使用练习默认值，来源有分歧时保留未知。</p><p id="practiceConfig" class="sub" aria-live="polite">正在核对当前练习配置…</p>
+<section class="panel"><h2>PPO 权重</h2><p>可加载内置权重或选择兼容的 JSON、NPZ；支持的当前局可用于中途建议。</p><div class="toolbar"><button id="ppoBuiltin" type="button" onclick="loadPpo256()">加载内置权重</button><label>选择 JSON 或 NPZ <input id="ppoFile" type="file" accept=".json,.npz,application/json,application/x-npz" style="width:auto"></label><button id="ppoCustom" type="button" onclick="loadPpo256(true)">加载所选文件</button></div><p id="ppoStatus" role="status" aria-live="polite">尚未在此页面加载 PPO 权重。</p></section>
+<section id="userIslandDeck" class="panel hidden" aria-labelledby="userDeckTitle">
+<h2 id="userDeckTitle">无人岛用户牌组</h2>
+<p>可混搭六张支援卡，也可直接使用指定预设。用户牌组在独立手动房练习，进度保存在内存中，关闭服务后结束。</p>
+<p class="sub">基础面板与条件固有采用社区练习值。贵妇人、房一潘朵拉、玉藻十字和西萨里奥使用收录的技能提示池；春乌拉拉的普通训练提示增加速度 1、力量 1、根性 6。</p>
+<button id="openCoachFlow" class="primary" type="button" onclick="showDeckPicker(true)" disabled>选择角色并智能配卡</button>
+<button id="openUserIsland" type="button" onclick="showDeckPicker()">手动选卡或查看配卡试验</button>
+<p class="sub" id="jointEvaluationScope">第一阶段旧 11 卡池的 16 组同闸位配对中，联合模型均较慢，平均慢 4.024 秒。扩展卡池暂无同口径配对结果。</p>
+</section>
+<dialog id="deckPicker" class="deck-dialog" aria-labelledby="deckPickerTitle">
+<h2 id="deckPickerTitle">选择本局六张支援卡</h2>
+<p id="deckDestination"></p>
+<section id="selectorSetup" hidden>
+<label>配卡策略 <select id="selectorPolicy"><option value="joint">原联合模型</option><option value="ppo256">已加载 PPO 权重</option></select></label>
+<p class="sub">若尚未加载 PPO 权重，请先取消选卡，在页面顶部加载内置权重或文件，再重新打开智能配卡。</p>
+<div id="selectorCharacter"><p>选择已启用的马娘，目标为东京草地 2400 米日本杯。</p><button type="button" id="chooseChrono" onclick="chooseSelectorCharacter()">选定时代创世，进入配卡</button> <button type="button" id="selectorCharacterSettings" onclick="openCharacterSettingsFromSelector()" hidden>前往卡池设置启用马娘</button></div>
+<div id="selectorCards" hidden><p>时代创世 · 锁定塔可拜茵 Lv50。可先保留其他卡，也可让模型从可用卡档补齐其余五槽。</p>
+<div class="toolbar"><select id="selectorKeep" aria-label="额外保留的支援卡"></select><button type="button" id="selectorAdd" onclick="keepSelectorCard()">保留这张</button></div>
+<div id="selectorKept"></div><button type="button" id="selectorGenerate" onclick="generateSelectorDeck()">用模型补齐六卡</button>
+<div id="selectorResult" aria-live="polite"></div></div></section>
+<div id="freeDeckFields">
+<div id="deckSlots" class="deck-slots"></div>
+<p id="deckPresetSummary" class="sub"></p>
+<details id="deckTrial"><summary>第一阶段旧 11 卡池配卡试验 · 锁定塔可 Lv50</summary><p>保留塔可拜茵 Lv50，从其余 10 张卡中选 5 张，共 252 套。其余五槽最多全换。自由选卡仍可手动编辑。</p><div id="deckTrialResult" aria-live="polite"></div></details>
+</div>
+<p id="deckMessage" role="status" aria-live="polite"></p>
+<div class="toolbar">
+<button type="button" class="primary" id="deckStart" onclick="submitDeckChoice('selected')" disabled>使用所选六卡开局</button>
+<button type="button" id="deckPreset" onclick="submitDeckChoice('preset')" disabled>使用指定预设开局</button>
+<button type="button" id="deckDefault" onclick="submitDeckChoice('default')" hidden>以默认牌组重开原房</button>
+<button type="button" id="deckResume" onclick="submitDeckChoice('resume')" hidden>继续已有用户局</button>
+<button type="button" id="deckCancel" onclick="el('deckPicker').close()">取消</button>
+</div>
+</dialog>
+<dialog id="expandedPoolSettings" class="deck-dialog" aria-labelledby="expandedPoolTitle">
+<h2 id="expandedPoolTitle">联合配卡的卡池设置</h2>
+<p>启用和归档以卡片等级为单位，只影响以后生成的联合牌组。修改自动保存在本机。</p>
+<h3>马娘</h3><p class="sub">角色启用状态只影响之后的智能配卡，不影响已有练习建议。</p><p id="characterPoolStatus" role="status" aria-live="polite"></p><ul id="characterPoolList" class="pool-settings-list" aria-label="马娘启用设置"></ul><button type="button" id="characterPoolReload" onclick="loadCharacterPoolSettings()">刷新马娘设置</button>
+<h3>支援卡</h3><p id="expandedPoolStatus" role="status" aria-live="polite"></p>
+<ul id="expandedPoolActive" class="pool-settings-list" aria-label="未归档的卡档"></ul>
+<details><summary id="expandedPoolArchiveTitle">已归档</summary><ul id="expandedPoolArchive" class="pool-settings-list"></ul></details>
+<div class="toolbar"><button type="button" id="expandedPoolReload" onclick="loadExpandedPoolSettings()">刷新设置</button><button type="button" id="expandedPoolClose" onclick="if(!expandedSettingsRequest&&!characterSettingsRequest)el('expandedPoolSettings').close()">关闭</button></div>
+</dialog>
+<div id="error" class="hidden" role="alert"></div><button id="recoverPlan" class="hidden" onclick="recoverPlan()">查询设施提交结果</button> <button id="cancelPlan" class="hidden" onclick="cancelPlan()" title="若计划已经提交，将保留提交结果">取消待核对提交</button><div id="status" aria-live="polite">正在打开练习房…</div>
+<div class="layout"><section>
+<section id="selectorGrowing" class="panel hidden"><h2>第三步 · 培育行动建议</h2><p id="selectorPolicyName"></p></section>
+<section id="japanCup" class="panel hidden" aria-labelledby="japanCupTitle">
+<h2 id="japanCupTitle">日本杯 · 成品赛道成绩</h2>
+<p class="sub">东京草地 2400 米 · 左回 · 秋季白天 · 晴、良 · 先行（前列）· 普通干劲</p>
+<p id="japanCupStatus" role="status"></p><div id="japanCupResult"></div>
+</section>
+<div class="panel"><div class="row"><h2 id="turn">第1回合</h2><span id="season" class="badge">日常训练</span></div><div class="vital"><div>体力 <strong id="hp"></strong><div class="bar"><span id="hpBar"></span></div></div><div>心情 <strong id="mood"></strong></div><div>练习分 <strong id="practiceScore"></strong></div></div><div id="scoreDetails" class="detail"></div><div id="stats" class="metrics"></div><div class="row sub"><span id="skillPt"></span><span id="progress"></span></div><div id="goal" class="goal"></div><div id="goals" class="goals"></div><div id="raceSummary" class="sub"></div><details><summary>展开比赛与结局详细记录</summary><div id="raceResults" class="detail"></div><div id="fanEstimate" class="detail"></div><div id="ruleStatus" class="detail"></div><div id="endingResults" class="detail"></div><div id="raceEndingRaw"></div></details><div id="finish" class="finish hidden"></div></div>
+<div id="eventOperationReceipt" class="panel hidden" role="status" aria-live="polite" data-history-display style="white-space:pre-line"></div>
+<details id="poolAdvice" class="panel hidden"><summary>配卡试验的共用养法</summary>
+<p>按可见训练面板选行动，事件选第一项，建设用固定规则。终局比较中立购物候选的 36 场实际用时，与独立配卡复核使用相同养法。</p>
+<button type="button" id="poolAdviceRead" onclick="readPoolAdvice()">查看本局面规则选择</button><div id="poolAdviceResult" role="status"></div></details>
+<section id="sixCardAdvisor" class="panel hidden" aria-labelledby="advisorHeading">
+<h2 id="advisorHeading">行动建议</h2>
+<label id="advisorGoalLabel">建议目标 <select id="advisorGoal" onchange="selectAdvisorGoal(this.value)"><option id="advisorGoalNone" value="none">自由练习</option><option id="advisorGoalPractice" value="practice">已知育成评价（原 V1/V2/V3）</option><option value="japan-cup-time">日本杯用时策略</option></select></label>
+<p id="advisorGoalNote" class="sub"></p>
+<details id="jcWeightInfo" hidden><summary>核对日本杯权重</summary><p id="jcWeightIds" class="sub" style="overflow-wrap:anywhere"></p></details>
+<div class="toolbar"><button id="advisorLoad" onclick="askAdvisor(true)">加载模型</button><button id="advisorRank" onclick="askAdvisor(false)" disabled>查看行动建议</button></div>
+<p id="advisorStatus" class="sub" role="status"></p><ol id="advisorList"></ol>
+</section>
+<div id="eventPanel" class="panel build hidden"><h2 id="eventTitle"></h2><p id="eventNote" class="sub"></p><div id="eventReference" class="sub" style="white-space:pre-wrap"></div>
+<div id="eventAdvisor" class="hidden"><p id="eventAdvisorStatus" role="status"></p><button id="eventAdvisorLoad" type="button" onclick="askAdvisor(true)">加载模型并查看事件建议</button></div>
+<div id="eventChoices"></div><details><summary>结果说明</summary><div id="eventUncertainty" class="sub"></div><div id="eventSource" class="sub"></div></details></div>
+<div id="construction" class="panel build hidden"><h2>先定建设计划</h2><p id="buildInfo"></p><p class="sub">候选费用取自当前练习状态；确认计划不等于建成。下方效果是本地练习模型说明，台服真实效果尚未验证。</p><section id="facilityAdvisor" class="hidden" aria-labelledby="facilityAdvisorTitle"><h3 id="facilityAdvisorTitle">实验建设模型</h3>
+<p id="facilityTrialResult" class="sub">六卡 32 局对照均沿用旧购技。实验建设的终局已知评价比旧建设规则平均低 1,587.125 分（8 胜、24 负）。可手动试用，沿用旧规则请点「生成固定规则草稿」。</p>
+<p id="facilityAdviceStatus" role="status"></p><div id="facilityAdviceBody"></div>
+<div class="toolbar"><button type="button" id="facilityLoad" onclick="askAdvisor(true)">加载并查看实验建设建议</button><button type="button" id="facilityNext" hidden>将下一项加入草稿</button></div></section>
+<div id="buildChoices"></div><div id="planList"></div><div id="draftList"></div><div class="toolbar" style="margin:14px 0 0"><button id="recommendPlan" onclick="recommendDraft()">生成推荐草稿</button><button id="finishPlan" class="primary" onclick="confirmPlan()">确认计划并继续</button></div><p id="fixedPlanNote" class="sub" style="margin-top:10px">第一次先选速度、持久力的本能路线。第二次先选海之家。</p></div>
+<div class="panel"><h2>这一回合，做什么？</h2><p class="sub">查看预计训练收益后选择行动。</p><div id="decisionReminder" class="goal"></div><p id="previewPending" class="sub" aria-live="polite"></p><div id="actions"></div><div id="clinicInfo" class="sub" aria-live="polite"></div><div id="optionalRacePanel" class="hidden"><label>目标外赛事 <select id="optionalRace"><option value="">请选择赛事</option></select></label><button id="optionalRaceGo" onclick="submitOptionalRace()">参加所选赛事</button><p class="sub">仅列已收录赛事；可明确选择身份未知。粉丝门槛按估计值判断，其他资格及台服开放情况未知。</p></div><p id="islandInfo" class="sub" style="margin-top:12px"></p></div>
+<div id="racePanel" class="panel special hidden"><h2>旧比赛记录</h2><p class="sub">正在安全处理旧比赛记录，原有结果会保留。新比赛无需设置，默认假设第1名。</p><div id="raceInfo" aria-live="polite"></div></div>
+<div class="panel"><h2>技能商店（部分收录）</h2><p class="sub">有提示的技能可随时学习，不消耗回合。事件待处理时请先完成事件。价格可能相差1点。</p><div id="awakeningNotice" class="sub" aria-live="polite"></div><div id="legacySkillNotice" class="sub" aria-live="polite"></div><section id="budgetAdvisor" class="hidden" aria-labelledby="budgetAdvisorTitle"><h3 id="budgetAdvisorTitle">技能点方案</h3>
+<button type="button" id="budgetOpen" onclick="openSkillBudget()">查看技能点方案</button>
+<p id="budgetStatus" role="status"></p><div id="budgetBody"></div></section>
+<div id="shop"></div><div id="evolutionPanel" class="hidden"><h3>终局技能进化</h3><p>固定时代创世练习假设：剧本进化最多两项，角色进化与不同原技的剧本名额分开；每项由你选择、免费替换已习得原技能。提示不等于习得。实际台服概率、条件及评分未知。</p><p>距离条件仅按已持有的中/长距离直线与弯道四条白技链练习计数，同链至多一次；不足两条为未知，台服计数规则未知。</p><p>参考：<a href="https://gamewith.jp/uma-musume/article/show/437872">GameWith</a>、<a href="https://game8.jp/umamusume/701249">Game8</a>、<a href="https://www.wpstud.com/UmaMusume/UmaIsland.htm">台服提示参考</a>。</p><div id="evolutionList"></div></div><div id="evolutionPending" class="hidden"><p>进化结果待核对；只查询，不重发。服务重启后回执可能未知。</p><button id="evolutionQuery" onclick="recoverEvolution()">查询进化结果</button></div><button id="finishEpisode" class="primary hidden" onclick="post('/api/finish-episode')">完成终局购买，结束练习</button></div>
+<div class="panel"><h2>让小网络学着选</h2><p>让小网络练习，或观看它自动游玩。</p><div class="toolbar"><label>练习局数 <select id="episodes"><option value="10">10局</option><option value="40" selected>40局</option><option value="100">100局</option><option value="200">200局</option></select></label><label>事件选择方式 <select id="eventPolicy"><option value="network">事件网络选择</option><option value="first" selected>总选第一项</option><option value="uniform">各选项均匀抽样</option></select></label><button class="primary" id="trainPractice" onclick="train()">让神经网络练一练</button><button onclick="watch()" id="watch">从当前局自动玩</button><button id="stopWatch" class="hidden" onclick="watching=false">停止观看</button></div><p id="storageStatus" class="sub" aria-live="polite">存储状态未知。</p><p id="trainingRecovery" class="sub" aria-live="polite"></p><button id="trainingQuery" class="hidden" onclick="queryTraining()">核对原训练任务</button> <button id="trainingResume" class="hidden" onclick="resumeTraining()">继续原训练任务</button> <button id="trainingAbandon" class="hidden" onclick="abandonTraining()">结束未完成任务（未保存训练局）</button><div id="report"><p class="muted">还没有训练记录。</p></div><div id="traceList"></div><div id="traceDetail"></div></div>
+<div class="panel"><h2>手动练习记录快照</h2><p class="sub">这里显示加载时的局快照，也可能包含自动游玩的步骤；与神经网络训练逐局记录分开。快照只代表加载时的记录，不保证仍是当前局。快照供查看与导出，不能作为恢复备份。是否保存以房间的存储状态为准：内存房间关闭后不保留；持久房间重开时只恢复当前局已有的持久记录。内容含练习近似和未知项，不代表台服实测。</p><div class="toolbar"><button id="manualLoad" onclick="loadManualTrace()">加载记录快照</button><button id="manualExport" onclick="exportManualTrace()">下载记录快照 JSON</button><button id="manualRecheck" onclick="recheckManualFocus()" class="hidden">重新核对状态</button></div><p class="sub">点击加载可查看完整记录，逐步切换不会重复读取；下载仅保存到本机，不发送外部。重置可能迟到，核对不能保证之后的局不变。</p><div id="manualTraceInfo" aria-live="polite">尚未加载。</div><div id="manualExportInfo" aria-live="polite"></div><div id="manualTraceDetail"></div></div>
+<div class="panel"><h2>刚才发生了什么</h2><div id="log"></div></div>
+</section><aside>
+<div class="panel"><h2>六张支援卡</h2><p class="sub">等级按本局实际编成显示。</p><p id="cardsPending" class="sub" aria-live="polite"></p><div id="cards"></div></div>
+<div class="panel"><h2>岛上设施</h2><div id="facilities"></div><div id="facilityQueue" class="facility-state"></div><div id="pioneer" class="goal"></div><details><summary>查看日历与评价会</summary><div class="detail">建设选择：第3、13、25、37、49回合。<br>评价会：第12、24、36、48、60回合行动后。<br>合宿：第37—40、61—64回合。<br>继承：开局、第31回合比赛前、第55回合。<div id="evaluations"></div></div></details></div>
+<div class="panel"><h2>角色与继承</h2><p>时代创世 · 5星</p><p class="sub">成长率：速度10%、持久力10%、意志力10%。</p><div id="aptitudes" class="detail"></div><details><summary>开局已学会的技能</summary><div id="skills" class="detail"></div></details><details><summary>继承因子清单</summary><div id="legacies" class="detail"></div></details><details><summary>继承触发记录与提示</summary><div id="inheritance" class="detail"></div></details></div>
+<div class="panel"><h2>嘉宾与状态</h2><p id="guests" class="sub"></p><details><summary>资料与未收录</summary><p class="sub">事件触发和抽取是练习近似；塔可外出存在来源差异。容易发胖使普通训练及岛训的速度收益为0；岛训适用性为推断，台服未实测。详细来源、近似和未收录内容见 SOURCES.md。</p></details></div>
+</aside></div><footer>资料与规则详见 SOURCES.md 和 README.md。</footer>
+</main>
+<script>
+'use strict';
+__PRACTICE_SCRIPT__
+</script>
+</body></html>

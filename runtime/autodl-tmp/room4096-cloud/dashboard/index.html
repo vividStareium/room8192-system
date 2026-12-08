@@ -1,0 +1,240 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="training-token" content="__TRAINING_TOKEN__">
+  <title>无人岛训练看板｜Room</title>
+  <link rel="stylesheet" href="/style.css">
+  <script src="/app.js" defer></script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="brand">
+        <span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i><i></i></span>
+        <h1>无人岛<span class="title-divider" aria-hidden="true"></span>训练看板 <small id="policy-width">Room</small></h1>
+      </div>
+      <div class="top-status">
+        <div class="status-pill" id="run-pill" data-tone="neutral" role="status">
+          <span class="live-dot" aria-hidden="true"></span><span id="run-status">连接中</span>
+        </div>
+        <span class="last-sync" id="last-sync">等待状态数据</span>
+      </div>
+    </div>
+  </header>
+
+  <main class="workspace">
+    <p class="banner" id="connection-error" role="status" hidden></p>
+    <p class="banner" id="training-error" role="status" hidden></p>
+
+    <div class="dashboard">
+      <section class="card progress-card" aria-labelledby="progress-title">
+        <div class="card-heading">
+          <h2 id="progress-title">训练进度</h2>
+          <span class="chip" id="phase-label">—</span>
+        </div>
+        <div class="round-row">
+          <dl class="round-stat"><dt>当前轮次</dt><dd id="round">—</dd></dl>
+          <dl class="run-details">
+            <div><dt>已完成</dt><dd id="rounds-completed">—</dd></div>
+            <div><dt>下一个 Seed</dt><dd id="next-seed">—</dd></div>
+            <div id="duration-stat"><dt id="duration-label">本轮耗时</dt><dd id="duration">—</dd></div>
+          </dl>
+        </div>
+        <ol class="phase-track" aria-label="训练阶段">
+          <li id="phase-sampling"><span class="phase-line" aria-hidden="true"></span><span>对局采样</span></li>
+          <li id="phase-update"><span class="phase-line" aria-hidden="true"></span><span>PPO 更新</span></li>
+          <li id="phase-evaluate"><span class="phase-line" aria-hidden="true"></span><span>整理成绩</span></li>
+          <li id="phase-save"><span class="phase-line" aria-hidden="true"></span><span>保存</span></li>
+        </ol>
+        <div class="sampling">
+          <span id="sample-label">采样进度</span><span id="sample-count" class="mono">—</span>
+          <progress id="sample-progress" aria-labelledby="sample-label" value="0" max="1" hidden></progress>
+        </div>
+        <dl class="run-config">
+          <div><dt>Workers</dt><dd id="workers">—</dd></div>
+          <div><dt>每批 Episodes</dt><dd id="episodes">—</dd></div>
+          <div><dt>更新设备</dt><dd id="device">—</dd></div>
+          <div><dt>PPO batch size</dt><dd id="ppo-batch-size">—</dd></div>
+          <div><dt>Epochs</dt><dd id="ppo-epochs">—</dd></div>
+        </dl>
+      </section>
+
+      <section class="card controls-card" aria-labelledby="controls-title">
+        <div class="card-heading"><h2 id="controls-title">训练控制</h2></div>
+        <div class="pause-section">
+          <button class="button secondary" id="pause" type="button" disabled><span class="pause-icon" aria-hidden="true"></span><span id="pause-label">本轮结束后暂停</span></button>
+        </div>
+        <form id="resume-form" class="resume-form">
+          <p class="profile-status" id="performance-profile-status" role="status" hidden></p>
+          <div class="fields" id="resume-fields">
+            <label for="resume-workers">Workers
+              <input id="resume-workers" type="number" min="1" max="64" step="1" inputmode="numeric" required disabled>
+            </label>
+            <label for="resume-episodes">每批 Episodes
+              <input id="resume-episodes" type="number" min="3" max="192" step="1" inputmode="numeric" required disabled>
+            </label>
+            <label for="resume-blas-threads">BLAS 线程
+              <input id="resume-blas-threads" type="number" min="1" max="32" step="1" inputmode="numeric" required disabled>
+            </label>
+            <label for="resume-gpu-option-batch">GPU 候选批
+              <input id="resume-gpu-option-batch" type="number" min="32" max="8192" step="1" inputmode="numeric" required disabled>
+            </label>
+            <label for="resume-ppo-batch-size">PPO batch size
+              <input id="resume-ppo-batch-size" type="number" min="1" max="8192" step="1" inputmode="numeric" required disabled>
+            </label>
+            <label for="resume-ppo-epochs">Epochs
+              <input id="resume-ppo-epochs" type="number" min="1" max="64" step="1" inputmode="numeric" required disabled>
+            </label>
+          </div>
+          <p class="profile-status" id="resume-hint">下次恢复时生效，不会改正在跑的这一轮。Workers 不能超过每批 Episodes。</p>
+          <p class="profile-status" id="control-reason" role="status" hidden></p>
+          <button class="button primary" id="resume" type="submit" disabled><span id="resume-label">开始 / 继续训练</span><span aria-hidden="true">↗</span></button>
+        </form>
+        <p class="control-feedback" id="control-feedback" role="status"></p>
+      </section>
+
+      <section class="card phase-timings-card" aria-labelledby="phase-timings-title">
+        <div class="card-heading">
+          <h2 id="phase-timings-title">分阶段耗时</h2>
+          <div class="timing-view">
+            <span class="chip" id="phase-timings-round" hidden></span>
+            <button class="button secondary refresh" id="phase-timings-view" type="button" hidden>查看上一完成轮次</button>
+          </div>
+        </div>
+        <p class="subtle" id="timing-window" hidden></p>
+        <dl class="phase-timings" id="phase-timings"></dl>
+        <p class="subtle phase-timings-empty" id="phase-timings-empty" hidden>暂无此轮实测。完成的阶段将陆续显示。</p>
+        <p class="subtle estimate-note">采样合计为实际墙钟。各 Worker 耗时相加可超过墙钟。尾段从只剩三局待返回到最后一局返回，以主进程收到采集结果为准。回放和 DML 分项在各自阶段结束后显示。小批次打包与上传计入前向与损失，设备同步和读回可能等待先前提交的工作。全轮合计计至提交。</p>
+      </section>
+
+      <section class="card match-card" aria-labelledby="match-title">
+        <div class="card-heading"><h2 id="match-title">优选同场</h2><span class="subtle">优选平均原始用时</span></div>
+        <dl class="match-times">
+          <div><dt><span class="horse-dot trained" aria-hidden="true"></span>训练马</dt><dd><span id="trained-time">—</span><span class="unit">秒</span></dd></div>
+          <div><dt><span class="horse-dot reference" aria-hidden="true"></span>参考马</dt><dd><span id="reference-time">—</span><span class="unit">秒</span></dd></div>
+          <div><dt>差值 <span class="formula">训练 − 参考</span></dt><dd><span id="match-gap">—</span><span class="unit">秒</span></dd></div>
+        </dl>
+        <span class="stats-note" id="match-careers" hidden></span>
+        <span class="stats-note" id="match-samples">优选平均原始用时</span>
+        <dl class="match-record" id="match-record" aria-labelledby="match-samples" hidden>
+          <div><dt>胜</dt><dd id="wins">—</dd></div>
+          <div><dt>负</dt><dd id="losses">—</dd></div>
+          <div><dt>平</dt><dd id="ties">—</dd></div>
+        </dl>
+      </section>
+
+      <section class="card timing-card" aria-labelledby="timing-title">
+        <div class="card-heading"><h2 id="timing-title">已提交计分</h2><span class="subtle">优选同场平均用时</span></div>
+        <dl class="timing">
+          <div><dt>基线</dt><dd><span id="baseline-time">—</span><span class="unit">秒</span></dd></div>
+          <div><dt>当前</dt><dd><span id="current-time">—</span><span class="unit">秒</span></dd></div>
+          <div><dt>历史最佳</dt><dd><span id="best-time">—</span><span class="unit">秒</span></dd></div>
+          <div><dt>上一轮</dt><dd><span id="previous-time">—</span><span class="unit">秒</span></dd></div>
+        </dl>
+      </section>
+
+      <details class="card stats-card" id="round-stats" open>
+        <summary id="stats-title">优选马匹 · 平均五维与技能分</summary>
+        <div class="stats-body">
+          <p class="subtle">只看完整 36 场成功样本里最快的前三分之一（向上取整）。折线比较这些优选培育马和固定参考马的同场平均用时。</p>
+          <p id="stats-status" class="stats-status" role="status"></p>
+          <div class="stats-table-scroll" tabindex="0" role="region" aria-labelledby="stats-title">
+            <table class="stats-table" id="stats-table">
+              <thead>
+                <tr>
+                  <th scope="col">样本组</th>
+                  <th scope="col">速度</th>
+                  <th scope="col">耐力</th>
+                  <th scope="col">力量</th>
+                  <th scope="col">意志力</th>
+                  <th scope="col">智力</th>
+                  <th scope="col">已计技能分</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <th scope="row">本轮采样<span class="stats-note" id="stats-train-selection" hidden></span><span class="stats-note" id="stats-train-count">可用五维 —</span></th>
+                  <td id="stats-train-speed">—</td>
+                  <td id="stats-train-stamina">—</td>
+                  <td id="stats-train-power">—</td>
+                  <td id="stats-train-guts">—</td>
+                  <td id="stats-train-wisdom">—</td>
+                  <td><span id="stats-train-skill">—</span><span class="stats-note" id="stats-train-skill-count" hidden></span></td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+          <section class="race-chart" aria-labelledby="race-chart-title">
+            <div class="card-heading">
+              <h3 id="race-chart-title">优选同场平均比赛时间</h3>
+              <span class="subtle">纵轴越靠上，用时越短</span>
+            </div>
+            <p class="subtle">横轴是训练轮次。两条线分别是优选培育马和固定参考马的同场平均用时，纵轴越靠上用时越短。训练同场数据来自本轮更新前的采样策略。早期轮次使用旧四场考卷，并在图上标明。</p>
+            <p id="race-chart-status" class="stats-status" role="status">等待统计数据</p>
+            <div class="race-chart-frame">
+              <svg id="race-chart" viewBox="0 0 720 280" role="img" aria-labelledby="race-chart-title race-chart-status"></svg>
+            </div>
+            <div class="race-legend">
+              <span><i class="horse-dot reference" aria-hidden="true"></i>固定参考马</span><span><i class="horse-dot trained" aria-hidden="true"></i>优选培育马</span>
+            </div>
+            <details class="race-point-list" id="race-chart-details" hidden>
+              <summary>查看各轮数值</summary>
+              <ol id="race-chart-points"></ol>
+            </details>
+            <section class="outcomes-chart" aria-labelledby="outcomes-title">
+              <h3 id="outcomes-title">优选同场胜平负比例</h3>
+              <p class="subtle">每轮优选同场配对结果，按该轮有效场次数计算；缺失或不一致的轮次留空。旧考卷数据单独标注。</p>
+              <p id="outcomes-status" class="stats-status" role="status">等待统计数据</p>
+              <div class="race-chart-frame" id="outcomes-frame" hidden>
+                <svg id="outcomes-chart" viewBox="0 0 400 220" role="img" aria-labelledby="outcomes-title outcomes-status"></svg>
+              </div>
+              <div class="race-legend outcomes-legend" id="outcomes-legend" aria-label="比例图图例" hidden><span><i class="outcome-line win" aria-hidden="true"></i>胜</span><span><i class="outcome-line tie" aria-hidden="true"></i>平</span><span><i class="outcome-line loss" aria-hidden="true"></i>负</span></div>
+              <details class="race-point-list" id="outcomes-details" hidden><summary>查看每轮胜平负与场次</summary><ol id="outcomes-points"></ol></details>
+            </section>
+          </section>
+          <section class="skill-purchases" aria-labelledby="skill-purchases-title">
+            <h3 id="skill-purchases-title">优选马匹技能购买</h3>
+            <div class="skill-purchase-groups">
+              <section class="skill-purchase-group" aria-labelledby="skill-purchases-train-title">
+                <h4 id="skill-purchases-train-title">本轮采样</h4>
+                <p class="subtle skill-purchase-status" id="skill-purchases-train-status" role="status">等待统计数据</p>
+                <ul id="skill-purchases-train-list"></ul>
+              </section>
+            </div>
+          </section>
+          <section class="skill-purchases" aria-labelledby="card-selections-title">
+            <h3 id="card-selections-title">优选马匹支援卡选择</h3>
+            <div class="skill-purchase-groups">
+              <section class="skill-purchase-group" aria-labelledby="card-selections-train-title">
+                <h4 id="card-selections-train-title">本轮采样</h4>
+                <p class="subtle skill-purchase-status" id="card-selections-train-status" role="status">等待统计数据</p>
+                <ul id="card-selections-train-list"></ul>
+              </section>
+            </div>
+          </section>
+        </div>
+      </details>
+
+      <details class="card stats-card" id="card-pool-panel">
+        <summary id="card-pool-title">支援卡池 · 可选卡一览</summary>
+        <div class="stats-body">
+          <p class="subtle">训练时 AI 只能从「可选」卡里组 6 张卡的卡组；「已归档」卡暂不参与训练。右侧次数为最近一轮优选马匹实际选用的次数。</p>
+          <p id="card-pool-status" class="stats-status" role="status">等待卡池数据</p>
+          <div id="card-pool-groups" class="pool-groups"></div>
+        </div>
+      </details>
+
+      <section class="card log-card" aria-labelledby="log-title">
+        <div class="card-heading">
+          <h2 id="log-title">日志尾部</h2>
+          <button class="button secondary refresh" id="refresh" type="button">刷新<span aria-hidden="true">↻</span></button>
+        </div>
+        <pre id="tail-log" tabindex="0" aria-label="日志内容">等待日志</pre>
+      </section>
+    </div>
+  </main>
+</body>
+</html>
+

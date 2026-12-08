@@ -1,0 +1,61 @@
+{
+  "card_id": "support-30153",
+  "card_title_ja": "[優しい月]",
+  "source_urls": [
+    "https://gametora.com/zh-tw/umamusume/supports/30153-gold-city",
+    "https://gametora.com/ja/umamusume/supports/30153-gold-city"
+  ],
+  "source_notes": [
+    "黃金城市 SSR [優しい月]，本次目标档位 Lv30。GameTora 卡页内嵌 eventData.zh_tw 与 eventData.ja 的事件 ID、顺序、选项和效果已对照。",
+    "第二段下选项结算后中止连续事件。末段上选项提示为青岚（200184）。",
+    "采用社区卡表基础效果。台服无人岛实机结算、事件触发时点及发生率未知。"
+  ],
+  "chain": [
+    {
+      "title": "行程更動風暴",
+      "title_ja": "リスケの嵐",
+      "gametora_event_id": 893,
+      "choices": [
+        {"label": "无选项", "effect": {"card_bond": 5, "stats": [10, 0, 10, 0, 0]}}
+      ]
+    },
+    {
+      "title": "真的……沒辦法嗎？",
+      "title_ja": "仕方ない……のかな",
+      "gametora_event_id": 894,
+      "choices": [
+        {"label": "表达诚意", "effect": {"pt": 10, "hint": ["变速", 1], "card_bond": 5, "stats": [0, 0, 0, 10, 0]}},
+        {"label": "相信乔登理解", "effect": {"mood": 2, "hp": 35, "card_bond": 5, "end_chain": true}}
+      ]
+    },
+    {
+      "title": "應該說的話",
+      "title_ja": "伝えるべき言葉は",
+      "gametora_event_id": 895,
+      "choices": [
+        {"label": "接受不同的友情", "effect": {"pt": 15, "hint": ["青岚", 1], "card_bond": 5, "stats": [0, 0, 0, 0, 10]}},
+        {"label": "加深友情", "effect": {"pt": 15, "hint": ["热情澎湃", 1], "card_bond": 5, "stats": [0, 0, 0, 10, 0]}}
+      ]
+    }
+  ],
+  "random": [
+    {
+      "title": "08：36／睡過頭，糟糕",
+      "title_ja": "08:36／朝寝坊、やばっ",
+      "gametora_event_id": 33,
+      "choices": [
+        {"label": "提醒快上课", "effect": {"mood": -1, "pt": 45, "card_bond": 5}},
+        {"label": "先冷静", "effect": {"hp": 10, "card_bond": 5, "stats": [0, 0, 0, 0, 5]}}
+      ]
+    },
+    {
+      "title": "13：12／午休，必須拿出幹勁",
+      "title_ja": "13:12／昼休み、気合い入れなきゃ",
+      "gametora_event_id": 34,
+      "choices": [
+        {"label": "先专注眼前", "effect": {"pt": 30, "card_bond": 5}},
+        {"label": "给能量饮料", "effect": {"hint": ["稍微休息", 1], "card_bond": 5}}
+      ]
+    }
+  ]
+}

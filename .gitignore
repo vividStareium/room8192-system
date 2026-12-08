@@ -1,0 +1,33 @@
+# Large model weights & checkpoints
+*.npz
+*.npy
+*.pt
+*.pth
+*.ckpt
+*.bin
+*.onnx
+*.safetensors
+checkpoints/
+
+# Logs & temporary artifacts
+*.log
+logs/
+runtime/system-room/temp/
+runtime/system-room/work/
+runtime/system-room/.sparse-retention/
+runtime/system-room/state.before-*.json
+*.lock
+.writer.lock
+
+# Archives
+*.tar
+*.tar.gz
+*.zip
+
+# Python caches
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ipynb_checkpoints/
+.venv/
+venv/
