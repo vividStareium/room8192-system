@@ -1,9 +1,12 @@
 """CUDA PPO admission and precision policy with injectable memory telemetry."""
 
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
 import importlib
 import math
 import os
+
+import numpy as np
 
 
 MIB = 1024 ** 2
@@ -14,6 +17,8 @@ INPUT_CACHE_MAX_MIB = 768
 INPUT_CACHE_MAX_FRACTION = 0.10
 DEFAULT_OPTION_MICROBATCH = 2048
 ADAM_SCRATCH_MAX_MIB = 512
+PINNED_TRANSFER_MAX_MIB = 512
+PINNED_TRANSFER_CHUNK_MIB = 128
 
 
 def _env_int(name, default, *, minimum=1):
@@ -21,6 +26,152 @@ def _env_int(name, default, *, minimum=1):
     if value < minimum:
         raise ValueError(f"{name} must be >= {minimum}")
     return value
+
+
+@dataclass(frozen=True)
+class PinnedTransferConfig:
+    enabled: bool
+    chunk_bytes: int
+    max_bytes: int
+
+
+def resolve_pinned_transfer_config(environ=None):
+    env = os.environ if environ is None else environ
+    enabled = env.get("UMA_PPO_PINNED_TRANSFER", "0").strip().lower() in ("1", "true", "on")
+    chunk = PINNED_TRANSFER_CHUNK_MIB
+    limit = PINNED_TRANSFER_MAX_MIB
+    if enabled:
+        chunk = int(env.get("UMA_PPO_PINNED_TRANSFER_CHUNK_MIB", chunk))
+        limit = min(limit, int(env.get("UMA_PPO_PINNED_TRANSFER_MAX_MIB", limit)))
+        if min(chunk, limit) < 1:
+            raise ValueError("Pinned transfer chunk and cap must be positive")
+    return PinnedTransferConfig(enabled, chunk * MIB, limit * MIB)
+
+
+class PinnedTransferPool:
+    """Double-buffer CUDA transfers without allocating staging tensors on the GPU."""
+
+    def __init__(self, torch, device, *, chunk_bytes=PINNED_TRANSFER_CHUNK_MIB * MIB,
+                 max_bytes=PINNED_TRANSFER_MAX_MIB * MIB, stream=None, event_factory=None):
+        max_bytes = min(max_bytes, PINNED_TRANSFER_MAX_MIB * MIB)
+        if min(chunk_bytes, max_bytes // 2) < 8:
+            raise ValueError("Pinned transfer needs two slots of at least eight bytes")
+        # A CUDA host allocator may round each slot up to a power of two.
+        slot_limit = 1 << ((max_bytes // 2).bit_length() - 1)
+        self.chunk_bytes = min(chunk_bytes, slot_limit) // 8 * 8
+        self._torch = torch
+        self._device = torch.device(device)
+        self._cuda = self._device.type == "cuda"
+        if not self._cuda and (stream is None or event_factory is None):
+            raise ValueError("CPU transfer simulation requires a stream and event factory")
+        self._stream = torch.cuda.Stream(device=device) if stream is None else stream
+        make_event = torch.cuda.Event if event_factory is None else event_factory
+        self._events = [make_event(), make_event()]
+        self._slots = [torch.empty(self.chunk_bytes, dtype=torch.uint8, device="cpu",
+                                   pin_memory=self._cuda) for _ in self._events]
+        self._pending = set()
+
+    @property
+    def allocated_bytes(self):
+        return len(self._slots) * self.chunk_bytes
+
+    @contextmanager
+    def _stream_context(self):
+        if not self._slots:
+            raise RuntimeError("Pinned transfer pool is released")
+        context = nullcontext()
+        if self._cuda:
+            self._stream.wait_stream(self._torch.cuda.current_stream(self._device))
+            context = self._torch.cuda.stream(self._stream)
+        try:
+            with context:
+                yield
+        except BaseException:
+            if self._pending:
+                self._stream.synchronize()
+                self._pending.clear()
+            raise
+
+    def _wait(self, slot):
+        if slot in self._pending:
+            self._events[slot].synchronize()
+            self._pending.remove(slot)
+
+    def _copy(self, slot, target, source):
+        self._pending.add(slot)
+        target.copy_(source, non_blocking=True)
+        self._events[slot].record(self._stream)
+
+    def _view(self, slot, size, tensor):
+        return self._slots[slot][:size * tensor.element_size()].view(tensor.dtype)
+
+    def upload(self, source, dtype):
+        """Stage and upload a NumPy array, including bounded host-side dtype conversion."""
+        torch = self._torch
+        source = np.asarray(source)
+        array = source.reshape(-1) if source.flags.c_contiguous else source.flat
+        # Allocate on the caller's stream, where the result will be used.
+        target = torch.empty(source.shape, dtype=dtype, device=self._device)
+        with self._stream_context(), torch.no_grad():
+            flat = target.view(-1)
+            stride = self.chunk_bytes // target.element_size()
+            for index, start in enumerate(range(0, source.size, stride)):
+                slot = index % 2
+                end = min(start + stride, source.size)
+                self._wait(slot)
+                stage = self._view(slot, end - start, target)
+                np.copyto(stage.numpy(), array[start:end], casting="unsafe")
+                self._copy(slot, flat[start:end], stage)
+            for slot in range(2):
+                self._wait(slot)
+        return target
+
+    def download(self, tensor, dtype):
+        """Export one contiguous tensor, waiting for each slot before its CPU read."""
+        array = np.empty(tuple(tensor.shape), dtype=dtype)
+        flat = tensor.detach().view(-1)
+        output = array.reshape(-1)
+        stride = self.chunk_bytes // tensor.element_size()
+        queued = {}
+
+        def consume(slot):
+            self._wait(slot)
+            start, end, stage = queued.pop(slot)
+            np.copyto(output[start:end], stage.numpy(), casting="unsafe")
+
+        with self._stream_context():
+            for index, start in enumerate(range(0, flat.numel(), stride)):
+                slot = index % 2
+                end = min(start + stride, flat.numel())
+                if slot in queued:
+                    consume(slot)
+                stage = self._view(slot, end - start, tensor)
+                self._copy(slot, stage, flat[start:end])
+                queued[slot] = start, end, stage
+            for slot in tuple(queued):
+                consume(slot)
+        return array
+
+    def release(self):
+        if not self._slots:
+            return
+        if self._pending:
+            # Also covers a failure between dispatching a copy and recording its event.
+            self._stream.synchronize()
+            self._pending.clear()
+        self._slots.clear()
+        self._events.clear()
+        self._stream = None
+        if self._cuda:
+            empty_host_cache = getattr(getattr(self._torch, "accelerator", None), "empty_host_cache", None)
+            if empty_host_cache is not None:
+                empty_host_cache()
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        self.release()
 
 
 @dataclass(frozen=True)

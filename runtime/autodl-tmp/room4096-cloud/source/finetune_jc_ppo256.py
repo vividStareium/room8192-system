@@ -45,6 +45,7 @@ import sys
 from tempfile import NamedTemporaryFile
 from threading import Condition, Lock, Thread
 from time import perf_counter
+from types import MappingProxyType
 
 sys.dont_write_bytecode = True
 UPDATE_BLAS_ENV = 'UMA_PPO_UPDATE_BLAS_THREADS'
@@ -518,6 +519,115 @@ def save_checkpoint(path, model, architecture, *, phase_timing=None, phase_progr
     if phase_progress is not None:
         phase_progress('checkpoint_verify', verified - verifying)
     return checksum
+
+
+@dataclass(frozen=True)
+class AsyncCheckpointConfig:
+    enabled: bool
+    max_bytes: int
+
+
+_DEFAULT_CHECKPOINT_SNAPSHOT_BYTES = 8 * 1024**3
+
+
+def resolve_async_checkpoint_config(environ=None):
+    env = os.environ if environ is None else environ
+    enabled = env.get('UMA_ASYNC_CHECKPOINT', '0').strip().lower() in ('1', 'true', 'on')
+    max_bytes = int(env.get('UMA_ASYNC_CHECKPOINT_MAX_BYTES', _DEFAULT_CHECKPOINT_SNAPSHOT_BYTES)
+                    if enabled else _DEFAULT_CHECKPOINT_SNAPSHOT_BYTES)
+    if max_bytes < 1:
+        raise ValueError('UMA_ASYNC_CHECKPOINT_MAX_BYTES must be positive')
+    return AsyncCheckpointConfig(enabled, max_bytes)
+
+
+@dataclass(frozen=True)
+class CheckpointReceipt:
+    path: Path
+    sha256: str
+    snapshot_bytes: int
+
+
+class AsyncCheckpointWriter:
+    """Write one isolated NPZ snapshot, with a barrier before allocating the next."""
+
+    def __init__(self, max_bytes=_DEFAULT_CHECKPOINT_SNAPSHOT_BYTES):
+        if max_bytes < 1:
+            raise ValueError('Checkpoint snapshot budget must be positive')
+        self.max_bytes = max_bytes
+        self._executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix='checkpoint')
+        self._lock = Lock()
+        self._future = None
+        self._receipt = None
+        self._error = None
+        self._closed = False
+
+    @staticmethod
+    def _freeze_arrays(arrays):
+        frozen = {}
+        for name, array in arrays.items():
+            copy = array.copy(order='K' if array.flags.f_contiguous else 'C')
+            copy.flags.writeable = False
+            frozen[name] = copy
+        return MappingProxyType(frozen)
+
+    @staticmethod
+    def _write(path, arrays, architecture, snapshot_bytes, post_publish, options):
+        # Empty the work item's container before the Future wakes another submitter.
+        model, adam_state = arrays.pop()
+        try:
+            sha256 = save_checkpoint(path, model, architecture, adam_state=adam_state, **options)
+            receipt = CheckpointReceipt(path, sha256, snapshot_bytes)
+            if post_publish is not None:
+                post_publish(receipt)
+            return receipt, None
+        except BaseException as error:
+            # A failed Future must not retain the snapshot through a writer traceback.
+            return None, error.with_traceback(None)
+
+    def submit(self, path, model, architecture, *, adam_state=None, post_publish=None, **options):
+        """Return host snapshot bytes. The optional callback commits after NPZ publication."""
+        with self._lock:
+            self._drain_locked()
+            if self._closed:
+                raise RuntimeError('Checkpoint writer is closed')
+            if architecture not in DEEP_ARCHITECTURES:
+                raise ValueError('Async checkpoints require a deep NPZ model')
+            snapshot_bytes = sum(array.nbytes for array in model.params.values())
+            if adam_state is not None:
+                if any(not array.flags.c_contiguous for array in adam_state.values()):
+                    raise ValueError('Async checkpoint Adam arrays must be C-contiguous')
+                snapshot_bytes += sum(array.nbytes for array in adam_state.values())
+            if snapshot_bytes > self.max_bytes:
+                raise MemoryError(f'Checkpoint snapshot needs {snapshot_bytes} bytes, budget is {self.max_bytes}')
+            snapshot = replace(model, params=self._freeze_arrays(model.params))
+            adam_snapshot = None if adam_state is None else self._freeze_arrays(adam_state)
+            self._future = self._executor.submit(self._write, Path(path), [(snapshot, adam_snapshot)],
+                                                 architecture, snapshot_bytes, post_publish, options)
+            del snapshot, adam_snapshot
+            return snapshot_bytes
+
+    def _drain_locked(self):
+        if self._future is not None:
+            self._receipt, self._error = self._future.result()
+            self._future = None
+        if self._error is not None:
+            raise self._error.with_traceback(None)
+        return self._receipt
+
+    def drain(self):
+        with self._lock:
+            return self._drain_locked()
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, exc_type, exc, traceback):
+        with self._lock:
+            self._closed = True
+            try:
+                self._drain_locked()
+            finally:
+                self._executor.shutdown(wait=True)
 
 
 def publish_large_checkpoint(parent, final_path, expected_sha):
@@ -1610,7 +1720,7 @@ class ResidentBatch:
         self.frozen = frozen
         self.preferred = preferred
 
-    def seal(self):
+    def seal(self, *, _async_checkpoint=None):
         """Write the normal round artifacts at a recovery boundary."""
         output, report, frozen = self.output, self.report, self.frozen
         architecture = report['architecture']
@@ -1623,13 +1733,22 @@ class ResidentBatch:
         final = checkpoint_output / 'checkpoint.npz'
         started = perf_counter()
         parent_sha = save_checkpoint(parent_path, self.parent, architecture)
-        child_sha = save_checkpoint(child_path, self.child, architecture, adam_state=self.adam,
-                                    phase_progress=emit_phase_timing)
+        if _async_checkpoint is None:
+            child_sha = save_checkpoint(child_path, self.child, architecture, adam_state=self.adam,
+                                        phase_progress=emit_phase_timing)
+        else:
+            checkpoint_timing = batch['phase_timing'].setdefault('checkpoint', {})
+            checkpoint_timing['snapshot_bytes'] = _async_checkpoint.submit(
+                child_path, self.child, architecture, adam_state=self.adam, phase_timing=checkpoint_timing,
+                phase_progress=emit_phase_timing)
+            delta = parameter_deltas(self.parent, self.child, architecture)
+            child_sha = _async_checkpoint.drain().sha256
         publish_large_checkpoint(child_path, final, child_sha)
         elapsed = perf_counter() - started
         emit_phase_timing('checkpoint', elapsed)
         batch['phase_timing']['checkpoint_seconds'] = elapsed
-        delta = parameter_deltas(self.parent, self.child, architecture)
+        if _async_checkpoint is None:
+            delta = parameter_deltas(self.parent, self.child, architecture)
         batch.update(parent_weight_sha256=parent_sha, checkpoint_sha256=child_sha,
                      checkpoint_readback_sha256=child_sha, parameter_delta=delta)
         frozen.update(input_weight_sha256=parent_sha, start_checkpoint_sha256=parent_sha)
@@ -1647,7 +1766,17 @@ class ResidentBatch:
         return parent_path, parent_sha
 
 
-def run(args, *, resident=None, score_resident_rollout=None, persistent_pool=None):
+def run(args, *, resident=None, score_resident_rollout=None, persistent_pool=None, _async_checkpoint=None):
+    options = dict(resident=resident, score_resident_rollout=score_resident_rollout,
+                   persistent_pool=persistent_pool)
+    config = resolve_async_checkpoint_config()
+    if resident is None and _async_checkpoint is None and config.enabled:
+        with AsyncCheckpointWriter(config.max_bytes) as writer:
+            return _run(args, _async_checkpoint=writer, **options)
+    return _run(args, _async_checkpoint=_async_checkpoint, **options)
+
+
+def _run(args, *, resident, score_resident_rollout, persistent_pool, _async_checkpoint):
     preflight_started = perf_counter()
     update_blas = update_blas_configuration(args)
     # Preflight before reading weights or creating a run. Missing both means old v2.
@@ -2051,9 +2180,21 @@ def run(args, *, resident=None, score_resident_rollout=None, persistent_pool=Non
             next_path = checkpoint_folder / f'checkpoint{extension}'
             batch_timing.update(checkpoint_seconds=0.0, checkpoint={})
             adam_option = {'adam_state': adam_state} if persist_adam else {}
-            checksum = train.v3.measured(batch_timing, 'checkpoint_seconds', save_checkpoint,
-                                         next_path, trained, architecture, phase_timing=batch_timing['checkpoint'],
-                                         phase_progress=emit_phase_timing, **adam_option)
+            async_batch = _async_checkpoint is not None and architecture in DEEP_ARCHITECTURES
+            if async_batch:
+                checkpoint_started = perf_counter()
+                checkpoint_timing = batch_timing['checkpoint']
+                checkpoint_timing['snapshot_bytes'] = _async_checkpoint.submit(
+                    next_path, trained, architecture, phase_timing=checkpoint_timing,
+                    phase_progress=emit_phase_timing, **adam_option)
+                if architecture in LARGE_ARCHITECTURES:
+                    delta = parameter_deltas(model, trained, architecture)
+                checksum = _async_checkpoint.drain().sha256
+                batch_timing['checkpoint_seconds'] = perf_counter() - checkpoint_started
+            else:
+                checksum = train.v3.measured(batch_timing, 'checkpoint_seconds', save_checkpoint,
+                                             next_path, trained, architecture, phase_timing=batch_timing['checkpoint'],
+                                             phase_progress=emit_phase_timing, **adam_option)
             del adam_option
             emit_phase_timing('checkpoint', batch_timing['checkpoint_seconds'])
             diagnostics_started = perf_counter()
@@ -2063,9 +2204,11 @@ def run(args, *, resident=None, score_resident_rollout=None, persistent_pool=Non
                 verified_model = load_checkpoint(next_path, architecture)
                 checkpoint_readback = checkpoint_sha(next_path)
             del trained
+            if not async_batch or architecture not in LARGE_ARCHITECTURES:
+                delta = parameter_deltas(model, verified_model, architecture)
             receipt = dict(batch=batch + 1, parent_weight_sha256=checkpoint_sha(parent),
                            rollout=manifest, ppo=ppo, groups=summary(rows, args.new_card),
-                           parameter_delta=parameter_deltas(model, verified_model, architecture),
+                           parameter_delta=delta,
                            checkpoint_sha256=checksum, checkpoint_readback_sha256=checkpoint_readback,
                            checkpoint_parameter_sha256=parameter_sha(verified_model, architecture),
                            update_device=actual_update_info, collection_device=collection_device_label,

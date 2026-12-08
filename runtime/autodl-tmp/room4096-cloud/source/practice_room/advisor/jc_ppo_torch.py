@@ -7,7 +7,7 @@ CUDA can also audit live rollouts, with periodic CPU64 reference replay.
 DirectML warnings (including operator CPU fallback) abort the update.
 """
 
-from contextlib import contextmanager, nullcontext
+from contextlib import ExitStack, contextmanager, nullcontext
 from dataclasses import dataclass
 import importlib
 from itertools import groupby
@@ -1166,7 +1166,7 @@ def _clip_grad_norm(torch, params, stability):
 def _adam(torch, params, steps, tensor, *, seed, rate, epochs, batch_size, settings, depth,
           option_batch, timing=None, persist_adam=False, adam_state=None, fixed=None,
           budget=None, gemm=_matmul, trunk=_residual_trunk, readout=nullcontext, scaler=None,
-          amp_active=False, padding_waste=0.35, ratio_report=None, stability=None):
+          amp_active=False, padding_waste=0.35, ratio_report=None, stability=None, parameter_tensor=None):
     # Explicit Torch Adam keeps core's 0.1/0.001 arithmetic, epsilon outside
     # sqrt(bias-corrected variance), and independent *active* head clocks.
     # A shared torch.optim.Adam head parameter would advance inactive rows.
@@ -1187,8 +1187,9 @@ def _adam(torch, params, steps, tensor, *, seed, rate, epochs, batch_size, setti
         times = adam_state["adam_head_times"].copy()
         branch_times = adam_state["adam_branch_times"].tolist()
         obs_times = dict(zip(deep._ROOM_ADAM_OBSERVATIONS, adam_state["adam_obs_times"].tolist()))
-        first = {name: tensor(adam_state[f"adam_first_{name}"]) for name in params}
-        second = {name: tensor(adam_state[f"adam_second_{name}"]) for name in params}
+        upload = tensor if parameter_tensor is None else parameter_tensor
+        first = {name: upload(adam_state[f"adam_first_{name}"]) for name in params}
+        second = {name: upload(adam_state[f"adam_second_{name}"]) for name in params}
     if persist_adam:
         minibatches = epochs * ((len(steps) + batch_size - 1) // batch_size)
         if iteration + minibatches > np.iinfo(np.int64).max:
@@ -1263,13 +1264,30 @@ def _adam(torch, params, steps, tensor, *, seed, rate, epochs, batch_size, setti
     return updated_heads, first, second, clocks
 
 
-def _readback(tensors, dtype, *, copy=False):
+def _readback(tensors, dtype, *, copy=False, transfers=None):
     for name in tuple(tensors):
         weight = tensors.pop(name)
+        if transfers is not None:
+            array = transfers.download(weight, dtype)
+            del weight
+            yield name, array
+            continue
         host = weight.detach().to("cpu", non_blocking=False)
         del weight
         array = host.numpy()
         yield name, array.astype(dtype, copy=copy or array.dtype != dtype)
+
+
+@contextmanager
+def _pinned_transfers(torch, native):
+    config = cuda_budget.resolve_pinned_transfer_config()
+    if not config.enabled or native.type != "cuda":
+        yield None
+        return
+    # Serialize pinned pool lifetimes, including export after CUDA optimization.
+    with _CUDA_POLICY_LOCK, cuda_budget.PinnedTransferPool(
+            torch, native, chunk_bytes=config.chunk_bytes, max_bytes=config.max_bytes) as transfers:
+        yield transfers
 
 
 def update(model, episodes, *, device, gamma=1.0, gae_lambda=0.95, clip=0.2,
@@ -1426,8 +1444,9 @@ def update(model, episodes, *, device, gamma=1.0, gae_lambda=0.95, clip=0.2,
     if persist_adam and (resolved.backend not in ("dml", "cuda") or resolved.dtype != "float32"):
         raise ValueError("persistent Room256 Adam requires a float32 GPU updater")
     torch = _torch()
-    with _strict_backend(torch, resolved), torch.enable_grad():
+    with _strict_backend(torch, resolved), torch.enable_grad(), ExitStack() as resources:
         native = _native_device(torch, resolved)
+        transfers = resources.enter_context(_pinned_transfers(torch, native))
         dtype = getattr(torch, resolved.dtype)
         budget = cuda_budget.CudaMemoryBudget(native, torch=torch) if native.type == "cuda" else None
         amp = cuda_budget.resolve_amp_mode(native, os.environ.get("UMA_PPO_AMP", "auto"), torch=torch)
@@ -1439,6 +1458,8 @@ def update(model, episodes, *, device, gamma=1.0, gae_lambda=0.95, clip=0.2,
         def tensor(array):
             return torch.tensor(np.asarray(array), dtype=dtype, device=native)
 
+        parameter_tensor = tensor if transfers is None else lambda array: transfers.upload(array, dtype)
+
         if timing is not None:
             finish_phase("device_setup_host_ns", "device_setup")
         ratio_report = {}
@@ -1446,7 +1467,7 @@ def update(model, episodes, *, device, gamma=1.0, gae_lambda=0.95, clip=0.2,
             weight_bytes = sum(weight.size * np.dtype(resolved.dtype).itemsize for weight in model.params.values())
             if budget is not None:
                 budget.require_capacity(4 * weight_bytes)
-            params = {name: tensor(weight).requires_grad_() for name, weight in model.params.items()}
+            params = {name: parameter_tensor(weight).requires_grad_() for name, weight in model.params.items()}
             if timing is not None:
                 finish_phase("parameter_upload_host_ns", "parameter_upload")
             fixed = None
@@ -1491,7 +1512,8 @@ def update(model, episodes, *, device, gamma=1.0, gae_lambda=0.95, clip=0.2,
                 depth=model.depth, option_batch=option_batch,
                 timing=timing, persist_adam=persist_adam, adam_state=adam_state, fixed=fixed, budget=budget,
                 gemm=gemm, trunk=trunk, readout=readout, scaler=scaler, amp_active=amp_active,
-                padding_waste=padding_waste, ratio_report=ratio_report, stability=stability)
+                padding_waste=padding_waste, ratio_report=ratio_report, stability=stability,
+                parameter_tensor=parameter_tensor)
             if audit_call is not None:
                 _CUDA_AUDIT_CALLS[native] = audit_call
             del fixed
@@ -1509,12 +1531,12 @@ def update(model, episodes, *, device, gamma=1.0, gae_lambda=0.95, clip=0.2,
             updated_heads, first, second, adam_state = adam_result
             for moment, tensors in (("first", first), ("second", second)):
                 adam_state.update((f"adam_{moment}_{name}", array)
-                                  for name, array in _readback(tensors, np.dtype("<f4")))
-            del first, second, adam_result
+                                  for name, array in _readback(tensors, np.dtype("<f4"), transfers=transfers))
+            del first, second, tensors, adam_result
             deep._validate_adam_state(adam_state, **model._layout())
         else:
             updated_heads = adam_result
-        output = dict(_readback(params, np.dtype(np.float64), copy=True))
+        output = dict(_readback(params, np.dtype(np.float64), copy=True, transfers=transfers))
     # No actor update means no change to that head, including float32 upload
     # rounding. Empty failed rollouts likewise preserve every original byte.
     output["heads"][~updated_heads] = model.params["heads"][~updated_heads]

@@ -2604,7 +2604,8 @@ def save_resident_selection(root, state, batch, point):
     return dict(path=str(destination / 'selection.json'), sha256=identity)
 
 
-def commit_resident_round(root, state, batch, number, seed, timing, disks, points, status, selections=None):
+def commit_resident_round(root, state, batch, number, seed, timing, disks, points, status, selections=None,
+                          *, _async_checkpoint=None):
     config = state['config']
     attempt = new_attempt(root, f'round-{number:06d}-train')
     destination = attempt / 'train'
@@ -2613,7 +2614,8 @@ def commit_resident_round(root, state, batch, number, seed, timing, disks, point
     batch.output = destination
     batch.checkpoint_output = checkpoint_dir or destination
     seal_started = time.perf_counter()
-    parent_path, parent_sha = batch.seal()
+    seal_options = {'_async_checkpoint': _async_checkpoint} if _async_checkpoint is not None else {}
+    parent_path, parent_sha = batch.seal(**seal_options)
     timing = dict(timing, finished_utc=utc(),
                   wall_seconds=timing['wall_seconds'] + time.perf_counter() - seal_started)
     pending = dict(round=number, parent=dict(path=str(parent_path), sha256=parent_sha),
@@ -2652,14 +2654,19 @@ def commit_resident_round(root, state, batch, number, seed, timing, disks, point
 def run_resident_rounds(root, state, limit, minutes):
     import finetune_jc_ppo256 as fine
 
-    if fine.persistent_workers_enabled():
-        with fine.PersistentRolloutPool() as pool:
-            return _run_resident_rounds(root, state, limit, minutes, persistent_pool=pool)
-    return _run_resident_rounds(root, state, limit, minutes)
+    config = fine.resolve_async_checkpoint_config()
+    with ExitStack() as resources:
+        options = {}
+        if fine.persistent_workers_enabled():
+            options['persistent_pool'] = resources.enter_context(fine.PersistentRolloutPool())
+        if config.enabled:
+            options['_async_checkpoint'] = resources.enter_context(fine.AsyncCheckpointWriter(config.max_bytes))
+        return _run_resident_rounds(root, state, limit, minutes, **options)
 
 
-def _run_resident_rounds(root, state, limit, minutes, *, persistent_pool=None):
+def _run_resident_rounds(root, state, limit, minutes, *, persistent_pool=None, _async_checkpoint=None):
     trainer_options = {'persistent_pool': persistent_pool} if persistent_pool is not None else {}
+    seal_options = {'_async_checkpoint': _async_checkpoint} if _async_checkpoint is not None else {}
     config = state['config']
     validate_plan(config)
     require(IS_LINUX and uses_gpu_rollout(config) and uses_training_preferred(config)
@@ -2720,7 +2727,8 @@ def _run_resident_rounds(root, state, limit, minutes, *, persistent_pool=None):
                     if latest is not None and (status or time.monotonic() >= deadline or completed == limit):
                         sealing = True
                         state = commit_resident_round(root, state, latest, number, latest_seed, latest_time,
-                                                      disks, history + points[:-1], status or 'ready', selections)
+                                                      disks, history + points[:-1], status or 'ready', selections,
+                                                      **seal_options)
                         history.extend(points[:-1])
                         del candidate
                         latest = None
@@ -2775,7 +2783,7 @@ def _run_resident_rounds(root, state, limit, minutes, *, persistent_pool=None):
                 if latest is not None and not sealing:
                     try:
                         commit_resident_round(root, state, latest, number, latest_seed, latest_time, disks,
-                                              history + points[:-1], 'failed', selections)
+                                              history + points[:-1], 'failed', selections, **seal_options)
                     except (Exception, KeyboardInterrupt, CoordinatorTerminated) as save_error:
                         error += f'; recovery checkpoint: {type(save_error).__name__}: {save_error}'
                 failed = read_json(root / 'state.json')

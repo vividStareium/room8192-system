@@ -6,6 +6,7 @@ The context model appends per-option decision features to the base pack.
 
 from collections.abc import Mapping
 from dataclasses import dataclass, replace
+import errno
 import hashlib
 import io
 import json
@@ -13,9 +14,11 @@ import math
 import os
 from pathlib import Path
 import struct
+import sys
 import tempfile
 from types import MappingProxyType
 import zipfile
+from zlib import crc32
 
 import numpy as np
 
@@ -1593,15 +1596,171 @@ def _file_sha(path):
 
 def checkpoint_file_identity(path):
     """Identify a checkpoint across same-volume link or rename operations."""
-    info = Path(path).stat()
+    return _file_identity(Path(path).stat())
+
+
+def _file_identity(info):
     return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns
+
+
+class _HashingReader:
+    """Read a freshly written NPZ in physical order and hash every raw byte."""
+
+    def __init__(self, source):
+        self.source = source
+        self.digest = hashlib.sha256()
+        self.offset = 0
+
+    def read(self, size):
+        data = self.source.read(size)
+        if len(data) != size:
+            raise ValueError("truncated checkpoint read-back")
+        self.digest.update(data)
+        self.offset += size
+        return data
+
+    def expect(self, expected, field):
+        actual = self.read(len(expected))
+        if actual != expected:
+            raise ValueError(f"checkpoint {field} read-back mismatch")
+        return actual
+
+
+def _array_byte_chunks(array):
+    if array.flags.c_contiguous:
+        view = memoryview(array).cast("B")
+        for start in range(0, view.nbytes, _IO_CHUNK):
+            yield view[start:start + _IO_CHUNK]
+    else:
+        for chunk in np.nditer(array, flags=["external_loop", "buffered"],
+                               op_flags=["readonly", "contig"], order="C",
+                               buffersize=_IO_CHUNK // array.itemsize):
+            yield memoryview(chunk).cast("B")
+
+
+def _verify_zip_directory(reader, members):
+    """Check the stored ZIP directory, including offsets past the ZIP32 limit."""
+    start = reader.offset
+    for info in members:
+        name = info.filename.encode("ascii")
+        offset = info.header_offset
+        size = info.file_size
+        extra = []
+        if size > zipfile.ZIP64_LIMIT:
+            extra.extend((size, size))
+            size = 0xffffffff
+        if offset > zipfile.ZIP64_LIMIT:
+            extra.append(offset)
+            offset = 0xffffffff
+        extension = struct.pack("<HH" + "Q" * len(extra), 1, 8 * len(extra), *extra) if extra else b""
+        header = struct.pack(
+            "<4s6H3I5H2I", b"PK\x01\x02", info.create_version | (info.create_system << 8),
+            info.extract_version, 0, zipfile.ZIP_STORED, 0, 33, info.CRC, size, size,
+            len(name), len(extension), 0, 0, 0, 0o600 << 16, offset)
+        reader.expect(header + name + extension, "ZIP central directory")
+    end = reader.offset
+    size = end - start
+    count = len(members)
+    if max(start, size) > zipfile.ZIP64_LIMIT or count > zipfile.ZIP_FILECOUNT_LIMIT:
+        reader.expect(struct.pack("<4sQ2H2I4Q", b"PK\x06\x06", 44, 45, 45, 0, 0,
+                                  count, count, size, start)
+                      + struct.pack("<4sIQI", b"PK\x06\x07", 0, end, 1), "ZIP64 directory")
+    reader.expect(struct.pack("<4s4H2IH", b"PK\x05\x06", 0, 0, min(count, 0xffff),
+                              min(count, 0xffff), min(size, 0xffffffff), min(start, 0xffffffff), 0),
+                  "ZIP end record")
+
+
+def _verify_saved_npz(source, length, metadata, params, adam_state):
+    """Verify exactly the uncompressed dialect emitted by the unchanged np.savez writer."""
+    reader = _HashingReader(source)
+    param_digest = hashlib.sha256(metadata)
+    canonical = iter(sorted(params))
+    next_param = next(canonical, None)
+    pending = set()
+    members = []
+    arrays = {"metadata": np.frombuffer(metadata, dtype=np.uint8), **params, **(adam_state or {})}
+    for name, array in arrays.items():
+        header = io.BytesIO()
+        fields = np.lib.format.header_data_from_array_1_0(array)
+        if fields["fortran_order"]:
+            raise ValueError("object or Fortran-order arrays are forbidden")
+        np.lib.format.write_array_header_1_0(header, fields)
+        npy_header = header.getvalue()
+
+        info = zipfile.ZipInfo(name + ".npy")
+        info.header_offset = reader.offset
+        info.file_size = info.compress_size = len(npy_header) + array.nbytes
+        info.CRC = 0
+        local = reader.read(len(info.FileHeader(zip64=True)))
+        info.CRC = struct.unpack_from("<I", local, 14)[0]
+        if local != info.FileHeader(zip64=True):
+            raise ValueError(f"checkpoint ZIP local header read-back mismatch: {name}")
+        crc = crc32(reader.expect(npy_header, f"NPY header for {name}"))
+        in_order = name == next_param
+        if in_order:
+            param_digest.update(b"\0" + name.encode("ascii") + b"\0")
+        for expected in _array_byte_chunks(array):
+            actual = reader.expect(expected, name)
+            crc = crc32(actual, crc)
+            if in_order:
+                param_digest.update(actual)
+        if crc != info.CRC:
+            raise ValueError(f"checkpoint CRC read-back mismatch: {name}")
+        members.append(info)
+
+        if in_order:
+            next_param = next(canonical, None)
+            # The archive keeps insertion order. Hash already byte-compared
+            # parameters in canonical order from the matching host views.
+            while next_param in pending:
+                pending.remove(next_param)
+                param_digest.update(b"\0" + next_param.encode("ascii") + b"\0")
+                for chunk in _array_byte_chunks(params[next_param]):
+                    param_digest.update(chunk)
+                next_param = next(canonical, None)
+        elif name in params:
+            pending.add(name)
+    _verify_zip_directory(reader, members)
+    if reader.offset != length or source.read(1):
+        raise ValueError("unexpected bytes after checkpoint ZIP end record")
+    return reader.digest.hexdigest(), param_digest.hexdigest()
+
+
+def _rename_noreplace(source, target):
+    if os.name == "nt":
+        # Windows rename fails if the destination exists.
+        os.rename(source, target)
+        return
+    import ctypes
+
+    libc = ctypes.CDLL(None, use_errno=True)
+    src, dst = os.fsencode(source), os.fsencode(target)
+    if sys.platform.startswith("linux") and hasattr(libc, "renameat2"):
+        result = libc.renameat2(-100, src, -100, dst, 1)  # AT_FDCWD, RENAME_NOREPLACE
+    elif sys.platform == "darwin" and hasattr(libc, "renamex_np"):
+        result = libc.renamex_np(src, dst, 4)  # RENAME_EXCL
+    else:
+        raise OSError(errno.ENOTSUP, "exclusive checkpoint rename unavailable", target)
+    if result:
+        code = ctypes.get_errno()
+        raise OSError(code, os.strerror(code), target)
+
+
+def _publish_checkpoint(temporary, path):
+    try:
+        os.link(temporary, path)
+    except OSError as error:
+        if (error.errno not in {errno.EXDEV, errno.EPERM, errno.ENOSYS, errno.ENOTSUP, errno.EMLINK}
+                and getattr(error, "winerror", None) not in {1, 50, 1314}):
+            raise
+        _rename_noreplace(temporary, path)
 
 
 def save_model(model, path, *, adam_state=None) -> str:
     """Atomically create an exclusive NPZ, returning its read-back file SHA256.
 
-    Existing files are never replaced. The temporary is in the same directory;
-    atomic hard-link publication has no overwrite race (also across processes).
+    Existing files are never replaced. Publication uses a hard link or an
+    atomic no-replace rename from the same directory.
     """
     _validate_model(model)
     if adam_state is not None:
@@ -1615,7 +1774,8 @@ def save_model(model, path, *, adam_state=None) -> str:
         raise FileExistsError(f"checkpoint already exists: {path}")
     temporary = None
     try:
-        with tempfile.NamedTemporaryFile(mode="w+b", dir=path.parent, delete=False) as output:
+        with tempfile.NamedTemporaryFile(mode="w+b", dir=path.parent, prefix=".checkpoint-",
+                                         suffix=".tmp", delete=False) as output:
             temporary = Path(output.name)
             metadata = _metadata_bytes(model.architecture, model.token_dim, model.visible_dim,
                                        model.split_policy, model.residual_rank, model.candidate_dim, model.critic_depth)
@@ -1623,34 +1783,35 @@ def save_model(model, path, *, adam_state=None) -> str:
                      **model.params, **(adam_state if adam_state is not None else {}))
             output.flush()
             os.fsync(output.fileno())
-        sealed = checkpoint_file_identity(temporary)
-        sealed_ctime = temporary.stat().st_ctime_ns
+        sealed_info = temporary.stat()
+        sealed = _file_identity(sealed_info)
         if sealed[2] > _config(model.architecture)[3]:
             raise ValueError("checkpoint exceeds byte limit")
-        with temporary.open("rb") as source:
-            checked = _read_stream(source, build=False, with_adam=adam_state is not None)
-        if adam_state is not None:
-            checked, restored = checked
-            if restored is None or any(
-                    not np.array_equal(array.ravel().view("u1"), restored[name].ravel().view("u1"))
-                    for name, array in adam_state.items()):
-                raise ValueError("checkpoint Adam read-back mismatch")
+        with temporary.open("rb", buffering=0) as source:
+            opened = os.fstat(source.fileno())
+            if _file_identity(opened) != sealed:
+                raise ValueError("checkpoint changed before read-back")
+            recorded, checked = _verify_saved_npz(source, sealed[2], metadata, model.params, adam_state)
+            observed = os.fstat(source.fileno())
+            # Windows path stat and handle stat can report different ctime
+            # fields. Compare each against its own pre-read timestamp.
+            if _file_identity(observed) != sealed or observed.st_ctime_ns != opened.st_ctime_ns:
+                raise ValueError("checkpoint changed during read-back")
         if checked != parameter_sha(model):
             raise ValueError("checkpoint parameter read-back mismatch")
-        recorded = _file_sha(temporary)
-        if (checkpoint_file_identity(temporary) != sealed
-                or temporary.stat().st_ctime_ns != sealed_ctime):
+        verified = temporary.stat()
+        if _file_identity(verified) != sealed or verified.st_ctime_ns != sealed_info.st_ctime_ns:
             raise ValueError("checkpoint changed during read-back")
-        try:
-            os.link(temporary, path)
-        except OSError:
-            if path.exists():
-                raise FileExistsError(f"checkpoint already exists: {path}")
-            os.rename(temporary, path)
-            temporary = None
+        _publish_checkpoint(temporary, path)
         # A link or same-volume rename publishes the already verified inode.
         if checkpoint_file_identity(path) != sealed:
             raise ValueError("published checkpoint identity differs from verified file")
+        if os.name != "nt":
+            directory = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
+            try:
+                os.fsync(directory)
+            finally:
+                os.close(directory)
         return recorded
     finally:
         if temporary is not None:
