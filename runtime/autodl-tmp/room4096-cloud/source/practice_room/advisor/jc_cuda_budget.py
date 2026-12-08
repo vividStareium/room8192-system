@@ -29,6 +29,38 @@ def _env_int(name, default, *, minimum=1):
 
 
 @dataclass(frozen=True)
+class CompileConfig:
+    enabled: bool
+    mode: str
+    backend: str
+    buckets: tuple[int, ...]
+    max_variants: int
+
+
+def resolve_compile_config(environ=None):
+    env = os.environ if environ is None else environ
+    enabled = env.get("UMA_PPO_TORCH_COMPILE", "0").strip().lower() in ("1", "true", "on")
+    mode = env.get("UMA_PPO_TORCH_COMPILE_MODE", "default").strip()
+    if mode != "default":
+        raise ValueError('UMA_PPO_TORCH_COMPILE_MODE must be "default" (CUDA Graphs are disabled)')
+    max_variants = int(env.get("UMA_PPO_TORCH_COMPILE_MAX_VARIANTS", "4"))
+    if not 1 <= max_variants <= 16:
+        raise ValueError("UMA_PPO_TORCH_COMPILE_MAX_VARIANTS must be in 1..16")
+    raw_buckets = env.get("UMA_PPO_TORCH_COMPILE_BUCKETS")
+    if raw_buckets is None:
+        buckets = (16, 64, 256, 1024)[:max_variants]
+    else:
+        try:
+            buckets = tuple(sorted({int(value) for value in raw_buckets.split(",")}))
+        except ValueError as error:
+            raise ValueError("UMA_PPO_TORCH_COMPILE_BUCKETS must contain positive integers") from error
+        if buckets[0] < 1 or len(buckets) > max_variants:
+            raise ValueError("UMA_PPO_TORCH_COMPILE_BUCKETS must be positive and fit the variant limit")
+    backend = env.get("UMA_PPO_TORCH_COMPILE_BACKEND", "inductor").strip() or "inductor"
+    return CompileConfig(enabled, mode, backend, buckets, max_variants)
+
+
+@dataclass(frozen=True)
 class PinnedTransferConfig:
     enabled: bool
     chunk_bytes: int
@@ -241,6 +273,10 @@ class CudaMemoryBudget:
         memory = self.snapshot()
         if memory.committed + extra_bytes > min(self.absolute, memory.total):
             raise MemoryError("CUDA PPO exceeds the absolute VRAM budget")
+
+    def compile_has_headroom(self, extra_bytes):
+        memory = self.snapshot()
+        return memory.committed + extra_bytes <= min(self.target, memory.total)
 
     def admit_option_budget(self, requested_options, largest_decision, *, hidden_size,
                             decision_rows, dtype_bytes=4, width_factor=16, extra_bytes=0):

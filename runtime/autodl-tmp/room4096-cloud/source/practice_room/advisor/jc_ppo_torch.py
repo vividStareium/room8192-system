@@ -9,7 +9,9 @@ DirectML warnings (including operator CPU fallback) abort the update.
 
 from contextlib import ExitStack, contextmanager, nullcontext
 from dataclasses import dataclass
+from functools import partial
 import importlib
+import inspect
 from itertools import groupby
 import math
 import os
@@ -215,14 +217,155 @@ def _first_projection(torch, params, pack, card_route=None, *, card_idx=None, ge
     return projection
 
 
-def _residual_trunk(torch, params, depth, hidden, gemm=_matmul):
-    for index in range(1, depth):
-        projected = gemm(hidden, params[f"residual_{index}_w"])
-        right = params.get(f"residual_{index}_right")
+def _residual_weights(params, depth):
+    return tuple((params[f"residual_{index}_w"], params.get(f"residual_{index}_right"),
+                  params[f"residual_{index}_b"]) for index in range(1, depth))
+
+
+def _residual_blocks(hidden, *layers, torch, gemm):
+    for weight, right, bias in layers:
+        projected = gemm(hidden, weight)
         if right is not None:
             projected = gemm(projected, right)
-        hidden = hidden + torch.tanh(projected + params[f"residual_{index}_b"])
+        hidden = hidden + torch.tanh(projected + bias)
     return hidden
+
+
+def _residual_trunk(torch, params, depth, hidden, gemm=_matmul):
+    return _residual_blocks(hidden, *_residual_weights(params, depth), torch=torch, gemm=gemm)
+
+
+def _critic_mlp(critic_input, residual, bias, *, torch, gemm):
+    state = torch.tanh(critic_input)
+    if residual is not None:
+        state = state + torch.tanh(gemm(state, residual) + bias)
+    return state
+
+
+def _compile_oom(torch, error):
+    # BackendCompilerFailed can wrap the allocator's original exception.
+    seen = set()
+    while error is not None and id(error) not in seen:
+        if isinstance(error, torch.OutOfMemoryError):
+            return error
+        seen.add(id(error))
+        error = getattr(error, "inner_exception", None) or error.__cause__ or error.__context__
+    return None
+
+
+class _BucketedCompiledRunner:
+    """Own the two training-only compile caches for one PPO update."""
+
+    def __init__(self, torch, device, config, budget, gemm=_matmul):
+        self.torch = torch
+        self.device = device
+        self.config = config
+        self.budget = budget
+        self.functions = {
+            "trunk": partial(_residual_blocks, torch=torch, gemm=gemm),
+            "critic_mlp": partial(_critic_mlp, torch=torch, gemm=gemm),
+        }
+        self.wrappers = {}
+        self.variants = {name: set() for name in self.functions}
+        self.compiled_calls = self.eager_calls = 0
+        self.fallback_reason = None
+        self.disabled = not config.enabled
+        if config.enabled:
+            if device.type not in ("cpu", "cuda"):
+                self.disable("unsupported_device")
+            elif ("cudagraph" in config.backend.lower() or
+                  (device.type == "cuda" and config.backend not in ("inductor", "eager", "aot_eager"))):
+                self.disable("unsupported_backend")
+            elif not callable(getattr(torch, "compile", None)):
+                self.disable("compile_unavailable")
+
+    def disable(self, reason):
+        self.disabled = True
+        self.fallback_reason = reason
+
+    def _compile(self, fn):
+        options = {"triton.cudagraphs": False} if self.config.backend == "inductor" else None
+        kwargs = dict(mode=self.config.mode, backend=self.config.backend, dynamic=False,
+                      options=options, fullgraph=True)
+        parameters = inspect.signature(self.torch.compile).parameters
+        if "recompile_limit" in parameters:
+            kwargs["recompile_limit"] = self.config.max_variants
+        if "isolate_recompiles" in parameters:
+            kwargs["isolate_recompiles"] = True
+        try:
+            return self.torch.compile(fn, **kwargs)
+        except RuntimeError as error:
+            if options is None or "Either mode or options can be specified" not in str(error):
+                raise
+            # Some releases reject the two kwargs together. Inductor applies
+            # its default mode when mode is omitted and options are supplied.
+            del kwargs["mode"]
+            return self.torch.compile(fn, **kwargs)
+
+    def trunk(self, torch, params, depth, hidden, gemm):
+        layers = _residual_weights(params, depth)
+        return self.run("trunk", hidden, *layers, width_factor=4 + 8 * len(layers))
+
+    def critic(self, critic_input, residual, bias):
+        return self.run("critic_mlp", critic_input, residual, bias, width_factor=12)
+
+    def run(self, name, x, *weights, width_factor, row_inputs=()):
+        fn = self.functions[name]
+        inputs = (x, *row_inputs)
+        rows = x.shape[0]
+        if not self.disabled and rows:
+            bucket = next((size for size in self.config.buckets if size >= rows), None)
+            seen = self.variants[name]
+            if bucket is None:
+                self.fallback_reason = "bucket_overflow"
+            elif bucket not in seen and len(seen) >= self.config.max_variants:
+                self.fallback_reason = "variant_budget"
+            elif self.budget is not None and not self.budget.compile_has_headroom(
+                    width_factor * bucket * sum(t.numel() // rows * t.element_size() for t in inputs)):
+                self.fallback_reason = "vram_budget"
+            else:
+                compiling = name not in self.wrappers
+                try:
+                    if compiling:
+                        self.wrappers[name] = self._compile(fn)
+                    compiling = False
+                    padded = tuple(self.torch.nn.functional.pad(
+                        t, (0, 0) * (t.ndim - 1) + (0, bucket - rows)).contiguous()
+                        if bucket > rows else t.contiguous() for t in inputs)
+                    output = self.wrappers[name](*padded, *weights)[:rows]
+                except Exception as error:
+                    oom = _compile_oom(self.torch, error)
+                    if oom is not None:
+                        if oom is error:
+                            raise
+                        raise oom from error
+                    if isinstance(error, ValueError) and not compiling:
+                        raise
+                    self.disable(f"compile_error:{type(error).__name__}")
+                else:
+                    seen.add(bucket)
+                    self.compiled_calls += 1
+                    return output
+        self.eager_calls += 1
+        return fn(*inputs, *weights)
+
+    def close(self, *, empty_cache=True):
+        if self.wrappers:
+            self.wrappers.clear()
+            dynamo = getattr(self.torch, "_dynamo", None)
+            if dynamo is not None:
+                dynamo.reset()
+            if empty_cache and self.device.type == "cuda":
+                self.torch.cuda.empty_cache()
+
+    def telemetry(self):
+        config = self.config
+        return dict(enabled=config.enabled, active=bool(self.compiled_calls and not self.disabled),
+                    mode=config.mode, cudagraphs_disabled=True, backend=config.backend,
+                    buckets=list(config.buckets), max_variants=config.max_variants,
+                    compiled_variants={name: len(seen) for name, seen in self.variants.items()},
+                    compiled_calls=self.compiled_calls, eager_calls=self.eager_calls,
+                    fallback_reason=self.fallback_reason)
 
 
 def _forward(torch, params, depth, pack, card_route=None, *, card_idx=None, gemm=_matmul,
@@ -608,11 +751,15 @@ def _padded_candidates(torch, rows, widths, width):
     return torch.cat(blocks, dim=0)
 
 
-def _chunk_predictions(torch, params, chunk, loss_groups, tensor, depth, timing, fixed, gemm, trunk):
+def _chunk_predictions(torch, params, chunk, loss_groups, tensor, depth, timing, fixed, gemm, trunk,
+                       compiler=None):
     split_policy = "critic_global_w" in params
     shared_phases = deep._shared_phases(params)
     candidate_up = params.get("candidate_up")
     critic_residual = params.get("critic_residual_w")
+    critic_bias = params.get("critic_residual_b")
+    if compiler is not None and depth > 1:
+        trunk = compiler.trunk
     if timing is not None:
         forward_start = perf_counter_ns()
     all_steps = [step for _, _, group in chunk for step in group]
@@ -691,10 +838,10 @@ def _chunk_predictions(torch, params, chunk, loss_groups, tensor, depth, timing,
             critic_input = gemm(cards, params["critic_card_w"]) + params["critic_phase_b"][phase]
             if critic_context is not None:
                 critic_input = critic_input + critic_context
-            value_state = torch.tanh(critic_input)
-            if critic_residual is not None:
-                value_state = value_state + torch.tanh(
-                    gemm(value_state, critic_residual) + params["critic_residual_b"])
+            if compiler is None:
+                value_state = _critic_mlp(critic_input, critic_residual, critic_bias, torch=torch, gemm=gemm)
+            else:
+                value_state = compiler.critic(critic_input, critic_residual, critic_bias)
         if side is not None and phase in _CONTEXT_BRANCH:
             side_rows = _padded_candidates(torch, side[side_offset:side_offset + rows], widths, width)
             states = _context_hidden(torch, params, states, side_rows, _CONTEXT_BRANCH[phase],
@@ -706,10 +853,11 @@ def _chunk_predictions(torch, params, chunk, loss_groups, tensor, depth, timing,
 
 
 def _chunk_loss(torch, params, chunk, loss_groups, tensor, settings, depth, timing, fixed, gemm,
-                trunk, readout, step_count, actor_total, activity, ratios, loss_parts, critic_count, kl_rows):
+                trunk, readout, step_count, actor_total, activity, ratios, loss_parts, critic_count, kl_rows,
+                compiler=None):
     loss = None
     for phase, width, group, states, ids, mask, sizes, value_state, widths in _chunk_predictions(
-            torch, params, chunk, loss_groups, tensor, depth, timing, fixed, gemm, trunk):
+            torch, params, chunk, loss_groups, tensor, depth, timing, fixed, gemm, trunk, compiler):
         with readout():
             # DML supports matrix-matrix multiplication; avoid addmv.
             residual = (states @ params["heads"][phase][:, None]).squeeze(1)
@@ -723,8 +871,13 @@ def _chunk_loss(torch, params, chunk, loss_groups, tensor, settings, depth, timi
     return loss
 
 
+class _CompiledBackwardError(RuntimeError):
+    pass
+
+
 def _gradient_attempt(torch, params, steps, tensor, settings, depth, option_batch, timing, fixed,
-                      gemm, trunk, readout, batched_loss, padding_waste, ratios, scaler, loss_parts, kl_rows=None):
+                      gemm, trunk, readout, batched_loss, padding_waste, ratios, scaler, loss_parts,
+                      kl_rows=None, compiler=None):
     actor_total = max(sum(len(step.prior) > 1 for step in steps), 1)
     critic_count = core._critic_count(steps)
     activity = [[] for _ in core.KINDS]
@@ -732,16 +885,27 @@ def _gradient_attempt(torch, params, steps, tensor, settings, depth, option_batc
     directml = next(iter(params.values())).device.type == "privateuseone"
     for chunk, loss_groups in _microbatches(steps, option_batch, batched_loss, padding_waste, directml):
         forward_start = perf_counter_ns() if timing is not None else 0
+        compiled_before = compiler.compiled_calls if compiler is not None else 0
         loss = _chunk_loss(torch, params, chunk, loss_groups, tensor, settings, depth, timing, fixed,
                            gemm, trunk, readout, len(steps), actor_total, activity, ratios, loss_parts,
-                           critic_count, kl_rows)
+                           critic_count, kl_rows, compiler)
         finite.append(torch.isfinite(loss.detach()).to(dtype=loss.dtype))
         if timing is not None:
             backward_start = _record_phase(timing, "forward_loss_host_ns", forward_start)
         # Backprop uses saved AMP operands for wide GEMMs. Keep FP32 readout
         # derivatives on IEEE math as well.
         with readout():
-            (loss if scaler is None else scaler.scale(loss)).backward()
+            try:
+                (loss if scaler is None else scaler.scale(loss)).backward()
+            except (RuntimeError, ImportError, OSError, TypeError) as error:
+                if compiler is None or compiler.compiled_calls == compiled_before:
+                    raise
+                oom = _compile_oom(torch, error)
+                if oom is error:
+                    raise
+                if oom is not None:
+                    raise oom from error
+                raise _CompiledBackwardError(type(error).__name__) from error
         del loss
         if timing is not None:
             _record_phase(timing, "backward_host_ns", backward_start)
@@ -770,7 +934,7 @@ def _option_budget(budget, params, steps, depth, option_batch, extra_bytes):
 def _gradients(torch, params, steps, tensor, settings, depth, option_batch, timing=None, *,
                fixed=None, budget=None, extra_bytes=0, gemm=_matmul, trunk=_residual_trunk,
                readout=nullcontext, batched_loss=None, padding_waste=0.35, ratio_report=None,
-               scaler=None, loss_parts=None, kl=None):
+               scaler=None, loss_parts=None, kl=None, compiler=None):
     """Accumulate the entire logical minibatch before advancing any Adam clock."""
     device = next(iter(params.values())).device
     if batched_loss is None:
@@ -786,20 +950,38 @@ def _gradients(torch, params, steps, tensor, settings, depth, option_batch, timi
         kl_rows = [] if kl is not None else None
         attempt_losses = [] if loss_parts is not None else None
         attempt_timing = timing.copy() if timing is not None else None
+        activity = finite = None
+        smaller = working_options
+        release_compile = False
+        clear_cache = budget is not None
         try:
             activity, finite = _gradient_attempt(
                 torch, params, steps, tensor, settings, depth, working_options, attempt_timing, fixed,
-                gemm, trunk, readout, batched_loss, padding_waste, ratios, scaler, attempt_losses, kl_rows)
-        except torch.OutOfMemoryError:
-            if budget is None:
-                raise
-            smaller = budget.shrink_on_oom(working_options, max(len(step.prior) for step in steps))
-            if smaller == working_options:
-                raise
-        else:
-            if ratio_report is not None:
-                ratio_report.update(_ratio_metrics(torch, ratios))
+                gemm, trunk, readout, batched_loss, padding_waste, ratios, scaler, attempt_losses, kl_rows,
+                compiler)
+            ratio_metrics = _ratio_metrics(torch, ratios) if ratios is not None else None
             active, finite_gradients = _gradient_flags(torch, params, tensor, activity, finite, attempt_timing, scaler)
+            if kl_rows:
+                count = sum(len(step.prior) > 1 for step in steps)
+                attempt_kl = (float(torch.stack(kl_rows).sum().item()) * count, count)
+        except torch.OutOfMemoryError:
+            release_compile = compiler is not None and (not compiler.disabled or bool(compiler.wrappers))
+            if budget is not None or release_compile:
+                current = working_options or sum(len(step.prior) for step in steps)
+                shrink = (budget if budget is not None else cuda_budget.CudaMemoryBudget).shrink_on_oom
+                smaller = shrink(current, max(len(step.prior) for step in steps))
+                if working_options is None and smaller == current:
+                    smaller = None
+            if smaller == working_options and not release_compile:
+                raise
+            if release_compile:
+                compiler.disable("oom")
+            clear_cache |= device.type == "cuda"
+        except _CompiledBackwardError as error:
+            compiler.disable(f"compile_error:{error}")
+            release_compile = True
+            clear_cache |= device.type == "cuda"
+        else:
             if finite_gradients:
                 break
             if scaler is None or scaler.get_scale() <= 1:
@@ -809,8 +991,10 @@ def _gradients(torch, params, steps, tensor, settings, depth, option_batch, timi
         # The failed attempt's traceback and graph have left scope.
         for weight in params.values():
             weight.grad = None
-        del ratios, attempt_losses, kl_rows
-        if budget is not None:
+        del ratios, attempt_losses, kl_rows, activity, finite
+        if release_compile:
+            compiler.close(empty_cache=False)
+        if clear_cache:
             torch.cuda.empty_cache()
         working_options = smaller
     if scaler is not None:
@@ -821,9 +1005,10 @@ def _gradients(torch, params, steps, tensor, settings, depth, option_batch, timi
         timing["minibatches"] += 1
     if loss_parts is not None:
         loss_parts.extend(attempt_losses)
+    if ratio_report is not None:
+        ratio_report.update(ratio_metrics)
     if kl_rows:
-        count = sum(len(step.prior) > 1 for step in steps)
-        kl[:] = (float(torch.stack(kl_rows).sum().item()) * count, count)
+        kl[:] = attempt_kl
     return active
 
 
@@ -1141,6 +1326,51 @@ def _adam_change(weight, grad, first, second, scratch, rate, time, chunk_size):
             param.addcdiv_(m, denom, value=-rate / bc1)
 
 
+def _foreach_adam_block(torch, block, rate, bc1, bc2):
+    ws, gs, ms, vs, denoms = zip(*block)
+    torch._foreach_mul_(ms, 0.9)
+    torch._foreach_add_(ms, gs, alpha=0.1)
+    torch._foreach_mul_(vs, 0.999)
+    torch._foreach_addcmul_(vs, gs, gs, value=0.001)
+    copy = getattr(torch, "_foreach_copy_", None)
+    if copy is None:
+        for denom, v in zip(denoms, vs):
+            denom.copy_(v)
+    else:
+        copy(denoms, vs)
+    torch._foreach_div_(denoms, bc2)
+    torch._foreach_sqrt_(denoms)
+    torch._foreach_add_(denoms, 1e-8)
+    torch._foreach_addcdiv_(ws, ms, denoms, value=-rate / bc1)
+
+
+def _adam_change_foreach(torch, items, scratch, rate, scratch_elements):
+    groups = {}
+    for weight, grad, first, second, time in items:
+        key = time, weight.dtype, weight.device
+        groups.setdefault(key, []).append((weight, grad, first, second))
+
+    for (time, _, _), group in groups.items():
+        bc1, bc2 = 1 - 0.9 ** time, 1 - 0.999 ** time
+        block = []
+        offset = 0
+        for arrays in group:
+            flats = tuple(array.view(-1) for array in arrays)
+            start, size = 0, flats[0].numel()
+            while start < size:
+                count = min(size - start, scratch_elements - offset)
+                end = start + count
+                block.append((*[flat[start:end] for flat in flats], scratch[offset:offset + count]))
+                start = end
+                offset += count
+                if offset == scratch_elements:
+                    _foreach_adam_block(torch, block, rate, bc1, bc2)
+                    block.clear()
+                    offset = 0
+        if block:
+            _foreach_adam_block(torch, block, rate, bc1, bc2)
+
+
 def _adam_scratch_elements(params):
     weight = next(iter(params.values()))
     cap = min(cuda_budget.ADAM_SCRATCH_MAX_MIB, cuda_budget._env_int(
@@ -1166,7 +1396,8 @@ def _clip_grad_norm(torch, params, stability):
 def _adam(torch, params, steps, tensor, *, seed, rate, epochs, batch_size, settings, depth,
           option_batch, timing=None, persist_adam=False, adam_state=None, fixed=None,
           budget=None, gemm=_matmul, trunk=_residual_trunk, readout=nullcontext, scaler=None,
-          amp_active=False, padding_waste=0.35, ratio_report=None, stability=None, parameter_tensor=None):
+          amp_active=False, padding_waste=0.35, ratio_report=None, stability=None, parameter_tensor=None,
+          compiler=None):
     # Explicit Torch Adam keeps core's 0.1/0.001 arithmetic, epsilon outside
     # sqrt(bias-corrected variance), and independent *active* head clocks.
     # A shared torch.optim.Adam head parameter would advance inactive rows.
@@ -1198,10 +1429,16 @@ def _adam(torch, params, steps, tensor, *, seed, rate, epochs, batch_size, setti
     rng = np.random.default_rng(seed)
     scratch = (sample.new_empty(scratch_elements)
                if steps and sample.device.type != "privateuseone" else None)
+    foreach_adam = (sample.device.type != "privateuseone" and
+                    os.environ.get("UMA_PPO_FOREACH_ADAM", "0").strip().lower() in ("1", "true", "on"))
+    items = []
 
     def change(name, row, time):
-        _adam_change(params[name][row], params[name].grad[row], first[name][row], second[name][row],
-                     scratch, rate, time, scratch_elements)
+        views = (params[name][row], params[name].grad[row], first[name][row], second[name][row])
+        if foreach_adam:
+            items.append((*views, time))
+        else:
+            _adam_change(*views, scratch, rate, time, scratch_elements)
 
     for _ in range(epochs):
         order = rng.permutation(len(steps))
@@ -1211,7 +1448,8 @@ def _adam(torch, params, steps, tensor, *, seed, rate, epochs, batch_size, setti
             active = _gradients(
                 torch, params, selection, tensor, settings, depth, option_batch, timing, fixed=fixed,
                 budget=budget, extra_bytes=weight_bytes * (1 + amp_active), gemm=gemm, trunk=trunk,
-                readout=readout, padding_waste=padding_waste, scaler=scaler, ratio_report=ratio_report, kl=kl)
+                readout=readout, padding_waste=padding_waste, scaler=scaler, ratio_report=ratio_report, kl=kl,
+                compiler=compiler)
             ratio_report = None
             # KL describes the policy before this Adam step. Skip the step
             # and its clocks once earlier steps have moved it too far.
@@ -1244,6 +1482,9 @@ def _adam(torch, params, steps, tensor, *, seed, rate, epochs, batch_size, setti
                             change(name, slice(None), obs_times[name])
                     else:
                         change(name, slice(None), iteration)
+                if foreach_adam:
+                    _adam_change_foreach(torch, items, scratch, rate, scratch_elements)
+                    items.clear()
             if timing is not None:
                 _record_phase(timing, "adam_host_dispatch_ns", adam_start)
             if stability is not None:
@@ -1443,6 +1684,7 @@ def update(model, episodes, *, device, gamma=1.0, gae_lambda=0.95, clip=0.2,
         raise ValueError("Live Room256 inputs are packed for the float32 accelerator")
     if persist_adam and (resolved.backend not in ("dml", "cuda") or resolved.dtype != "float32"):
         raise ValueError("persistent Room256 Adam requires a float32 GPU updater")
+    compile_config = cuda_budget.resolve_compile_config()
     torch = _torch()
     with _strict_backend(torch, resolved), torch.enable_grad(), ExitStack() as resources:
         native = _native_device(torch, resolved)
@@ -1463,7 +1705,11 @@ def update(model, episodes, *, device, gamma=1.0, gae_lambda=0.95, clip=0.2,
         if timing is not None:
             finish_phase("device_setup_host_ns", "device_setup")
         ratio_report = {}
-        with _cuda_precision(torch, native, amp, budget) as (gemm, readout):
+        with _cuda_precision(torch, native, amp, budget) as (gemm, readout), ExitStack() as compile_resources:
+            compiler = _BucketedCompiledRunner(torch, native, compile_config, budget, gemm)
+            if not compiler.disabled:
+                compile_resources.enter_context(_CUDA_POLICY_LOCK)
+                compile_resources.callback(compiler.close)
             weight_bytes = sum(weight.size * np.dtype(resolved.dtype).itemsize for weight in model.params.values())
             if budget is not None:
                 budget.require_capacity(4 * weight_bytes)
@@ -1481,13 +1727,10 @@ def update(model, episodes, *, device, gamma=1.0, gae_lambda=0.95, clip=0.2,
                 fixed = _RoomInputs(torch, steps, tensor, native, resolved.dtype, cuda_cache_bytes=cache_bytes)
                 if timing is not None:
                     _record_phase(timing, "minibatch_pack_upload_host_ns", pack_start)
-            trunk = _residual_trunk
-            if budget is not None and os.environ.get("UMA_TORCH_COMPILE") == "1":
-                trunk = torch.compile(trunk, dynamic=True)
             audit_call = None
             if audit_mode in ("hybrid", "gpu"):
                 gpu_audit = _gpu_audit(torch, params, audit, tensor, model.depth, option_batch,
-                                       fixed, budget, gemm, trunk, readout, amp, padding_waste)
+                                       fixed, budget, gemm, _residual_trunk, readout, amp, padding_waste)
                 if audit_mode == "gpu":
                     if not gpu_audit["passed"]:
                         raise ValueError(f"CUDA PPO audit drift: {gpu_audit}")
@@ -1511,14 +1754,15 @@ def update(model, episodes, *, device, gamma=1.0, gae_lambda=0.95, clip=0.2,
                 batch_size=batch_size, settings=dict(settings, aux_coef=resolved_aux, aux_fp32=aux_fp32),
                 depth=model.depth, option_batch=option_batch,
                 timing=timing, persist_adam=persist_adam, adam_state=adam_state, fixed=fixed, budget=budget,
-                gemm=gemm, trunk=trunk, readout=readout, scaler=scaler, amp_active=amp_active,
+                gemm=gemm, readout=readout, scaler=scaler, amp_active=amp_active,
                 padding_waste=padding_waste, ratio_report=ratio_report, stability=stability,
-                parameter_tensor=parameter_tensor)
+                parameter_tensor=parameter_tensor, compiler=compiler if compile_config.enabled else None)
             if audit_call is not None:
                 _CUDA_AUDIT_CALLS[native] = audit_call
             del fixed
             for name in params:
                 params[name].grad = None
+            del scaler
         if timing is not None:
             finish_phase("optimizer_total_host_ns", "dml_optimize", (
                 ("pack_upload", "minibatch_pack_upload_host_ns"),
@@ -1537,6 +1781,7 @@ def update(model, episodes, *, device, gamma=1.0, gae_lambda=0.95, clip=0.2,
         else:
             updated_heads = adam_result
         output = dict(_readback(params, np.dtype(np.float64), copy=True, transfers=transfers))
+        del params
     # No actor update means no change to that head, including float32 upload
     # rounding. Empty failed rollouts likewise preserve every original byte.
     output["heads"][~updated_heads] = model.params["heads"][~updated_heads]
@@ -1584,6 +1829,7 @@ def update(model, episodes, *, device, gamma=1.0, gae_lambda=0.95, clip=0.2,
         "old_policy_reused_steps": reused_steps,
         "audit_mode": audit_mode, "audit_cpu64_replayed": cpu64_audit, "audit_gpu": gpu_audit,
         "pre_update_ratio_check": ratio_report or _ratio_metrics(torch, []),
+        "torch_compile": compiler.telemetry(),
         "advantage_stats": advantage_stats, **stability.metrics(),
         "value_loss_type": options["value_loss_type"], "huber_delta": options["huber_delta"],
         "value_clip": options["value_clip"], "aux_coef": resolved_aux,
