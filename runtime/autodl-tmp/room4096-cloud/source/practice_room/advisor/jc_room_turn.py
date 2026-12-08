@@ -5,6 +5,7 @@ from dataclasses import asdict
 import optional_races
 
 from . import jc_coach, jc_coach_runner as jr, jc_deck_policy, jc_joint_v3_state as state
+from .jc_decision_cache import cached_legal_actions
 from .jc_visible_room import _identity
 
 
@@ -38,8 +39,9 @@ def _turn(ep, stop):
     return game
 
 
-def _optional_race_open(game):
-    return (7 in game.legal_actions() and not game.goal and not game.ura_stage
+def _optional_race_open(game, *, read_only=False):
+    legal = cached_legal_actions(game) if read_only else game.legal_actions()
+    return (7 in legal and not game.goal and not game.ura_stage
             and 1 <= game.turn <= 72
             and not any(record['turn'] == game.turn for record in game.race_results))
 
@@ -93,12 +95,12 @@ def expand(ep, stop, space, base_rows):
         return base_rows
     game = _turn(ep, stop)
     rows = {row['id']: row for row in base_rows}
-    legal = game.legal_actions()
+    legal = cached_legal_actions(game)
     optional = 7 in legal and not game.goal and not game.ura_stage and game.turn <= 72
     additions = {}
     if optional:
         additions[7] = []
-        if _optional_race_open(game):
+        if _optional_race_open(game, read_only=True):
             for race_id, race, gate in _race_choices(game):
                 detail = asdict(race) if race else dict(race_id=None)
                 detail.update(identity_status='catalogued' if race else 'unknown',

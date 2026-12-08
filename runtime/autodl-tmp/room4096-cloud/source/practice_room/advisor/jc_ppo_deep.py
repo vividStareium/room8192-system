@@ -9,6 +9,7 @@ from dataclasses import dataclass, replace
 import errno
 import hashlib
 import io
+from itertools import chain, groupby, starmap
 import json
 import math
 import os
@@ -24,6 +25,7 @@ import numpy as np
 
 from . import jc_joint_v3_model as v3
 from . import jc_ppo256 as ppo
+from .jc_decision_cache import _PANEL_PROJ_CACHE
 
 
 ARCHITECTURE = "deep1536"
@@ -307,6 +309,23 @@ def _visible_row(row, width):
     return row
 
 
+_VISIBLE_ITEM_STRUCT = struct.Struct(f"={_ITEM_DIM}d")
+
+
+def _pack_generated_items(rows):
+    # Fast conversion applies to the built-in float rows produced by the room.
+    # Give NumPy its original input for all other cases, including ragged rows
+    # and objects whose conversion can raise or have side effects.
+    if (type(rows) in (list, tuple)
+            and set(map(type, rows)) <= {list, tuple} and set(map(len, rows)) == {_ITEM_DIM}):
+        types = groupby(map(type, chain.from_iterable(rows)))
+        if next(types)[0] is float and next(types, None) is None:
+            items = np.empty((len(rows), _ITEM_DIM), dtype=np.float64)
+            memoryview(items).cast("B")[:] = b"".join(starmap(_VISIBLE_ITEM_STRUCT.pack, rows))
+            return items
+    return np.asarray(rows, dtype=np.float64)
+
+
 def _pack_visible(options, phase, *, room256_item_table=None, keep_indices=False, generated=False):
     markers = [o["visible_state"] for o in options if "visible_state" in o]
     if phase == _DECK_PHASE:
@@ -322,7 +341,12 @@ def _pack_visible(options, phase, *, room256_item_table=None, keep_indices=False
     try:
         if generated:
             global_row = np.asarray([state["global"]], dtype=np.float64)
-            items = np.asarray(state["items"], dtype=np.float64) if n else np.empty((0, _ITEM_DIM))
+            if not n:
+                items = np.empty((0, _ITEM_DIM))
+            elif _PANEL_PROJ_CACHE.get() is not None:
+                items = _pack_generated_items(state["items"])
+            else:
+                items = np.asarray(state["items"], dtype=np.float64)
             if global_row.shape != (1, _GLOBAL_DIM) or items.shape != (n, _ITEM_DIM):
                 raise ValueError("invalid generated visible_state shape")
         elif room256_item_table is None:

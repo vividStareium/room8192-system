@@ -11,6 +11,7 @@ from sys import getsizeof
 from threading import Lock
 import weakref
 
+from .jc_decision_cache import _ProjectedRows
 from .jc_visible_room import fact_rows, fact_rows_at, _emit_string_fact_row, _small_numeric_list
 
 
@@ -149,6 +150,27 @@ def _fingerprint(value):
     raise _UnsupportedFingerprint
 
 
+def _ordered_fingerprint(value):
+    """Use the same type tags, while preserving projected mapping order."""
+    kind = type(value)
+    if kind is int or kind is str or value is None:
+        return value
+    if kind is bool:
+        return (_BOOL, value)
+    if kind is float and isfinite(value):
+        return (_FLOAT, value, copysign(1., value) if value == 0. else None)
+    if kind is dict:
+        pairs = []
+        for key, child in value.items():
+            if type(key) is not str and type(key) is not int:
+                raise _UnsupportedFingerprint
+            pairs.append((key, _ordered_fingerprint(child)))
+        return (_MAP, *pairs)
+    if kind is list or kind is tuple:
+        return (_LIST if kind is list else _TUPLE, *map(_ordered_fingerprint, value))
+    raise _UnsupportedFingerprint
+
+
 def _cached_rows(cache, key, build, *args):
     rows = cache.get(key)
     if rows is None:
@@ -173,6 +195,15 @@ def fact_rows_cached(owner, section, value):
 
 
 def _sequence_rows(cache, namespace, section, value, path):
+    if type(value) is _ProjectedRows:
+        for i, (child, fingerprint) in enumerate(zip(value, value.fingerprints, strict=True)):
+            positions = (i,)
+            if fingerprint is None:
+                yield from fact_rows_at(section, child, path, positions)
+            else:
+                key = (namespace, 'elem', section, path, i, fingerprint)
+                yield from _cached_rows(cache, key, fact_rows_at, section, child, path, positions)
+        return
     if all(type(child) is str for child in value):
         for i, child in enumerate(value):
             yield _emit_string_fact_row(section, path, (i,), child)

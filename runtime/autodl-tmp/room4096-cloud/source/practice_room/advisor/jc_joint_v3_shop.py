@@ -8,6 +8,7 @@ from practice_room.japan_cup import jc_training_release, skills as mapping
 from practice_room.skills.catalog import purchase_quote
 
 from . import jc_coach, jc_coach_runner as jr, planning_runner
+from .jc_decision_cache import cached_skill_shop
 from .jc_joint_actions import _SHOP_BINS, _skill_counts
 
 
@@ -125,7 +126,7 @@ def purchase_options(game, kind, *, team_space, card_tokens):
 
 def _encode_options(game, kind, team_space, card_tokens, *, exit_action=None):
     catalog = jc_training_release.shop_catalog()
-    rows = sorted(game.skill_shop(), key=lambda row: row['name'])
+    rows = sorted(cached_skill_shop(game), key=lambda row: row['name'])
     affordable = []
     for row in rows:
         try:

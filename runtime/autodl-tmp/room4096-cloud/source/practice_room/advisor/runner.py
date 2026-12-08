@@ -8,6 +8,7 @@ from practice_room.events import legacy_dispatch
 from practice_room.policies.unified import medical_target
 from practice_room.unified_config import CURRENT_EPISODE_BEHAVIOR
 
+from .jc_decision_cache import cached_legal_actions
 from .rules import rule_action
 
 
@@ -27,7 +28,7 @@ def fork_game(game, future_seed=None):
 
 def optional_race(game):
     """The concrete optional race for action 7, or None outside that domain."""
-    if 7 not in game.legal_actions() or game.goal or game.ura_stage or _conflict(game) is not None:
+    if 7 not in cached_legal_actions(game) or game.goal or game.ura_stage or _conflict(game) is not None:
         return None
     eligible = optional_races.races_at(game.turn, game=game)
     return min(eligible, key=lambda r: r.race_id, default=None)
@@ -39,7 +40,7 @@ def _conflict(game):
 
 def legal_actions(game):
     """Only executable turn choices; race 7 always maps to a specific race if optional."""
-    legal = list(game.legal_actions())
+    legal = list(cached_legal_actions(game))
     if not legal or _conflict(game) is not None:
         return []
     if 7 in legal and not game.goal and not game.ura_stage and optional_race(game) is None:

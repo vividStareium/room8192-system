@@ -7,6 +7,8 @@ A zero preview mask means that the numeric forecast is unavailable.
 
 from practice_room.core import displayed, internal
 
+from .jc_decision_cache import cached_previews
+
 FEATURE_VERSION = 'island-six-visible-v1'
 
 _STATS = ('speed', 'stamina', 'power', 'guts', 'wisdom')
@@ -143,7 +145,7 @@ def encode(game):
     if not legal:
         return obs
 
-    previews = game.previews(cache=False) if any(a < 5 for a in legal) else ()
+    previews = cached_previews(game, cache=False) if any(a < 5 for a in legal) else ()
     for action in legal:
         features = [float(action == a) for a in range(11)]
         guests = 0

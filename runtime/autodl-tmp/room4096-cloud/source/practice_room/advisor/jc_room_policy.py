@@ -12,6 +12,7 @@ from practice_room.events import legacy_dispatch
 from . import jc_coach_runner as runner
 from . import jc_decision_features, jc_feature_expansion as _v2_exp, jc_joint_v3_model, jc_joint_v3_shop, jc_joint_v3_state
 from . import jc_ppo256, jc_visible_room, jc_visible_state
+from .jc_decision_cache import decision_read_scope, panel_projection_scope
 
 
 ARCHITECTURE = 'deep256_room256_trial'
@@ -34,7 +35,8 @@ def rollout_caches():
     score = jc_visible_room._rollout_score.set({})
     explanations = legacy_dispatch._rollout_explanations.set({})
     try:
-        yield
+        with panel_projection_scope():
+            yield
     finally:
         legacy_dispatch._rollout_explanations.reset(explanations)
         jc_visible_room._rollout_score.reset(score)
@@ -120,6 +122,11 @@ def _route(choice, kind):
 
 def options(ep, stop, space, *, room_policy=_EPISODE_ROOM_POLICY, _for_rollout=False):
     """Build the complete legal room set before adding its single visible payload."""
+    with decision_read_scope(ep.game):
+        return _read_options(ep, stop, space, room_policy, _for_rollout)
+
+
+def _read_options(ep, stop, space, room_policy, _for_rollout):
     single_event = _require_current(ep, stop)
     game, kind = ep.game, stop.kind
     if room_policy is _EPISODE_ROOM_POLICY:

@@ -7,6 +7,8 @@ from skill_prices import BWIKI_ROWS
 from practice_room.skills import evolution
 from practice_room.training import CLINIC_LAZY_IDENTITIES
 
+from .jc_decision_cache import cached_previews
+
 
 _EVOLUTION_FIELDS = ('original_id', 'target_id', 'kind', 'original_name', 'target_name',
                      'eligibility', 'identity_resolved', 'selectable', 'reasons')
@@ -51,7 +53,7 @@ def _training(game):
         return panel
 
     normal = []
-    for action, preview in enumerate(game.previews(cache=False)):
+    for action, preview in enumerate(cached_previews(game, cache=False)):
         rule = preview.get('laziness')
         if rule is not None:
             normal.append(dict(action=action, status=rule['status'],

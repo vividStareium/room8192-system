@@ -28,6 +28,9 @@ from practice_room.core import displayed, internal
 from practice_room.journal.codec import canonical_value_bytes, decode_value
 from practice_room.presentation.event_display import event_display
 
+from .jc_decision_cache import (
+    _PANEL_PROJ_CACHE, _ProjectedRows, cached_legal_actions, cached_previews, cached_skill_shop,
+)
 
 def require_room_deck(game):
     from .jc_deck_trial import LOCKED_CARD
@@ -189,7 +192,7 @@ def _previews(game, visible):
                 for cap, old, gain in zip(caps, game.stats, values)]
 
     normal = []
-    for i, p in enumerate(game.previews(cache=False)):
+    for i, p in enumerate(cached_previews(game, cache=False)):
         values = p['trainValue']
         normal.append(dict(action=i, gains=gains(values), skill=values[5], hp=p['trainVitalChange'],
                            fail=p['failRate'], pioneer=p['mj_trainPioneerPt'],
@@ -367,26 +370,38 @@ _RACE = ('turn', 'stage', 'key', 'race_id', 'name', 'rank', 'rank_source', 'part
 _REWARD = ('status', 'stat_each', 'stat_count', 'skill_points', 'selected_by',
            'source_conflict_status', 'reference_selection_note')
 _FANS = ('base', 'sample_estimate', 'status', 'exact_for_tw_evolution', 'missing', 'bonus_percent')
+_ENDING = ('event', 'status', 'rule', 'note', 'applied', 'sources', 'boundary_40')
 
 
-def _races(game, legal):
-    rows = []
-    for record in game.race_results[-500:]:
-        row = _fields(record, _RACE)
-        reward = record.get('reward') or {}
-        public_reward = _fields(reward, _REWARD)
-        for name in ('unresolved_sources', 'source_candidates'):
-            if name in reward:
-                public_reward[name] = {source: _fields(v, ('skill_points',)) if isinstance(v, Mapping) else v
-                                       for source, v in reward[name].items() if source in ('gamewith', 'game8')}
-        if isinstance(reward.get('calculation_inputs'), Mapping):
-            public_reward['calculation_inputs'] = _fields(reward['calculation_inputs'], (
-                'scope', 'base_stat_each', 'base_skill_points', 'card_race_bonus_percent',
-                'other_race_bonus_percent', 'rounding'))
-        row.update(reward=public_reward, fans=_fields(record.get('fans') or {}, _FANS))
-        if isinstance(record.get('unmodelled_rank_candidate'), Mapping):
-            row['unmodelled_rank_candidate'] = _fields(record['unmodelled_rank_candidate'], ('rank', 'source'))
-        rows.append(row)
+def _race_result(record):
+    row = _fields(record, _RACE)
+    reward = record.get('reward') or {}
+    public_reward = _fields(reward, _REWARD)
+    for name in ('unresolved_sources', 'source_candidates'):
+        if name in reward:
+            public_reward[name] = {source: _fields(v, ('skill_points',)) if isinstance(v, Mapping) else v
+                                   for source, v in reward[name].items() if source in ('gamewith', 'game8')}
+    if isinstance(reward.get('calculation_inputs'), Mapping):
+        public_reward['calculation_inputs'] = _fields(reward['calculation_inputs'], (
+            'scope', 'base_stat_each', 'base_skill_points', 'card_race_bonus_percent',
+            'other_race_bonus_percent', 'rounding'))
+    row.update(reward=public_reward, fans=_fields(record.get('fans') or {}, _FANS))
+    if isinstance(record.get('unmodelled_rank_candidate'), Mapping):
+        row['unmodelled_rank_candidate'] = _fields(record['unmodelled_rank_candidate'], ('rank', 'source'))
+    return row
+
+
+def _project_records(cache, prefix, records, build, borrow):
+    rows = (cache.project(prefix, record, build, borrow=borrow) for record in records)
+    return _ProjectedRows(rows) if borrow else [row for row in rows if row is not None]
+
+
+def _races(game, legal, *, _borrow=False):
+    cache = _PANEL_PROJ_CACHE.get()
+    if cache is None or not cache.max_bytes:
+        rows = [_race_result(record) for record in game.race_results[-500:]]
+    else:
+        rows = _project_records(cache, ('race_res',), game.race_results[-500:], _race_result, _borrow)
     optional = []
     if 7 in legal and not game.goal and not game.ura_stage and not game.final_shop and not game.done:
         for race in races_at(game.turn, game=game):
@@ -394,9 +409,15 @@ def _races(game, legal):
                                  required_fans=race.required_fans, estimated_fan_gate=(
                                      game.fans_estimate >= race.required_fans
                                      if game.fans_complete and race.required_fans is not None else None)))
-    return dict(goals=[_fields(r, _GOAL) for r in game.goal_results[-500:]], results=rows,
-                endings=[_fields(r, ('event', 'status', 'rule', 'note', 'applied', 'sources', 'boundary_40'))
-                         for r in game.ending_records[-500:]], optional=optional, ura_stage=game.ura_stage,
+    if cache is None or not cache.max_bytes:
+        goals = [_fields(record, _GOAL) for record in game.goal_results[-500:]]
+        endings = [_fields(record, _ENDING) for record in game.ending_records[-500:]]
+    else:
+        goals = _project_records(cache, ('race_goal',), game.goal_results[-500:],
+                                 lambda record: _fields(record, _GOAL), _borrow)
+        endings = _project_records(cache, ('race_end',), game.ending_records[-500:],
+                                   lambda record: _fields(record, _ENDING), _borrow)
+    return dict(goals=goals, results=rows, endings=endings, optional=optional, ura_stage=game.ura_stage,
                 race_conflict_source=game.race_conflict_source, ending_rule=game.ending_rule)
 
 
@@ -436,7 +457,7 @@ def _project_score(score):
 
 def _shop(game, pending):
     rows = []
-    for item in game.skill_shop():
+    for item in cached_skill_shop(game):
         row = _fields(item, ('name', 'hint', 'cost', 'prerequisite', 'prerequisite_met', 'learned',
                              'awakening_assumption', 'implied_by', 'source_note'))
         row['enabled'] = bool(not (game.done or pending or game.turn_in_progress or item['learned'])
@@ -446,16 +467,25 @@ def _shop(game, pending):
     return rows
 
 
-def _history(game, *, room=False):
-    settled = []
-    for item in game.event_outcomes:
-        row = _fields(item, ('event', 'title', 'kind', 'turn', 'status', 'choice', 'choice_id',
-                             'outcome', 'label', 'card_slot'))
-        for name in ('applied_effect', 'applied', 'actual_effect'):
-            if isinstance(item.get(name), Mapping):
-                row[name] = _effects(item[name], room=room)
-        if row:
-            settled.append(row)
+def _history_event(item, *, room):
+    row = _fields(item, ('event', 'title', 'kind', 'turn', 'status', 'choice', 'choice_id',
+                         'outcome', 'label', 'card_slot'))
+    for name in ('applied_effect', 'applied', 'actual_effect'):
+        if isinstance(item.get(name), Mapping):
+            row[name] = _effects(item[name], room=room)
+    return row or None
+
+
+def _history(game, *, room=False, _borrow=False):
+    cache = _PANEL_PROJ_CACHE.get()
+    if cache is None or not cache.max_bytes:
+        rows = (_history_event(item, room=room) for item in game.event_outcomes)
+        settled = [row for row in rows if row is not None]
+    else:
+        def project(item):
+            return _history_event(item, room=room)
+
+        settled = _project_records(cache, ('hist_ev', room), game.event_outcomes, project, _borrow)
     # _view_snapshot sends this exact window. renderCurrentLogs exposes every
     # entry, including the raw text when its translation is unavailable.
     return dict(events=settled, log=game.log[-80:])
@@ -641,7 +671,7 @@ def room_items(game, kind, *, room=False, room_draft=None, room_policy=None):
     from .jc_visible_panels import supplemental_panels
 
     visible = not game.pending_events
-    legal = game.legal_actions()
+    legal = cached_legal_actions(game)
     legacies = [dict(name=parent['name'], factors=[_fields(f, ('kind', 'name', 'stars'))
                     for f in parent['factors']]) for parent in game._runtime_value('LEGACIES', LEGACIES)]
     facility = dict(levels=game.facilities,
@@ -659,8 +689,9 @@ def room_items(game, kind, *, room=False, room_draft=None, room_policy=None):
         chain_stages=game.card_event_stages, conditions=sorted(game.conditions),
         outing=dict(unlocked=game.friend_unlocked, stage=game.outing_stage),
         parents=legacies, inheritance=[_fields(row, ('title', 'activated')) for row in game.inheritance_log],
-        facility=facility, event=_event(game, room=room) if not visible else None, races=_races(game, legal),
-        shop=_shop(game, not visible), history=_history(game, room=room), supplemental=supplemental_panels(game, kind))
+        facility=facility, event=_event(game, room=room) if not visible else None,
+        races=_races(game, legal, _borrow=True), shop=_shop(game, not visible),
+        history=_history(game, room=room, _borrow=True), supplemental=supplemental_panels(game, kind))
     if room:
         fields['facility']['draft'] = _draft(game, room_draft)
         fields['recent_steps'] = None if room_policy is None else _recent(room_policy, game.turn)
