@@ -20,9 +20,11 @@ held-out evaluation of the start checkpoint, never with another training batch.
 """
 
 import argparse
+import atexit
 from collections import Counter, deque
-from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor, as_completed
+from concurrent.futures import FIRST_COMPLETED, ProcessPoolExecutor, ThreadPoolExecutor, as_completed, wait
 from contextlib import contextmanager, nullcontext
+from contextvars import Context
 from dataclasses import dataclass, replace
 from functools import partial
 import gzip
@@ -32,6 +34,7 @@ import json
 import math
 from math import isfinite
 import multiprocessing
+from multiprocessing.util import Finalize
 import os
 import re
 from pathlib import Path
@@ -45,6 +48,8 @@ from time import perf_counter
 
 sys.dont_write_bytecode = True
 UPDATE_BLAS_ENV = 'UMA_PPO_UPDATE_BLAS_THREADS'
+WORKER_CONCURRENCY_ENV = 'ROOM256_WORKER_CONCURRENCY'
+PERSISTENT_WORKERS_ENV = 'UMA_PERSISTENT_WORKERS'
 BLAS_ENV = ('OPENBLAS_NUM_THREADS', 'OMP_NUM_THREADS', 'MKL_NUM_THREADS')
 SPAWN_ENV_LOCK = Lock()
 
@@ -271,6 +276,23 @@ def resolve_rollout_inference(update_info):
     requested_update = update_info.get('requested') if isinstance(update_info, dict) else None
     config = api.resolve_config(update_device=requested_update)
     return config, config.info()
+
+
+def resolve_worker_concurrency(environ=None):
+    env = os.environ if environ is None else environ
+    raw = str(env.get(WORKER_CONCURRENCY_ENV, '1')).strip()
+    try:
+        value = int(raw or '1')
+    except ValueError as exc:
+        raise ValueError(f'{WORKER_CONCURRENCY_ENV} must be an integer in 1..8') from exc
+    if not 1 <= value <= 8:
+        raise ValueError(f'{WORKER_CONCURRENCY_ENV} must be an integer in 1..8')
+    return value
+
+
+def persistent_workers_enabled(environ=None):
+    env = os.environ if environ is None else environ
+    return str(env.get(PERSISTENT_WORKERS_ENV, '0')).strip().lower() in ('1', 'true', 'on')
 
 
 def collect_timed(jobs, checkpoint, frozen, workers, output, timing, origin):
@@ -606,6 +628,8 @@ def worker_init(snapshot, new_card, expected_spaces, checkpoint, checksum, train
         client = ri.RolloutInferenceClient.attach(rollout_endpoint)
         train.require(client.checkpoint_sha == checksum, 'Rollout server checkpoint does not match this batch')
         ri.set_worker_client(client)
+        # ProcessPoolExecutor children can exit through multiprocessing finalization.
+        Finalize(client, client.close, exitpriority=10)
     else:
         ri = sys.modules.get('practice_room.advisor.jc_rollout_inference')
         if ri is not None:
@@ -969,10 +993,176 @@ def _worker_play(job, *, archive_timing, inputs=None, archive_raw=False):
     return row
 
 
+def worker_play_group(indexed_jobs, *, concurrency=1, expected_round_id=None, expected_checkpoint_sha=None):
+    global WORKER
+    rollout = sys.modules.get('practice_room.advisor.jc_rollout_inference')
+    client = rollout.active_client() if rollout is not None else None
+    if expected_checkpoint_sha is not None or expected_round_id is not None:
+        current, old, encoder, checksum = WORKER
+        train.require(client is not None and isinstance(encoder, deep_api().RoomInputEncoder)
+                      and encoder.architecture in train.ROOM_ARCHITECTURES,
+                      'Persistent rollout requires a compatible Room input encoder and pipe client')
+        round_id = client.round_id if expected_round_id is None else expected_round_id
+        checkpoint = checksum if expected_checkpoint_sha is None else expected_checkpoint_sha
+        if (client.round_id, client.checkpoint_sha) != (round_id, checkpoint):
+            client.rebind(round_id, checkpoint)
+        WORKER = current, old, encoder, checkpoint
+
+    def play(item):
+        index, job, options = item
+        with rollout.use_client(client) if client is not None else nullcontext():
+            return index, worker_play(job, **options)
+
+    if concurrency <= 1 or len(indexed_jobs) <= 1:
+        results = [Context().run(play, item) for item in indexed_jobs]
+    else:
+        with ThreadPoolExecutor(max_workers=min(concurrency, len(indexed_jobs))) as threads:
+            futures = [threads.submit(Context().run, play, item) for item in indexed_jobs]
+            results = [future.result() for future in futures]
+    return sorted(results, key=lambda item: item[0])
+
+
+class PersistentRolloutPool:
+    """Keep CPU workers attached while swapping the owner's rollout engine."""
+
+    def __init__(self):
+        self.server = None
+        self.executor = None
+        self._signature = None
+        self._setup = None
+        self._round_id = 0
+        self._round_open = False
+        self._closed = False
+        self.healthy = True
+        atexit.register(self.close)
+
+    def configure(self, initargs, *, worker_count, worker_concurrency, mp_context):
+        # Checkpoint paths and hashes change each round. Everything the worker
+        # loads into its read-only environment must retain the same identity.
+        snapshot, new_card, spaces_sha256, _, _, release, sources, architecture, head_to_head, _ = initargs
+        key = train.digest(train.wire((architecture, snapshot, new_card, spaces_sha256, release,
+                                       sorted(sources.items()), head_to_head,
+                                       worker_count, worker_concurrency)))
+        if self._signature is not None and key != self._signature:
+            raise RuntimeError('Incompatible persistent rollout worker configuration')
+        if self._signature is None:
+            self._signature = key
+            self._setup = (initargs, worker_count, worker_concurrency, mp_context)
+
+    @property
+    def next_round_id(self):
+        return self._round_id + 1
+
+    def begin_round(self, model, rollout_config, *, checkpoint_sha, round_id):
+        try:
+            if self._closed or not self.healthy or self._round_open or self._setup is None:
+                raise RuntimeError('Persistent rollout pool must be configured, healthy and between rounds')
+            train.require(round_id > self._round_id, 'Persistent rollout round_id must increase')
+            initargs, workers, concurrency, mp_context = self._setup
+            if self.server is None:
+                train.require(checkpoint_sha == initargs[4], 'Persistent rollout initializer checkpoint mismatch')
+                self.server = rollout_inference_api().BatchedRolloutServer(
+                    model, rollout_config, max_workers=workers, checkpoint_sha=checkpoint_sha, mp_context=mp_context,
+                    worker_concurrency=concurrency, round_id=round_id)
+                self.server.start()
+                self.executor = ProcessPoolExecutor(max_workers=workers, mp_context=mp_context,
+                                                    initializer=worker_init,
+                                                    initargs=(*initargs, self.server.worker_endpoint()))
+            else:
+                self.server.activate_round(model, rollout_config, checkpoint_sha=checkpoint_sha, round_id=round_id)
+            self._round_id = round_id
+            self._round_open = True
+            return self.server, self.executor, round_id
+        except BaseException:
+            self.abort()
+            raise
+
+    def end_round(self):
+        if not self._round_open:
+            return
+        try:
+            self.server.release_engine()
+            self._round_open = False
+        except BaseException:
+            self.abort()
+            raise
+
+    def abort(self):
+        self.healthy = False
+        self.close()
+
+    def close(self):
+        if self._closed:
+            return
+        self._closed = True
+        atexit.unregister(self.close)
+        try:
+            if self.executor is not None:
+                self.executor.shutdown(wait=True, cancel_futures=True)
+        finally:
+            if self.server is not None:
+                self.server.close()
+            self._round_open = False
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, exc_type, *_exc):
+        if exc_type is not None:
+            self.abort()
+        else:
+            self.close()
+
+
+def _grouped_rollout_results(executor, indexed_jobs, *, workers, concurrency, binding, on_complete):
+    # Keep enough waves queued to refill a worker, while putting a bound on
+    # completed archive payloads waiting behind a slow writer.
+    width = min(concurrency, max(1, len(indexed_jobs) // workers))
+    groups = iter(indexed_jobs[i:i + width] for i in range(0, len(indexed_jobs), width))
+    pending = set()
+
+    def submit_one():
+        group = next(groups, None)
+        if group is not None:
+            future = executor.submit(worker_play_group, group, concurrency=concurrency, **binding)
+            if on_complete is not None:
+                future.add_done_callback(partial(on_complete, count=len(group)))
+            pending.add(future)
+
+    with single_thread_spawn_environment():
+        for _ in range(2 * workers):
+            submit_one()
+    while pending:
+        done, pending = wait(pending, return_when=FIRST_COMPLETED)
+        while done:
+            yield from done.pop().result()
+            submit_one()
+
+
 def collect(jobs, checkpoint, frozen, workers, output, *, head_to_head=False, phase_timing=None,
             _keep_room256_indices=False, _reuse_room256_inputs=False,
             _rollout_config=None, _rollout_model=None, _allow_batched_rollout=True,
-            _resident_parameter_sha=None, _async_archive=None):
+            _resident_parameter_sha=None, _async_archive=None,
+            _worker_concurrency: int | None = None, _persistent_pool=None):
+    try:
+        concurrency = resolve_worker_concurrency() if _worker_concurrency is None else _worker_concurrency
+        if type(concurrency) is not int or not 1 <= concurrency <= 8:
+            raise ValueError('Worker concurrency must be an integer in 1..8')
+        return _collect(jobs, checkpoint, frozen, workers, output, concurrency=concurrency,
+                        persistent_pool=_persistent_pool, head_to_head=head_to_head, phase_timing=phase_timing,
+                        keep_room256_indices=_keep_room256_indices, reuse_room256_inputs=_reuse_room256_inputs,
+                        rollout_config=_rollout_config, rollout_model=_rollout_model,
+                        allow_batched_rollout=_allow_batched_rollout, resident_parameter_sha=_resident_parameter_sha,
+                        async_archive=_async_archive)
+    except BaseException:
+        if _persistent_pool is not None:
+            _persistent_pool.abort()
+        raise
+
+
+def _collect(jobs, checkpoint, frozen, workers, output, *, concurrency, persistent_pool,
+             head_to_head, phase_timing, keep_room256_indices, reuse_room256_inputs,
+             rollout_config, rollout_model, allow_batched_rollout, resident_parameter_sha, async_archive):
     from practice_room.japan_cup import jc_training_release
     release = frozen.get('training_release')
     release_binding = jc_training_release.worker_binding(release)
@@ -987,38 +1177,50 @@ def collect(jobs, checkpoint, frozen, workers, output, *, head_to_head=False, ph
         name = source.relative_to(ROOT).as_posix()
         # Honor a caller's source pin and otherwise freeze the exact helper loaded for this collection.
         sources = {name: train.file_sha(source), **sources}
-    checksum = checkpoint_sha(checkpoint) if _resident_parameter_sha is None else _resident_parameter_sha
+    checksum = checkpoint_sha(checkpoint) if resident_parameter_sha is None else resident_parameter_sha
     started = perf_counter()
     architecture = frozen.get('architecture')
     worker_count = min(workers, len(jobs))
     mp_ctx = multiprocessing.get_context('spawn')
 
     active_rollout = None
-    if _allow_batched_rollout and jobs:
-        if _rollout_config is not None:
-            active_rollout = _rollout_config if _rollout_config.enabled else None
+    if allow_batched_rollout and jobs:
+        if rollout_config is not None:
+            active_rollout = rollout_config if rollout_config.enabled else None
         else:
             update_spec = (frozen.get('update_device') or {}).get('requested')
             resolved = rollout_inference_api().resolve_config(update_device=update_spec)
             active_rollout = resolved if resolved.enabled else None
 
-    if _resident_parameter_sha is not None:
-        train.require(active_rollout is not None and _rollout_model is not None
+    if resident_parameter_sha is not None:
+        train.require(active_rollout is not None and rollout_model is not None
                       and architecture in train.ROOM_ARCHITECTURES,
                       'Fileless rollout requires the resident Room model and GPU inference')
     rollout_server = None
-    if active_rollout is not None:
-        server_model = _rollout_model if _rollout_model is not None else load_checkpoint(checkpoint, architecture)
-        if architecture in train.ROOM_ARCHITECTURES:
-            train.require(server_model.architecture == architecture, 'Rollout server architecture mismatch')
-        if _resident_parameter_sha is None:
-            train.require(checkpoint_sha(checkpoint) == checksum, 'Frozen checkpoint changed before rollout server start')
-        rollout_server = rollout_inference_api().BatchedRolloutServer(
-            server_model, active_rollout, max_workers=worker_count,
-            checkpoint_sha=checksum, mp_context=mp_ctx)
-
+    persistent_executor = None
+    binding = {}
     initargs = (frozen['snapshot'], frozen['new_card'], frozen['spaces_sha256'], checkpoint,
                 checksum, release, sources, architecture, head_to_head, release_binding)
+    if persistent_pool is not None:
+        train.require(active_rollout is not None and architecture in train.ROOM_ARCHITECTURES,
+                      'Persistent workers require batched Room rollout')
+    if active_rollout is not None:
+        server_model = rollout_model if rollout_model is not None else load_checkpoint(checkpoint, architecture)
+        if architecture in train.ROOM_ARCHITECTURES:
+            train.require(server_model.architecture == architecture, 'Rollout server architecture mismatch')
+        if resident_parameter_sha is None:
+            train.require(checkpoint_sha(checkpoint) == checksum, 'Frozen checkpoint changed before rollout server start')
+        if persistent_pool is None:
+            rollout_server = rollout_inference_api().BatchedRolloutServer(
+                server_model, active_rollout, max_workers=worker_count,
+                checkpoint_sha=checksum, mp_context=mp_ctx, worker_concurrency=concurrency)
+        else:
+            persistent_pool.configure(initargs, worker_count=worker_count, worker_concurrency=concurrency,
+                                      mp_context=mp_ctx)
+            rollout_server, persistent_executor, round_id = persistent_pool.begin_round(
+                server_model, active_rollout, checkpoint_sha=checksum, round_id=persistent_pool.next_round_id)
+            binding = dict(expected_round_id=round_id, expected_checkpoint_sha=checksum)
+
     archive_seconds = 0.0
     archive_bytes = 0
     # An unlabelled NPZ can discover Room256 when the worker loads it.
@@ -1027,48 +1229,54 @@ def collect(jobs, checkpoint, frozen, workers, output, *, head_to_head=False, ph
     timed_rollout = completion_order and phase_timing is not None
     encode_times = []
     completion_times = []
-    if isinstance(_async_archive, AsyncArchiveConfig):
-        archive_config = _async_archive
+    if isinstance(async_archive, AsyncArchiveConfig):
+        archive_config = async_archive
     else:
         archive_config = resolve_async_archive_config()
-        if _async_archive is not None:
-            archive_config = replace(archive_config, enabled=bool(_async_archive))
+        if async_archive is not None:
+            archive_config = replace(archive_config, enabled=bool(async_archive))
     archive_raw = archive_config.enabled and archive_config.compress
 
-    def record_completion(_future):
-        completion_times.append(perf_counter())
+    def record_completion(_future, *, count=1):
+        completion_times.extend([perf_counter()] * count)
 
     entries = [None] * len(jobs)
     rows = [None] * len(jobs)
-    server_ctx = rollout_server if rollout_server is not None else nullcontext()
+    server_ctx = rollout_server if rollout_server is not None and persistent_pool is None else nullcontext()
     archive_ctx = (AsyncArchiveWriter(archive_config.max_workers, archive_config.max_queue, archive_config.max_bytes)
                    if archive_config.enabled else nullcontext())
     with archive_ctx as archive_writer, server_ctx as active_server:
         pool_initargs = (*initargs, active_server.worker_endpoint()) if active_server is not None else initargs
-        with ProcessPoolExecutor(max_workers=worker_count,
-                                 mp_context=mp_ctx,
-                                 initializer=worker_init, initargs=pool_initargs) as executor:
-            # Keep the override in place for eager spawn and restore before waiting.
-            with single_thread_spawn_environment():
-                if completion_order:
-                    pending = {}
-                    worker_options = {'archive_timing': True} if timed_rollout else {}
-                    if archive_raw:
-                        worker_options['archive_raw'] = True
+        executor_ctx = (nullcontext(persistent_executor) if persistent_executor is not None else
+                        ProcessPoolExecutor(max_workers=worker_count, mp_context=mp_ctx,
+                                            initializer=worker_init, initargs=pool_initargs))
+        with executor_ctx as executor:
+            worker_options = {'archive_timing': True} if timed_rollout else {}
+            if archive_raw:
+                worker_options['archive_raw'] = True
+            if concurrency > 1 or persistent_executor is not None:
+                indexed = [(index, job, dict(worker_options, prepare_ppo=True)
+                            if reuse_room256_inputs and index != 0 else worker_options)
+                           for index, job in enumerate(jobs)]
+                results = _grouped_rollout_results(executor, indexed, workers=worker_count, concurrency=concurrency,
+                                                   binding=binding,
+                                                   on_complete=record_completion if timed_rollout else None)
+            elif completion_order:
+                pending = {}
+                with single_thread_spawn_environment():
                     for index, job in enumerate(jobs):
-                        # One full episode per batch retains independent CPU64 replay.
                         options = (dict(worker_options, prepare_ppo=True)
-                                   if _reuse_room256_inputs and index != 0 else worker_options)
+                                   if reuse_room256_inputs and index != 0 else worker_options)
                         future = executor.submit(worker_play, job, **options)
                         if timed_rollout:
                             future.add_done_callback(record_completion)
                         pending[future] = index
-                else:
-                    play = partial(worker_play, archive_raw=True) if archive_raw else worker_play
-                    results = enumerate(executor.map(play, jobs))
-            if completion_order:
                 # Drop completed futures so their result bytes do not accumulate in the parent.
                 results = ((pending.pop(future), future.result()) for future in as_completed(pending))
+            else:
+                play = partial(worker_play, archive_raw=True) if archive_raw else worker_play
+                with single_thread_spawn_environment():
+                    results = enumerate(executor.map(play, jobs))
             for completed, (index, payload) in enumerate(results, 1):
                 archive_started = perf_counter()
                 path = output / f'episode-{index:04d}.json.gz'
@@ -1129,13 +1337,15 @@ def collect(jobs, checkpoint, frozen, workers, output, *, head_to_head=False, ph
                     archive_seconds += perf_counter() - archive_started
                 trace = row['trace']
                 if prepared_row is None:
-                    if room_archive and _keep_room256_indices and trace and _ROOM256_ITEM_ROWS in trace[-1]:
+                    if room_archive and keep_room256_indices and trace and _ROOM256_ITEM_ROWS in trace[-1]:
                         row['trace'] = core._Room256Trace(trace, trace[-1].pop(_ROOM256_ITEM_ROWS))
                     else:
                         _restore_room256_trace(trace)
                 rows[index] = row
                 print(f'{output.name}: {completed}/{len(jobs)} {row["job"]["group"]} '
                       f'{row["terminal"]["status"]} {row["player_seconds"]:.1f}s', flush=True)
+        if persistent_pool is not None:
+            persistent_pool.end_round()
         if archive_writer is not None:
             for index, (sha, size, seconds) in archive_writer.drain().items():
                 entries[index].update(sha256=sha, archive_bytes=size, archive_seconds=seconds)
@@ -1144,8 +1354,9 @@ def collect(jobs, checkpoint, frozen, workers, output, *, head_to_head=False, ph
     rollout_telemetry = None
     if rollout_server is not None:
         rollout_telemetry = rollout_server.telemetry()
-        train.require(rollout_telemetry['cpu_fallback'] is False
-                      and rollout_telemetry['clean_shutdown'] is True,
+        finished = (rollout_telemetry['round_drained'] and rollout_telemetry['engine_released']
+                    if persistent_pool is not None else rollout_telemetry['clean_shutdown'])
+        train.require(rollout_telemetry['cpu_fallback'] is False and finished,
                       'Batched rollout inference did not complete cleanly on its resolved device')
         train.require(rollout_telemetry['errors'] == 0,
                       'Batched rollout inference rejected one or more requests')
@@ -1163,7 +1374,7 @@ def collect(jobs, checkpoint, frozen, workers, output, *, head_to_head=False, ph
               f'max {rollout_telemetry["max_batch_decisions"]} dec / {rollout_telemetry["max_batch_options"]} opts, '
               f'multi_ep={rollout_telemetry["multi_episode_batches"]}, '
               f'fwd={rollout_telemetry["server_forward_seconds"]:.3f}s)', flush=True)
-    if _resident_parameter_sha is None:
+    if resident_parameter_sha is None:
         train.require(checkpoint_sha(checkpoint) == checksum, 'Checkpoint changed during rollout')
     manifest = dict(directory=output.name, checkpoint_sha256=checksum, episodes=entries,
                     workers=worker_count,
@@ -1436,7 +1647,7 @@ class ResidentBatch:
         return parent_path, parent_sha
 
 
-def run(args, *, resident=None, score_resident_rollout=None):
+def run(args, *, resident=None, score_resident_rollout=None, persistent_pool=None):
     preflight_started = perf_counter()
     update_blas = update_blas_configuration(args)
     # Preflight before reading weights or creating a run. Missing both means old v2.
@@ -1692,6 +1903,9 @@ def run(args, *, resident=None, score_resident_rollout=None):
     resident_result = None
     score_executor = None
     validation_executor = validation_future = None
+    owns_pool = persistent_pool is None and room and rollout_config.enabled and persistent_workers_enabled()
+    if owns_pool:
+        persistent_pool = PersistentRolloutPool()
     try:
         for batch in range(args.batches):
             folder = output / f'batch-{batch + 1:04d}'
@@ -1705,6 +1919,8 @@ def run(args, *, resident=None, score_resident_rollout=None):
             if accepts_timing_keyword(collect, '_rollout_config'):
                 collect_options['_rollout_config'] = rollout_config
                 collect_options['_rollout_model'] = model
+            if persistent_pool is not None:
+                collect_options['_persistent_pool'] = persistent_pool
             if resident is not None:
                 collect_options['_resident_parameter_sha'] = original_parameter_sha
             if room:
@@ -1958,11 +2174,15 @@ def run(args, *, resident=None, score_resident_rollout=None):
                       total_parameter_delta=total_delta)
         report['status'] = 'completed'
     except BaseException as exc:
+        if persistent_pool is not None:
+            persistent_pool.abort()
         report.update(status='failed', error=f'{type(exc).__name__}: {exc}',
                       continuation='Use the last completed batch checkpoint as --checkpoint in a NEW output directory; '
                                    'failed rollout logs are diagnostic, not reusable on-policy samples.')
         raise
     finally:
+        if owns_pool:
+            persistent_pool.close()
         if score_executor is not None:
             score_executor.shutdown(wait=True, cancel_futures=True)
         if validation_executor is not None:

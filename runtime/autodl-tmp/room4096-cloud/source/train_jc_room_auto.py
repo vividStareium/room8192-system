@@ -1025,7 +1025,7 @@ def trainer_command(config, pending, output):
     return command
 
 
-def trainer_child(argv, *, resident=None):
+def trainer_child(argv, *, resident=None, persistent_pool=None):
     parser = argparse.ArgumentParser(add_help=False, allow_abbrev=False, argument_default=argparse.SUPPRESS)
     parser.add_argument('--_parent-pid', dest='_parent_pid', type=int)
     for key in PPO_LIMITS:
@@ -1049,7 +1049,8 @@ def trainer_child(argv, *, resident=None):
     args = fine.arguments(trainer_args)
     if resident is None:
         return fine.run(args)
-    return fine.run(args, resident=resident, score_resident_rollout=preferred_training_score)
+    options = {'persistent_pool': persistent_pool} if persistent_pool is not None else {}
+    return fine.run(args, resident=resident, score_resident_rollout=preferred_training_score, **options)
 
 
 def rollout_model_identity(report, frozen):
@@ -1155,7 +1156,9 @@ def verify_training(config, pending, output):
     if uses_gpu_rollout(config):
         telemetry = manifest.get('rollout_inference', {})
         require(telemetry.get('device') == collection_device and
-                telemetry.get('clean_shutdown') is True and telemetry.get('errors') == 0 and
+                (telemetry.get('clean_shutdown') is True or
+                 (telemetry.get('round_drained') is True and telemetry.get('engine_released') is True)) and
+                telemetry.get('errors') == 0 and
                 telemetry.get('total_requests', 0) > 0,
                 'Missing successful CUDA rollout inference evidence')
     for index, entry in enumerate(manifest['episodes']):
@@ -2647,6 +2650,16 @@ def commit_resident_round(root, state, batch, number, seed, timing, disks, point
 
 
 def run_resident_rounds(root, state, limit, minutes):
+    import finetune_jc_ppo256 as fine
+
+    if fine.persistent_workers_enabled():
+        with fine.PersistentRolloutPool() as pool:
+            return _run_resident_rounds(root, state, limit, minutes, persistent_pool=pool)
+    return _run_resident_rounds(root, state, limit, minutes)
+
+
+def _run_resident_rounds(root, state, limit, minutes, *, persistent_pool=None):
+    trainer_options = {'persistent_pool': persistent_pool} if persistent_pool is not None else {}
     config = state['config']
     validate_plan(config)
     require(IS_LINUX and uses_gpu_rollout(config) and uses_training_preferred(config)
@@ -2731,7 +2744,8 @@ def run_resident_rounds(root, state, limit, minutes):
                               f'with {config["workers"]} rollout workers (resident CUDA)', flush=True)
                         times = []
                         with hook_environment(environment), timed(times, 'train'):
-                            candidate = trainer_child(arguments[arguments.index('--_trainer-child') + 1:], resident=resident)
+                            candidate = trainer_child(arguments[arguments.index('--_trainer-child') + 1:],
+                                                      resident=resident, **trainer_options)
                         batch = candidate.report['batches'][0]
                         adam = batch['adam_persistence']
                         require(adam['input_iteration'] == adam_iteration and

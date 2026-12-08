@@ -8,12 +8,14 @@ import json
 from math import copysign, isfinite
 import os
 from sys import getsizeof
+from threading import Lock
 import weakref
 
 from .jc_visible_room import fact_rows, fact_rows_at, _emit_string_fact_row, _small_numeric_list
 
 
 _CACHES = weakref.WeakKeyDictionary()
+_CACHES_LOCK = Lock()
 visible_cache_namespace = ContextVar('visible_cache_namespace', default=None)
 
 
@@ -55,45 +57,50 @@ class _OwnerFactCache:
     def __init__(self):
         self.max_entries = min(65536, _limit('UMA_VISIBLE_CACHE_MAX_ENTRIES', 16384))
         self.max_bytes = _limit('UMA_VISIBLE_CACHE_MAX_BYTES', 32 * 1024 * 1024)
+        self.lock = Lock()
         self.entries = OrderedDict()
         self.bytes = 0
 
     def get(self, key):
-        entry = self.entries.get(key)
-        if entry is not None:
-            self.entries.move_to_end(key)
-            return entry[0]
+        with self.lock:
+            entry = self.entries.get(key)
+            if entry is not None:
+                self.entries.move_to_end(key)
+                return entry[0]
 
     def put(self, key, rows):
         if not self.max_entries or not self.max_bytes:
             return
         size = _entry_size(key, rows)
-        old = self.entries.pop(key, None)
-        if old is not None:
-            self.bytes -= old[1]
-        if size > self.max_bytes:
-            return
-        while len(self.entries) >= self.max_entries or self.bytes + size > self.max_bytes:
-            _, (_, removed_size) = self.entries.popitem(last=False)
-            self.bytes -= removed_size
-        self.entries[key] = (rows, size)
-        self.bytes += size
+        with self.lock:
+            old = self.entries.pop(key, None)
+            if old is not None:
+                self.bytes -= old[1]
+            if size > self.max_bytes:
+                return
+            while len(self.entries) >= self.max_entries or self.bytes + size > self.max_bytes:
+                _, (_, removed_size) = self.entries.popitem(last=False)
+                self.bytes -= removed_size
+            self.entries[key] = (rows, size)
+            self.bytes += size
 
 
 def _cache(owner, *, create=True):
     try:
-        cache = _CACHES.get(owner)
-        if cache is None and create:
-            cache = _OwnerFactCache()
-            _CACHES[owner] = cache
-        return cache
+        with _CACHES_LOCK:
+            cache = _CACHES.get(owner)
+            if cache is None and create:
+                cache = _OwnerFactCache()
+                _CACHES[owner] = cache
+            return cache
     except TypeError:
         return None
 
 
 def clear_owner_cache(owner):
     try:
-        _CACHES.pop(owner, None)
+        with _CACHES_LOCK:
+            _CACHES.pop(owner, None)
     except TypeError:
         pass
 
@@ -102,8 +109,9 @@ def cache_stats(owner):
     cache = _cache(owner, create=False)
     if cache is None:
         return dict(entries=0, bytes=0, max_entries=0, max_bytes=0)
-    return dict(entries=len(cache.entries), bytes=cache.bytes,
-                max_entries=cache.max_entries, max_bytes=cache.max_bytes)
+    with cache.lock:
+        return dict(entries=len(cache.entries), bytes=cache.bytes,
+                    max_entries=cache.max_entries, max_bytes=cache.max_bytes)
 
 
 def canonical(value):

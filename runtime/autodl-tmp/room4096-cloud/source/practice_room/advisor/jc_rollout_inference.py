@@ -18,9 +18,9 @@ from __future__ import annotations
 
 import atexit
 from collections import Counter, deque
-from contextlib import contextmanager, nullcontext
+from contextlib import contextmanager, nullcontext, suppress
 from contextvars import ContextVar
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 import hashlib
 import importlib
 import logging
@@ -51,6 +51,8 @@ ENV_MAX_OPTIONS = "ROOM256_GPU_ROLLOUT_MAX_OPTIONS"
 ENV_WAIT_MS = "ROOM256_GPU_ROLLOUT_WAIT_MS"
 ENV_TIMEOUT_S = "ROOM256_GPU_ROLLOUT_TIMEOUT_S"
 ENV_PREFER_PHASE = "ROOM256_GPU_ROLLOUT_PREFER_PHASE"
+ENV_MAX_IN_FLIGHT = "ROOM256_GPU_ROLLOUT_MAX_IN_FLIGHT"
+ENV_DETERMINISTIC = "ROOM256_GPU_ROLLOUT_DETERMINISTIC"
 ENV_DTYPE = "ROOM256_ROLLOUT_DTYPE"
 
 PROTOCOL_VERSION_V1 = 1
@@ -63,6 +65,7 @@ _MSG_INFER = 3
 _MSG_STATE = 4
 _MSG_RESULT = 5
 _MSG_ERROR = 6
+_MSG_REBIND = 7
 
 _STATE_IDLE = 0
 _STATE_ACTIVE = 1
@@ -71,6 +74,8 @@ _STATE_BYE = 2
 _HELLO_STRUCT = struct.Struct("<BBII")
 _ACK_STRUCT = struct.Struct("<BB")
 _ACK_STRUCT_V2 = struct.Struct("<BBBq")
+_REBIND_STRUCT = struct.Struct("<BBIQ")
+_REBIND_ACK_ID = struct.Struct("<I")
 _STATE_STRUCT = struct.Struct("<BBB")
 _INFER_STRUCT_V1 = struct.Struct("<BBIIIIIIIIII")
 _INFER_STRUCT = _INFER_STRUCT_V1
@@ -118,6 +123,13 @@ class RolloutConfig:
     audit_episode_id: int | None = None
     prefer_phase: bool = True
     allow_tf32: bool = False
+    max_in_flight: int = 64
+    deterministic: bool = False
+
+    def __post_init__(self):
+        object.__setattr__(self, "max_in_flight", min(128, max(1, self.max_in_flight)))
+        if self.deterministic:
+            object.__setattr__(self, "max_batch_decisions", 1)
 
     def info(self) -> dict[str, Any]:
         source = Path(__file__).resolve()
@@ -138,6 +150,8 @@ class RolloutConfig:
             "batch_wait_ms": self.batch_wait_ms,
             "prefer_phase": self.prefer_phase,
             "request_timeout_s": self.request_timeout_s,
+            "max_in_flight": self.max_in_flight,
+            "deterministic": self.deterministic,
             "source_sha256": source_sha,
         }
         if self.audit_episode_id is not None:
@@ -163,7 +177,7 @@ def _torch():
         ) from exc
 
 
-def _parse_int_env(environ, name: str, default: int, low: int, high: int) -> int:
+def _parse_int_env(environ, name: str, default: int, low: int, high: int, *, clamp=False) -> int:
     raw = environ.get(name)
     if raw is None or not str(raw).strip():
         return default
@@ -172,6 +186,8 @@ def _parse_int_env(environ, name: str, default: int, low: int, high: int) -> int
         value = int(text)
     except ValueError as exc:
         raise ValueError(f"{name} must be an integer in {low}..{high}, got {raw!r}") from exc
+    if clamp:
+        return min(high, max(low, value))
     if not low <= value <= high:
         raise ValueError(f"{name} must be an integer in {low}..{high}, got {value}")
     return value
@@ -229,6 +245,11 @@ def resolve_config(environ=None, *, update_device: str | None = None) -> Rollout
     timeout_s = _parse_float_env(env, ENV_TIMEOUT_S, 60.0, 0.1, 3600.0)
     prefer_phase = bool(_parse_int_env(env, ENV_PREFER_PHASE, 1, 0, 1))
 
+    limits = {
+        "max_in_flight": _parse_int_env(env, ENV_MAX_IN_FLIGHT, 64, 1, 128, clamp=True),
+        "deterministic": bool(_parse_int_env(env, ENV_DETERMINISTIC, 0, 0, 1)),
+    }
+
     if normalized in _DISABLED_VALUES:
         return RolloutConfig(
             enabled=False,
@@ -246,6 +267,7 @@ def resolve_config(environ=None, *, update_device: str | None = None) -> Rollout
             request_timeout_s=timeout_s,
             cpu_fallback=False,
             prefer_phase=prefer_phase,
+            **limits,
         )
 
     device_env = env.get(ENV_DEVICE)
@@ -276,6 +298,7 @@ def resolve_config(environ=None, *, update_device: str | None = None) -> Rollout
             request_timeout_s=timeout_s,
             cpu_fallback=False,
             prefer_phase=prefer_phase,
+            **limits,
             allow_tf32=allow_tf32,
         )
 
@@ -332,6 +355,7 @@ def resolve_config(environ=None, *, update_device: str | None = None) -> Rollout
             request_timeout_s=timeout_s,
             cpu_fallback=False,
             prefer_phase=prefer_phase,
+            **limits,
             allow_tf32=allow_tf32,
         )
 
@@ -368,13 +392,15 @@ def episode_scope(episode_id: int = 0):
     """
     client = active_client()
     ep_token = _ACTIVE_EPISODE_ID.set(int(episode_id) & 0xFFFFFFFF)
-    if client is not None:
-        client.set_active(True)
     try:
-        yield
-    finally:
         if client is not None:
-            client.set_active(False)
+            client.set_active(True)
+        try:
+            yield
+        finally:
+            if client is not None:
+                client.set_active(False)
+    finally:
         _ACTIVE_EPISODE_ID.reset(ep_token)
 
 
@@ -607,11 +633,6 @@ def _checkpoint_token(checkpoint_sha):
     return bytes(32) if checkpoint_sha is None else hashlib.sha256(checkpoint_sha.encode("utf-8")).digest()
 
 
-def _request_id(raw):
-    offset = 7 if len(raw) >= 2 and raw[1] == PROTOCOL_VERSION_V2 else 6
-    return struct.unpack_from("<I", raw, offset)[0] if len(raw) >= offset + 4 else 0
-
-
 class BatchedTorchEngine:
     """Single-owner frozen Torch inference engine supporting all model layouts."""
 
@@ -732,6 +753,16 @@ class BatchedTorchEngine:
             tensor = tensor.pin_memory()
         return tensor.to(self.device, non_blocking=True)
 
+    def _decision_mean(self, rows, indices, sizes, count):
+        if self.config.deterministic:
+            # Every row belongs to the one decision. CUDA index_add_ uses
+            # atomics whose accumulation order can vary even at batch size 1.
+            totals = rows.sum(dim=0, keepdim=True)
+        else:
+            totals = rows.new_zeros((count, rows.shape[1]))
+            totals.index_add_(0, indices, rows)
+        return totals / sizes[:, None]
+
     def infer_batch(self, requests: list[_InferRequest]) -> tuple[list[tuple[np.ndarray, float]], float, float]:
         """Run one fused Torch forward pass across mixed-career, variable-candidate requests.
 
@@ -744,6 +775,8 @@ class BatchedTorchEngine:
         batch_size = len(requests)
         if not batch_size:
             return [], 0.0, 0.0
+        if self.config.deterministic and batch_size != 1:
+            raise _RolloutContractError("deterministic rollout requires exactly one decision per batch")
         for request in requests:
             _check_contract(request, has_context=self.has_context, has_visible=self.has_visible)
         sizes_np = np.array([r.n_opts for r in requests], dtype=np.int64)
@@ -931,11 +964,7 @@ class BatchedTorchEngine:
             if not any_shared:
                 trunk_projection = projection
             elif all_shared:
-                trunk_projection = torch.zeros(
-                    (batch_size, projection.shape[1]), device=self.device, dtype=self.state_dtype
-                )
-                trunk_projection.index_add_(0, opt_decision_idx_t, projection)
-                trunk_projection = trunk_projection / sizes_t[:, None]
+                trunk_projection = self._decision_mean(projection, opt_decision_idx_t, sizes_t, batch_size)
             else:
                 trunk_projection = torch.zeros(
                     (total_states, projection.shape[1]), device=self.device, dtype=self.state_dtype
@@ -999,9 +1028,7 @@ class BatchedTorchEngine:
                 card_means = cards.mean(dim=1)
                 if card_indices_t is not None:
                     card_means = card_means.index_select(0, card_indices_t)
-                card_state = torch.zeros((batch_size, v3.CARD_DIM), device=self.device, dtype=self.state_dtype)
-                card_state.index_add_(0, opt_decision_idx_t, card_means)
-                card_state = card_state / sizes_t[:, None]
+                card_state = self._decision_mean(card_means, opt_decision_idx_t, sizes_t, batch_size)
                 phase_bias = params["critic_phase_b"].index_select(0, indices["phases"])
                 critic_in = gemm(card_state, params["critic_card_w"]) + phase_bias
                 if critic_ctx is not None:
@@ -1050,9 +1077,7 @@ class BatchedTorchEngine:
                             + gemm(side_b, params["ctx_side"][branch])
                             + params["ctx_b1"][branch]
                         )
-                        mean_a = torch.zeros((b_count, a.shape[1]), device=self.device, dtype=self.state_dtype)
-                        mean_a.index_add_(0, b_local_t, a)
-                        mean_a = mean_a / b_sizes_t[:, None]
+                        mean_a = self._decision_mean(a, b_local_t, b_sizes_t, b_count)
                         peers_b = gemm(mean_a, params["ctx_peer"][branch]).index_select(0, b_local_t)
                         f = torch.tanh(
                             gemm(a, params["ctx_self"][branch]) + peers_b + params["ctx_b2"][branch]
@@ -1060,9 +1085,7 @@ class BatchedTorchEngine:
                         delta_b = gemm(f, params["ctx_up"][branch])
                     else:
                         a = torch.tanh(gemm(h_b, params["ctx_down"]) + gemm(side_b, params["ctx_side"]))
-                        mean_a = torch.zeros((b_count, a.shape[1]), device=self.device, dtype=self.state_dtype)
-                        mean_a.index_add_(0, b_local_t, a)
-                        mean_a = mean_a / b_sizes_t[:, None]
+                        mean_a = self._decision_mean(a, b_local_t, b_sizes_t, b_count)
                         peers_b = gemm(mean_a, params["ctx_peer"]).index_select(0, b_local_t)
                         f = torch.tanh(a + peers_b)
                         delta_b = gemm(f, params["ctx_up"][branch])
@@ -1082,9 +1105,7 @@ class BatchedTorchEngine:
             residuals_t = (opt_hidden * head_w).sum(dim=1)
 
             if values_t is None:
-                val_h = torch.zeros((batch_size, self.hidden_size), device=self.device, dtype=self.state_dtype)
-                val_h.index_add_(0, opt_decision_idx_t, opt_hidden)
-                val_h = val_h / sizes_t[:, None]
+                val_h = self._decision_mean(opt_hidden, opt_decision_idx_t, sizes_t, batch_size)
                 values_t = (val_h * params["value_w"]).sum(dim=1) + params["value_bias"][0]
 
             # Single device-to-host readback for the entire batch
@@ -1301,6 +1322,10 @@ class AuditedRolloutEngine:
         self.metrics["fast_requests"] += len(fast_indices)
         # Existing consumers used this name for the whole fast lane.
         self.metrics["fp32_requests"] = self.metrics["fast_requests"]
+        if promote and self._fast_config.deterministic:
+            # A schedule-dependent precision switch would change later decisions.
+            self.metrics["audit_tier_events"]["precision_fatal"] += 1
+            raise _PrecisionDivergence("deterministic rollout cannot change precision mid-round")
         if promote and self._promote():
             _LOG.warning("Rollout precision promoted to IEEE FP32 after shadow divergence")
         return outputs, packing, forward
@@ -1313,27 +1338,48 @@ class AuditedRolloutEngine:
             self._model = None
 
 
-class RolloutInferenceClient:
-    """Worker-side pipe client talking to the single parent inference owner."""
+@dataclass
+class _PendingReply:
+    identity: tuple[int, int, int, str | None]
+    event: threading.Event = field(default_factory=threading.Event)
+    reply: bytes | None = None
+    error: Exception | None = None
 
-    def __init__(self, conn, slot: int, timeout_s: float, checkpoint_sha: str | None = None):
+
+class RolloutInferenceClient:
+    """Send on one serialized pipe and dispatch replies by request ID."""
+
+    def __init__(self, conn, slot: int, timeout_s: float, checkpoint_sha: str | None = None,
+                 *, round_id: int = 0, max_in_flight: int | None = None):
         self._conn = conn
         self._slot = int(slot)
         self._timeout_s = float(timeout_s)
         self.checkpoint_sha = checkpoint_sha
+        self.round_id = round_id
         self._req_id = 0
+        self._last_sent_id = 0
         self._closed = False
-        self._lock = threading.Lock()
+        self._write_lock = threading.Lock()
+        self._pending_lock = threading.Lock()
+        self._pending: dict[int, _PendingReply] = {}
+        self._failure: Exception | None = None
+        self._active_episodes = 0
+        self._rebinding = False
+        self._capacity = threading.BoundedSemaphore(max_in_flight) if max_in_flight is not None else nullcontext()
         self._version = PROTOCOL_VERSION_V1
         self._dtype_code = 0
         self._audit_episode_id = None
         self.requests = 0
         self.ipc_seconds = 0.0
+        self._reader_thread = threading.Thread(target=self._read_replies,
+                                               name=f"room256-rollout-client-{slot}", daemon=True)
+        self._reader_thread.start()
 
     @classmethod
     def attach(cls, endpoint, *, close_others: bool = True) -> "RolloutInferenceClient":
         """Claim one worker pipe slot from the server endpoint in worker_init."""
-        slot_counter, worker_conns, timeout_s, proto_ver, checkpoint_sha = endpoint
+        slot_counter, worker_conns, timeout_s, proto_ver, checkpoint_sha, *binding = endpoint
+        round_id, max_in_flight = binding if binding else (0, None)
         if proto_ver not in (PROTOCOL_VERSION_V1, PROTOCOL_VERSION_V2):
             raise RuntimeError(f"unsupported rollout inference protocol: {proto_ver}")
         with slot_counter.get_lock():
@@ -1379,24 +1425,123 @@ class RolloutInferenceClient:
                 or len(ack) != ack_size or dtype_code not in (0, 1) or not -1 <= audit_episode_id <= 0xFFFFFFFF):
             my_conn.close()
             raise RuntimeError("rollout inference server rejected handshake")
-        client = cls(my_conn, slot=slot, timeout_s=timeout_s, checkpoint_sha=checkpoint_sha)
+        client = cls(my_conn, slot=slot, timeout_s=timeout_s, checkpoint_sha=checkpoint_sha,
+                     round_id=round_id, max_in_flight=max_in_flight)
         client._version = version
         client._dtype_code = dtype_code
         client._audit_episode_id = None if audit_episode_id < 0 else audit_episode_id
         atexit.register(client.close)
         return client
 
-    def set_active(self, active: bool) -> None:
+    def _fail_pending(self, error):
+        with self._pending_lock:
+            self._failure = self._failure or error
+            for waiter in self._pending.values():
+                if not waiter.event.is_set():
+                    waiter.error = RuntimeError(str(self._failure))
+                    waiter.event.set()
+
+    def _read_replies(self):
+        try:
+            while not self._closed:
+                if not self._conn.poll(0.01):
+                    continue
+                raw = self._conn.recv_bytes()
+                if not raw:
+                    raise RuntimeError("empty reply from rollout inference server")
+                error = None
+                if raw[0] == _MSG_RESULT and len(raw) >= _RESULT_STRUCT.size:
+                    _, req_id, _, _ = _RESULT_STRUCT.unpack_from(raw)
+                elif raw[0] == _MSG_ACK and len(raw) == _ACK_STRUCT_V2.size + _REBIND_ACK_ID.size:
+                    req_id, = _REBIND_ACK_ID.unpack_from(raw, _ACK_STRUCT_V2.size)
+                elif raw[0] == _MSG_ERROR and len(raw) >= _ERROR_STRUCT.size:
+                    _, req_id, size = _ERROR_STRUCT.unpack_from(raw)
+                    if len(raw) != _ERROR_STRUCT.size + size:
+                        raise RuntimeError("malformed error reply from rollout inference server")
+                    detail = raw[_ERROR_STRUCT.size:].decode("utf-8", errors="replace")
+                    error = (_NumericalError(detail) if detail.startswith(_NUMERICAL_PREFIX)
+                             else RuntimeError(f"rollout inference server error (req {req_id}): {detail}"))
+                    if req_id == 0:
+                        self._fail_pending(error)
+                        return
+                else:
+                    raise RuntimeError("malformed reply from rollout inference server")
+                with self._pending_lock:
+                    if not 1 <= req_id <= self._last_sent_id:
+                        raise RuntimeError(f"invalid rollout inference reply request ID {req_id}")
+                    waiter = self._pending.get(req_id)
+                    if waiter is not None and not waiter.event.is_set():
+                        waiter.reply = raw
+                        waiter.error = error
+                        waiter.event.set()
+        except (EOFError, OSError, RuntimeError) as exc:
+            self._fail_pending(RuntimeError(f"rollout inference reply reader failed: {exc}"))
+
+    def _next_request_id(self):
+        # Never reuse an ID, including after timeout or across policy versions.
+        if self._req_id == 0xFFFFFFFF:
+            raise RuntimeError("rollout inference request ID space exhausted")
+        self._req_id += 1
+        return self._req_id
+
+    def _ensure_usable(self):
         if self._closed:
-            return
-        flag = _STATE_ACTIVE if active else _STATE_IDLE
-        with self._lock:
+            raise RuntimeError("rollout inference client is closed")
+        if self._failure is not None:
+            raise RuntimeError(str(self._failure)) from self._failure
+        if self._rebinding:
+            raise RuntimeError("rollout inference client is rebinding")
+
+    def _send_request(self, waiter, payload):
+        req_id = waiter.identity[2]
+        with self._pending_lock:
+            if self._failure is not None:
+                raise RuntimeError(str(self._failure)) from self._failure
+            self._pending[req_id] = waiter
+            self._last_sent_id = req_id
+        try:
+            self._conn.send_bytes(payload)
+        except (EOFError, OSError) as exc:
+            error = RuntimeError(f"rollout inference server disconnected while sending: {exc}")
+            self._fail_pending(error)
+            with self._pending_lock:
+                self._pending.pop(req_id)
+            raise error from exc
+
+    def _wait_for_reply(self, waiter):
+        req_id = waiter.identity[2]
+        ready = waiter.event.wait(self._timeout_s)
+        if not ready:
+            with self._pending_lock:
+                self._pending.pop(req_id)
+                waiter.error = TimeoutError(
+                    f"rollout inference request {req_id} timed out after {self._timeout_s:.2f}s"
+                )
+        if waiter.error is not None:
+            raise waiter.error
+        return waiter.reply
+
+    def set_active(self, active: bool) -> None:
+        with self._write_lock:
             if self._closed:
                 return
+            if active:
+                self._ensure_usable()
+                self._active_episodes += 1
+                if self._active_episodes != 1:
+                    return
+                flag = _STATE_ACTIVE
+            else:
+                if self._active_episodes == 0:
+                    return
+                self._active_episodes -= 1
+                if self._active_episodes != 0:
+                    return
+                flag = _STATE_IDLE
             try:
                 self._conn.send_bytes(_STATE_STRUCT.pack(_MSG_STATE, self._version, flag))
-            except OSError:
-                pass
+            except (EOFError, OSError) as exc:
+                self._fail_pending(RuntimeError(f"rollout inference state send failed: {exc}"))
 
     def infer(
         self,
@@ -1406,74 +1551,86 @@ class RolloutInferenceClient:
         *,
         episode_id: int | None = None,
     ) -> tuple[np.ndarray, float]:
-        if self._closed:
-            raise RuntimeError("rollout inference client is closed")
         ep_id = _ACTIVE_EPISODE_ID.get() if episode_id is None else int(episode_id) & 0xFFFFFFFF
-        with self._lock:
-            if self._closed:
-                raise RuntimeError("rollout inference client is closed")
-            self._req_id += 1
-            req_id = self._req_id
-            dtype_code = 0 if ep_id == self._audit_episode_id else self._dtype_code
-            payload = _encode_infer_request(req_id, ep_id, phase, pack, card_indices,
-                                            version=self._version, dtype_code=dtype_code)
-            started = perf_counter()
+        with self._capacity:
+            with self._write_lock:
+                self._ensure_usable()
+                req_id = self._next_request_id()
+                dtype_code = 0 if ep_id == self._audit_episode_id else self._dtype_code
+                payload = _encode_infer_request(req_id, ep_id, phase, pack, card_indices,
+                                                version=self._version, dtype_code=dtype_code)
+                waiter = _PendingReply((self.round_id, ep_id, req_id, self.checkpoint_sha))
+                started = perf_counter()
+                self._send_request(waiter, payload)
             try:
-                self._conn.send_bytes(payload)
-            except (BrokenPipeError, EOFError, OSError) as exc:
-                raise RuntimeError(f"rollout inference server disconnected while sending: {exc}") from exc
-            if not self._conn.poll(self._timeout_s):
-                raise TimeoutError(
-                    f"rollout inference request {req_id} timed out after {self._timeout_s:.2f}s"
-                )
-            try:
-                reply = self._conn.recv_bytes()
-            except (BrokenPipeError, EOFError, OSError) as exc:
-                raise RuntimeError(f"rollout inference server disconnected while waiting: {exc}") from exc
-            self.ipc_seconds += perf_counter() - started
-            self.requests += 1
+                reply = self._wait_for_reply(waiter)
+                if reply[0] != _MSG_RESULT:
+                    raise RuntimeError(f"unexpected rollout inference reply type {reply[0]}")
+                _, rep_req_id, value, n_opts = _RESULT_STRUCT.unpack_from(reply)
+                if rep_req_id != req_id or n_opts != len(pack[0]):
+                    raise RuntimeError(f"rollout inference reply mismatch: got {rep_req_id}, expected {req_id}")
+                expected_len = _RESULT_STRUCT.size + n_opts * 8
+                if len(reply) != expected_len:
+                    raise RuntimeError(f"rollout inference reply length mismatch: got {len(reply)}, expected {expected_len}")
+                residuals = np.frombuffer(reply, dtype="<f8", count=n_opts, offset=_RESULT_STRUCT.size).copy()
+                if not np.isfinite(residuals).all() or not math.isfinite(value):
+                    raise ValueError("nonfinite logits or value returned by rollout inference server")
+                return residuals, float(value)
+            finally:
+                with self._pending_lock:
+                    self._pending.pop(req_id, None)
+                    if waiter.reply is not None:
+                        self.ipc_seconds += perf_counter() - started
+                        self.requests += 1
 
-        if not reply:
-            raise RuntimeError("empty reply from rollout inference server")
-        msg_type = reply[0]
-        if msg_type == _MSG_ERROR:
-            if len(reply) < _ERROR_STRUCT.size:
-                raise RuntimeError("malformed error reply from rollout inference server")
-            _, err_req_id, msg_len = _ERROR_STRUCT.unpack_from(reply, 0)
-            if err_req_id not in (0, req_id & 0xFFFFFFFF) or len(reply) != _ERROR_STRUCT.size + msg_len:
-                raise RuntimeError("mismatched rollout inference error reply")
-            detail = reply[_ERROR_STRUCT.size : _ERROR_STRUCT.size + msg_len].decode("utf-8", errors="replace")
-            if detail.startswith(_NUMERICAL_PREFIX):
-                raise _NumericalError(detail)
-            raise RuntimeError(f"rollout inference server error (req {err_req_id}): {detail}")
-        if msg_type != _MSG_RESULT or len(reply) < _RESULT_STRUCT.size:
-            raise RuntimeError(f"unexpected reply type {msg_type} from rollout inference server")
-        _, rep_req_id, value, n_opts = _RESULT_STRUCT.unpack_from(reply, 0)
-        if rep_req_id != (req_id & 0xFFFFFFFF) or n_opts != len(pack[0]):
-            raise RuntimeError(f"rollout inference reply mismatch: got {rep_req_id}, expected {req_id}")
-        expected_len = _RESULT_STRUCT.size + n_opts * 8
-        if len(reply) != expected_len:
-            raise RuntimeError(
-                f"rollout inference reply length mismatch: got {len(reply)}, expected {expected_len}"
-            )
-        residuals = np.frombuffer(reply, dtype="<f8", count=n_opts, offset=_RESULT_STRUCT.size).copy()
-        if not np.isfinite(residuals).all() or not math.isfinite(value):
-            raise ValueError("nonfinite logits or value returned by rollout inference server")
-        return residuals, float(value)
+    def rebind(self, round_id, checkpoint_sha, *, audit_episode_id=None):
+        with self._write_lock:
+            self._ensure_usable()
+            with self._pending_lock:
+                if self._pending or self._active_episodes:
+                    raise RuntimeError("rollout client rebind requires no pending requests or active episodes")
+            if self._version != PROTOCOL_VERSION_V2:
+                raise RuntimeError("rollout client rebind requires protocol v2")
+            req_id = self._next_request_id()
+            payload = _REBIND_STRUCT.pack(_MSG_REBIND, self._version, req_id, round_id)
+            waiter = _PendingReply((round_id, 0, req_id, checkpoint_sha))
+            self._send_request(waiter, payload + _checkpoint_token(checkpoint_sha))
+            self._rebinding = True
+        try:
+            ack = self._wait_for_reply(waiter)
+            if ack[0] != _MSG_ACK:
+                raise RuntimeError("invalid rollout inference rebind response")
+            _, version, dtype_code, audit_id = _ACK_STRUCT_V2.unpack_from(ack)
+            if (version != self._version or dtype_code not in (0, 1) or not -1 <= audit_id <= 0xFFFFFFFF
+                    or (audit_episode_id is not None and audit_id != audit_episode_id)):
+                raise RuntimeError("invalid rollout inference rebind ACK")
+            with self._write_lock:
+                if self._closed:
+                    raise RuntimeError("rollout inference client is closed")
+                self.round_id, self.checkpoint_sha = round_id, checkpoint_sha
+                self._dtype_code = dtype_code
+                self._audit_episode_id = None if audit_id < 0 else audit_id
+        except Exception as exc:
+            self._fail_pending(exc)
+            raise
+        finally:
+            with self._write_lock, self._pending_lock:
+                self._pending.pop(req_id, None)
+                self._rebinding = False
 
     def close(self) -> None:
-        with self._lock:
+        with self._write_lock:
             if self._closed:
                 return
             self._closed = True
+            self._fail_pending(RuntimeError("rollout inference client is closed"))
             try:
                 self._conn.send_bytes(_STATE_STRUCT.pack(_MSG_STATE, self._version, _STATE_BYE))
-            except OSError:
+            except (EOFError, OSError):
                 pass
-            try:
-                self._conn.close()
-            except OSError:
-                pass
+            self._reader_thread.join()
+            self._conn.close()
+            atexit.unregister(self.close)
 
 
 class BatchedRolloutServer:
@@ -1487,24 +1644,27 @@ class BatchedRolloutServer:
         max_workers: int,
         checkpoint_sha: str | None = None,
         mp_context=None,
+        worker_concurrency: int = 1,
+        round_id: int = 0,
         _engine_factory=None,
     ):
         if not config.enabled:
             raise ValueError("BatchedRolloutServer requires an enabled RolloutConfig")
         if type(max_workers) is not int or max_workers < 1:
             raise ValueError("max_workers must be a positive integer")
+        self._validate_round_settings(round_id, worker_concurrency)
         self.model = model
         self.config = config
         self.max_workers = max_workers
         self.checkpoint_sha = checkpoint_sha
         self._ctx = mp_context if mp_context is not None else multiprocessing.get_context("spawn")
-        audited = config.audit_episode_id is not None or (config.backend == "cuda" and config.dtype != "float64")
-        self._engine_factory = _engine_factory or (
-            AuditedRolloutEngine if audited else BatchedTorchEngine)
-        self._precision_metrics = {}
-        self._admitted_options = config.max_batch_options
-        self._dtype_code = int(config.mode == "cuda" and config.dtype != "float64")
-        architecture = getattr(model, "architecture", "ppo256")
+        self._engine_factory = _engine_factory
+        self._round_id = round_id
+        self.worker_concurrency = worker_concurrency
+        self._initial_round = round_id
+        self._initial_checkpoint_sha = checkpoint_sha
+        self._initial_timeout = config.request_timeout_s
+        self._architecture = architecture = getattr(model, "architecture", "ppo256")
         self._has_context = architecture in deep.CONTEXT_ARCHITECTURES
         self._has_visible = architecture in deep.VISIBLE_ARCHITECTURES
 
@@ -1516,21 +1676,33 @@ class BatchedRolloutServer:
 
         self._stop_event = threading.Event()
         self._cond = threading.Condition()
+        self._lifecycle_lock = threading.Lock()
+        self._engine_requested = True
+        self._engine_active = False
         self._queue: deque[_InferRequest] = deque()
         self._connected_slots: set[int] = set()
         self._active_slots: set[int] = set()
+        self._slot_round: dict[int, int] = {}
+        self._in_flight_requests = 0
+        self._executing_batch = 0
         self._fatal_error: str | None = None
         self._started = False
         self._closed = False
         self._started_at = 0.0
         self._finished_at = 0.0
         self._ready_event = threading.Event()
-        self._init_error: BaseException | None = None
+        self._init_error: str | None = None
 
         self._reader_threads: list[threading.Thread] = []
         self._gpu_thread: threading.Thread | None = None
 
-        # Telemetry counters (protected by _cond or mutated only on GPU thread)
+        self._reset_round_metrics()
+
+    def _reset_round_metrics(self):
+        self._precision_metrics = {}
+        self._admitted_options = self.config.max_batch_options
+        self._dtype_code = int(self.config.mode == "cuda" and self.config.dtype != "float64")
+        self._peak_in_flight = 0
         self._total_requests = 0
         self._total_batches = 0
         self._total_options = 0
@@ -1549,16 +1721,86 @@ class BatchedRolloutServer:
         self._numerical_errors = 0
         self._fatal_tier = None
 
+    @staticmethod
+    def _validate_round_settings(round_id, worker_concurrency):
+        if type(round_id) is not int or not 0 <= round_id <= 0xFFFFFFFFFFFFFFFF:
+            raise ValueError("rollout round_id must be an unsigned 64-bit integer")
+        if type(worker_concurrency) is not int or not 1 <= worker_concurrency <= 8:
+            raise ValueError("rollout worker concurrency must be an integer in 1..8")
+
     def worker_endpoint(self):
-        return (
+        endpoint = (
             self._slot_counter,
             tuple(self._worker_conns),
-            self.config.request_timeout_s,
+            self._initial_timeout,
             PROTOCOL_VERSION,
-            self.checkpoint_sha,
+            self._initial_checkpoint_sha,
         )
+        if self._initial_round or self.worker_concurrency > 1:
+            return (*endpoint, self._initial_round, self.worker_concurrency)
+        return endpoint
+
+    def _wait_drained(self, timeout_s):
+        deadline = perf_counter() + timeout_s
+        while True:
+            self._check_running()
+            if not (self._queue or self._executing_batch or self._active_slots):
+                if self._in_flight_requests:
+                    raise RuntimeError("rollout drain found unaccounted in-flight requests")
+                return
+            remaining = deadline - perf_counter()
+            if remaining <= 0:
+                raise RuntimeError(f"rollout round {self._round_id} did not drain after {timeout_s}s")
+            self._cond.wait(remaining)
+
+    def _check_running(self):
+        if self._fatal_error is not None:
+            raise RuntimeError(self._fatal_error)
+        if not self._started or self._closed:
+            raise RuntimeError("rollout server is not running")
+
+    def drain_round(self, timeout_s=30.0):
+        with self._cond:
+            self._wait_drained(timeout_s)
+
+    def release_engine(self):
+        with self._lifecycle_lock, self._cond:
+            self._wait_drained(30.0)
+            # Close admissions under the same lock as the drain check.
+            self._engine_requested = False
+            self._cond.notify_all()
+            self._cond.wait_for(lambda: not self._engine_active)
+            self._check_running()
+            self.model = None
+            self._finished_at = perf_counter()
+
+    def activate_round(self, model, config, *, checkpoint_sha, round_id, worker_concurrency=None):
+        with self._lifecycle_lock, self._cond:
+            self._wait_drained(0)
+            if self._engine_requested or self._engine_active:
+                raise RuntimeError("release the previous rollout engine before activating a round")
+            concurrency = self.worker_concurrency if worker_concurrency is None else worker_concurrency
+            self._validate_round_settings(round_id, concurrency)
+            if round_id <= self._round_id:
+                raise ValueError("rollout round_id must increase")
+            if not config.enabled or getattr(model, "architecture", "ppo256") != self._architecture:
+                raise ValueError("incompatible rollout round configuration or model architecture")
+            self.model = model
+            self.config = config
+            self.checkpoint_sha = checkpoint_sha
+            self._round_id = round_id
+            self.worker_concurrency = concurrency
+            self._reset_round_metrics()
+            self._started_at = perf_counter()
+            self._finished_at = 0.0
+            self._engine_requested = True
+            self._cond.notify_all()
+            self._cond.wait_for(lambda: self._engine_active or self._fatal_error is not None or self._closed)
+            self._check_running()
 
     def start(self) -> "BatchedRolloutServer":
+        if self._closed:
+            raise RuntimeError("rollout inference server is closed")
         if self._started:
             return self
         self._started = True
@@ -1570,9 +1812,7 @@ class BatchedRolloutServer:
         self._ready_event.wait()
         if self._init_error is not None:
             self.close()
-            raise RuntimeError(
-                f"failed to initialize rollout inference engine: {type(self._init_error).__name__}: {self._init_error}"
-            ) from self._init_error
+            raise RuntimeError(self._init_error)
 
         for slot in range(self.max_workers):
             thread = threading.Thread(
@@ -1598,18 +1838,29 @@ class BatchedRolloutServer:
             except (BrokenPipeError, EOFError, OSError):
                 pass
 
-    def _fail(self, detail, tier, in_flight=()):
+    def _fail(self, detail, tier, *, slot=None):
         with self._cond:
-            if self._fatal_error is None:
-                self._fatal_error = detail
-                self._fatal_tier = tier
-                self._errors += 1
-            fatal = self._fatal_error
-            pending = [*in_flight, *((req.slot, req.req_id) for req in self._queue)]
+            if self._fatal_error is not None:
+                return
+            self._fatal_error = detail
+            self._fatal_tier = tier
+            self._errors += 1
+            self._in_flight_requests -= len(self._queue)
             self._queue.clear()
+            recipients = self._connected_slots | ({slot} if slot is not None else set())
             self._cond.notify_all()
-        for slot, req_id in pending:
-            self._send_reply(slot, _encode_error(req_id, fatal))
+        for recipient in recipients:
+            self._send_reply(recipient, _encode_error(0, detail))
+
+    def _round_ack(self):
+        audit_id = self.config.audit_episode_id
+        return _ACK_STRUCT_V2.pack(_MSG_ACK, PROTOCOL_VERSION_V2, self._dtype_code,
+                                   -1 if audit_id is None else audit_id)
+
+    def _require_slot_bound(self, slot):
+        if (not self._engine_requested or not self._engine_active
+                or self._slot_round.get(slot, 0) != self._round_id):
+            raise _RolloutContractError("stale round or unbound policy version (or inactive engine)")
 
     def _reader_loop(self, slot: int) -> None:
         conn = self._parent_conns[slot]
@@ -1620,9 +1871,8 @@ class BatchedRolloutServer:
                     if not conn.poll(0.01):
                         continue
                     raw = conn.recv_bytes()
-                except (EOFError, BrokenPipeError, OSError):
+                except (EOFError, OSError):
                     break
-                req_id = 0
                 try:
                     if not raw:
                         raise _RolloutContractError("empty rollout message")
@@ -1636,19 +1886,30 @@ class BatchedRolloutServer:
                         if ver == PROTOCOL_VERSION_V1:
                             if len(raw) != _HELLO_STRUCT.size:
                                 raise _RolloutContractError("malformed v1 HELLO")
-                            ack = _ACK_STRUCT.pack(_MSG_ACK, ver)
-                        else:
-                            if raw[_HELLO_STRUCT.size:] != _checkpoint_token(self.checkpoint_sha):
-                                raise _RolloutContractError("checkpoint mismatch in v2 HELLO")
-                            audit_id = self.config.audit_episode_id
-                            ack = _ACK_STRUCT_V2.pack(_MSG_ACK, ver, self._dtype_code,
-                                                      -1 if audit_id is None else audit_id)
+                        elif raw[_HELLO_STRUCT.size:] != _checkpoint_token(self._initial_checkpoint_sha):
+                            raise _RolloutContractError("checkpoint mismatch in v2 HELLO")
                         version = ver
                         with self._cond:
                             fatal = self._fatal_error
+                            ack = _ACK_STRUCT.pack(_MSG_ACK, ver) if ver == PROTOCOL_VERSION_V1 else self._round_ack()
                             if fatal is None:
                                 self._connected_slots.add(slot)
-                                self._cond.notify_all()
+                                self._slot_round[slot] = self._initial_round
+                        self._send_reply(slot, ack if fatal is None else _encode_error(0, fatal))
+                    elif msg_type == _MSG_REBIND:
+                        if version != PROTOCOL_VERSION_V2 or len(raw) != _REBIND_STRUCT.size + 32:
+                            raise _RolloutContractError("malformed rollout rebind")
+                        _, ver, req_id, round_id = _REBIND_STRUCT.unpack_from(raw)
+                        with self._cond:
+                            if (ver != version or req_id == 0 or round_id != self._round_id
+                                    or raw[_REBIND_STRUCT.size:] != _checkpoint_token(self.checkpoint_sha)
+                                    or not self._engine_requested or not self._engine_active
+                                    or slot in self._active_slots):
+                                raise _RolloutContractError("rollout rebind round, checkpoint or state mismatch")
+                            fatal = self._fatal_error
+                            if fatal is None:
+                                self._slot_round[slot] = round_id
+                                ack = self._round_ack() + _REBIND_ACK_ID.pack(req_id)
                         self._send_reply(slot, ack if fatal is None else _encode_error(0, fatal))
                     elif msg_type == _MSG_STATE:
                         if len(raw) != _STATE_STRUCT.size:
@@ -1659,7 +1920,8 @@ class BatchedRolloutServer:
                         ):
                             raise _RolloutContractError("invalid protocol version or rollout worker state")
                         with self._cond:
-                            if flag == _STATE_ACTIVE:
+                            if flag == _STATE_ACTIVE and self._fatal_error is None:
+                                self._require_slot_bound(slot)
                                 self._active_slots.add(slot)
                             else:
                                 self._active_slots.discard(slot)
@@ -1667,34 +1929,40 @@ class BatchedRolloutServer:
                         if flag == _STATE_BYE:
                             break
                     elif msg_type == _MSG_INFER:
-                        req_id = _request_id(raw)
                         with self._cond:
                             fatal = self._fatal_error
+                            if fatal is None:
+                                self._require_slot_bound(slot)
                         if fatal is not None:
-                            self._send_reply(slot, _encode_error(req_id, fatal))
+                            self._send_reply(slot, _encode_error(0, fatal))
                             continue
                         if len(raw) < 2 or raw[1] != (version or PROTOCOL_VERSION_V1):
                             raise _RolloutContractError("inference request protocol mismatch")
                         req = _decode_infer_request(raw, slot)
                         _check_contract(req, has_context=self._has_context, has_visible=self._has_visible)
-                        if version == PROTOCOL_VERSION_V2:
-                            dtype_code = 0 if req.episode_id == self.config.audit_episode_id else self._dtype_code
-                            if raw[2] != dtype_code:
-                                raise _RolloutContractError("inference request dtype conflicts with negotiated precision")
                         with self._cond:
+                            # Other readers can fill the queue while this request is decoded.
+                            self._cond.wait_for(lambda: self._in_flight_requests < self.config.max_in_flight
+                                                or self._fatal_error is not None or self._stop_event.is_set())
                             fatal = self._fatal_error
                             if fatal is None:
+                                self._require_slot_bound(slot)
+                                if version == PROTOCOL_VERSION_V2:
+                                    dtype_code = 0 if req.episode_id == self.config.audit_episode_id else self._dtype_code
+                                    if raw[2] != dtype_code:
+                                        raise _RolloutContractError("inference request dtype conflicts with negotiated precision")
                                 self._connected_slots.add(slot)
-                                self._active_slots.add(slot)
                                 req.enqueued_at = perf_counter()
                                 self._queue.append(req)
+                                self._in_flight_requests += 1
+                                self._peak_in_flight = max(self._peak_in_flight, self._in_flight_requests)
                                 self._cond.notify_all()
                         if fatal is not None:
-                            self._send_reply(slot, _encode_error(req_id, fatal))
+                            self._send_reply(slot, _encode_error(0, fatal))
                     else:
                         raise _RolloutContractError(f"unknown message type {msg_type}")
                 except _RolloutContractError as exc:
-                    self._fail(f"fatal rollout contract error: {exc}", "contract_fatal", [(slot, req_id)])
+                    self._fail(f"fatal rollout contract error: {exc}", "contract_fatal", slot=slot)
         finally:
             with self._cond:
                 self._active_slots.discard(slot)
@@ -1702,19 +1970,22 @@ class BatchedRolloutServer:
 
     def _next_batch(self) -> list[_InferRequest]:
         wait_s = self.config.batch_wait_ms / 1000.0
-        max_decisions = self.config.max_batch_decisions
+        max_decisions = 1 if self.config.deterministic else self.config.max_batch_decisions
         with self._cond:
-            while not self._queue and not self._stop_event.is_set() and self._fatal_error is None:
-                self._cond.wait()
-            if self._fatal_error is not None or not self._queue:
+            self._cond.wait_for(lambda: self._queue or not self._engine_requested
+                                or self._stop_event.is_set() or self._fatal_error is not None)
+            if (self._fatal_error is not None or self._stop_event.is_set()
+                    or not self._queue or not self._engine_requested):
                 return []
 
+            self._executing_batch = 1
             first = self._queue.popleft()
             batch = [first]
             total_opts = max(first.n_opts, first.m_cards)
-            deadline = first.enqueued_at + wait_s
+            deadline = first.enqueued_at + (wait_s if max_decisions > 1 else 0)
             while total_opts < self._admitted_options:
-                target = min(max_decisions, max(1, len(self._active_slots), len(batch) + len(self._queue)))
+                expected_active = max(1, len(self._active_slots) * self.worker_concurrency)
+                target = min(max_decisions, max(expected_active, len(batch) + len(self._queue)))
                 now = perf_counter()
                 if len(batch) >= target or (wait_s and now >= deadline) or self._fatal_error is not None:
                     break
@@ -1753,61 +2024,89 @@ class BatchedRolloutServer:
         return rows
 
     def _gpu_loop(self) -> None:
-        try:
-            engine = self._engine_factory(self.model, self.config)
-            self._admitted_options = getattr(engine, "max_batch_options", self.config.max_batch_options)
-            self._precision_metrics = getattr(engine, "metrics", {})
-        except BaseException as exc:
-            self._init_error = exc
-            self._ready_event.set()
-            return
-        self._ready_event.set()
-
-        try:
-            while batch := self._next_batch():
-                dispatched_at = perf_counter()
-                queue_wait = sum(max(0.0, dispatched_at - req.enqueued_at) for req in batch)
-                try:
-                    try:
-                        outputs, pack_s, fwd_s = engine.infer_batch(batch)
-                        rows = None
-                    except _NumericalError as exc:
-                        rows = self._retry_numerical_batch(engine, batch) if len(batch) > 1 else [exc]
-                        if not any(isinstance(row, _NumericalError) for row in rows):
-                            # The unsafe output only occurs in the fused batch.
-                            rows = [exc] * len(batch)
-                    self._admitted_options = getattr(engine, "max_batch_options", self.config.max_batch_options)
-                except BaseException as exc:
-                    tier = ("contract_fatal" if isinstance(exc, _RolloutContractError) else
-                            "precision_fatal" if isinstance(exc, _PrecisionDivergence) else "engine_fatal")
-                    self._fail(f"fatal rollout engine error: {type(exc).__name__}: {exc}", tier,
-                               [(req.slot, req.req_id) for req in batch])
-                    break
-
+        while True:
+            with self._cond:
+                self._cond.wait_for(lambda: self._engine_requested or self._stop_event.is_set()
+                                    or self._fatal_error is not None)
+                if self._stop_event.is_set() or self._fatal_error is not None:
+                    return
+            engine = None
+            try:
+                factory = self._engine_factory
+                if factory is None:
+                    audited = (self.config.audit_episode_id is not None or
+                               (self.config.backend == "cuda" and self.config.dtype != "float64"))
+                    factory = AuditedRolloutEngine if audited else BatchedTorchEngine
+                engine = factory(self.model, self.config)
                 with self._cond:
-                    fatal = self._fatal_error
-                if fatal is not None:
-                    for req in batch:
-                        self._send_reply(req.slot, _encode_error(req.req_id, fatal))
-                    break
-                if rows is None:
-                    self._record_batch_metrics(batch, pack_s, fwd_s, queue_wait)
-                    for req, (residuals, value) in zip(batch, outputs, strict=True):
-                        self._send_reply(req.slot, _encode_result(req.req_id, value, residuals))
+                    self._admitted_options = getattr(engine, "max_batch_options", self.config.max_batch_options)
+                    self._precision_metrics = getattr(engine, "metrics", {})
+                    self._engine_active = True
+                    self._cond.notify_all()
+                self._ready_event.set()
+                while batch := self._next_batch():
+                    try:
+                        self._execute_batch(engine, batch)
+                    except BaseException as exc:
+                        tier = ("contract_fatal" if isinstance(exc, _RolloutContractError) else
+                                "precision_fatal" if isinstance(exc, _PrecisionDivergence) else "engine_fatal")
+                        self._fail(f"fatal rollout engine error: {type(exc).__name__}: {exc}", tier)
+                    finally:
+                        with self._cond:
+                            self._executing_batch = 0
+                            self._in_flight_requests -= len(batch)
+                            self._cond.notify_all()
+            except BaseException as exc:
+                self._init_error = f"failed to initialize rollout inference engine: {type(exc).__name__}: {exc}"
+                self._fail(self._init_error, "engine_fatal")
+            finally:
+                try:
+                    if engine is not None:
+                        self._precision_metrics = dict(getattr(engine, "metrics", {}))
+                        engine.close()
+                except BaseException as exc:
+                    self._fail(f"failed to release rollout inference engine: {type(exc).__name__}: {exc}",
+                               "engine_fatal")
+                finally:
+                    engine = None
+                    with self._cond:
+                        self._engine_active = False
+                        self._cond.notify_all()
+                    self._ready_event.set()
+
+    def _execute_batch(self, engine, batch):
+        if max(batch[0].n_opts, batch[0].m_cards) > self._admitted_options:
+            raise _RolloutContractError("rollout decision exceeds the admitted option budget")
+        dispatched_at = perf_counter()
+        queue_wait = sum(max(0.0, dispatched_at - req.enqueued_at) for req in batch)
+        try:
+            outputs, pack_s, fwd_s = engine.infer_batch(batch)
+            rows = None
+        except _NumericalError as exc:
+            rows = self._retry_numerical_batch(engine, batch) if len(batch) > 1 else [exc]
+            if not any(isinstance(row, _NumericalError) for row in rows):
+                # The unsafe output only occurs in the fused batch.
+                rows = [exc] * len(batch)
+        self._admitted_options = getattr(engine, "max_batch_options", self.config.max_batch_options)
+
+        with self._cond:
+            if self._fatal_error is not None:
+                return
+        if rows is None:
+            self._record_batch_metrics(batch, pack_s, fwd_s, queue_wait)
+            for req, (residuals, value) in zip(batch, outputs, strict=True):
+                self._send_reply(req.slot, _encode_result(req.req_id, value, residuals))
+        else:
+            for req, row in zip(batch, rows, strict=True):
+                if isinstance(row, _NumericalError):
+                    with self._cond:
+                        self._errors += 1
+                        self._numerical_errors += 1
+                    self._send_reply(req.slot, _encode_error(req.req_id, _NUMERICAL_PREFIX + str(row)))
                 else:
-                    for req, row in zip(batch, rows, strict=True):
-                        if isinstance(row, _NumericalError):
-                            with self._cond:
-                                self._errors += 1
-                                self._numerical_errors += 1
-                            self._send_reply(req.slot, _encode_error(req.req_id, _NUMERICAL_PREFIX + str(row)))
-                        else:
-                            (residuals, value), pack_s, fwd_s = row
-                            self._record_batch_metrics([req], pack_s, fwd_s, dispatched_at - req.enqueued_at)
-                            self._send_reply(req.slot, _encode_result(req.req_id, value, residuals))
-        finally:
-            self._precision_metrics = dict(getattr(engine, "metrics", {}))
-            engine.close()
+                    (residuals, value), pack_s, fwd_s = row
+                    self._record_batch_metrics([req], pack_s, fwd_s, dispatched_at - req.enqueued_at)
+                    self._send_reply(req.slot, _encode_result(req.req_id, value, residuals))
 
     def _record_batch_metrics(
         self,
@@ -1842,38 +2141,35 @@ class BatchedRolloutServer:
         self._server_queue_wait_seconds += queue_wait_s
 
     def close(self) -> None:
-        if self._closed:
-            return
-        self._closed = True
         with self._cond:
-            if self._fatal_error is None:
-                self._fatal_error = "rollout inference server shutting down"
+            if self._closed:
+                return
+            self._closed = True
+            interrupted = self._in_flight_requests > 0
             self._stop_event.set()
+            self._engine_requested = False
             self._cond.notify_all()
 
-        # Join all reader threads and GPU thread BEFORE closing pipes to avoid
-        # Windows STATUS_INVALID_HANDLE on concurrent PipeConnection.poll().
-        for thread in self._reader_threads:
-            thread.join(timeout=5.0)
-        if self._gpu_thread is not None:
-            self._gpu_thread.join(timeout=5.0)
-
-        with self._cond:
-            remaining = list(self._queue)
-            self._queue.clear()
-        for req in remaining:
-            self._send_reply(req.slot, _encode_error(req.req_id, "rollout inference server closed"))
-
-        for conn in self._parent_conns:
-            try:
-                conn.close()
-            except OSError:
-                pass
+        # Drop the parent's copies of the worker ends. After the executor exits,
+        # a late reply must get EOF even if its original caller timed out.
         for conn in self._worker_conns:
-            try:
+            with suppress(OSError):
                 conn.close()
-            except OSError:
-                pass
+        if interrupted:
+            self._fail("rollout inference server shutting down", None)
+
+        # Join the threads before closing the handles they can poll or write.
+        for thread in self._reader_threads:
+            thread.join()
+        if self._gpu_thread is not None:
+            self._gpu_thread.join()
+        with self._cond:
+            self._in_flight_requests -= len(self._queue)
+            self._queue.clear()
+        self.model = None
+        for conn in self._parent_conns:
+            with suppress(OSError):
+                conn.close()
         self._finished_at = perf_counter()
 
     def telemetry(self) -> dict[str, Any]:
@@ -1892,6 +2188,12 @@ class BatchedRolloutServer:
             **self.config.info(),
             **precision,
             "max_workers": self.max_workers,
+            "worker_concurrency": self.worker_concurrency,
+            "round_id": self._round_id,
+            "peak_in_flight": self._peak_in_flight,
+            "engine_released": (not self._engine_requested and not self._engine_active),
+            "round_drained": (not self._in_flight_requests and not self._active_slots
+                              and not self._executing_batch and not self._queue and self._fatal_error is None),
             "connected_workers": len(self._connected_slots),
             "total_requests": self._total_requests,
             "total_batches": batches,
