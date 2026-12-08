@@ -978,11 +978,14 @@ def _group_loss(torch, params, group, width, phase, hidden, residual, tensor,
                     critic_errors = critic_errors * critic_weights.to(aux_dtype)
                 loss = loss + aux_coef * 0.5 * (actor_error / step_count + critic_errors.sum() / critic_count)
     if width > 1 or ratios is not None:
+        actor_mask = None if sizes is None else sizes > 1
         probs = log_probs.exp()
         if valid is not None:
             probs = torch.where(valid, probs, torch.zeros_like(probs))
             log_probs = torch.where(valid, log_probs, torch.zeros_like(log_probs))
         entropy = -(probs * log_probs).sum(dim=1)
+        if actor_mask is not None:
+            entropy = torch.where(actor_mask, entropy, 0.0)
         if timing is not None:
             pack_start = perf_counter_ns()
         if fixed is None:
@@ -1007,8 +1010,8 @@ def _group_loss(torch, params, group, width, phase, hidden, residual, tensor,
                 else:
                     kl = torch.expm1(log_delta) - log_delta
                 kl = kl.clamp_min(0.0)
-                if sizes is not None:
-                    kl = torch.where(sizes > 1, kl, 0.0)
+                if actor_mask is not None:
+                    kl = torch.where(actor_mask, kl, 0.0)
                 kl_rows.append((kl / actor_total).sum())
         if ratios is not None:
             with torch.no_grad():
@@ -1025,6 +1028,8 @@ def _group_loss(torch, params, group, width, phase, hidden, residual, tensor,
                                            nonfinite.to(values.dtype)), dim=1))
     if width > 1:
         clip = settings["clip"]
+        phase_ent = settings.get("phase_ent")
+        phase_coef = settings["entropy_coef"] if phase_ent is None else phase_ent[phase]
         clipped = ((advantages > 0) & (log_ratio > math.log1p(clip))) | (
             (advantages < 0) & (log_ratio < math.log1p(-clip)))
         # Do not exponentiate an irrelevant clipped/zero-advantage branch.
@@ -1032,13 +1037,17 @@ def _group_loss(torch, params, group, width, phase, hidden, residual, tensor,
         safe_ratio = torch.where(stopped, torch.zeros_like(log_ratio), log_ratio).exp()
         bound = torch.where(advantages > 0, 1 + clip, 1 - clip)
         policy = torch.where(clipped, -bound * advantages, -safe_ratio * advantages)
-        loss = loss + (policy - settings["entropy_coef"] * entropy).sum() / actor_total
+        if actor_mask is not None:
+            policy = torch.where(actor_mask, policy, 0.0)
+        loss = loss + (policy - phase_coef * entropy).sum() / actor_total
         # Match core._batch's actual derivative activity, even if individual
         # decisions cancel, have zero advantages, or every sample is clipped.
         with torch.no_grad():
             slope = torch.where(stopped, torch.zeros_like(policy), policy)
             derivative = (-slope[:, None] * probs + slope[:, None] * selected
-                          + settings["entropy_coef"] * probs * (log_probs + entropy[:, None]))
+                          + phase_coef * probs * (log_probs + entropy[:, None]))
+            if actor_mask is not None:
+                derivative = torch.where(actor_mask[:, None], derivative, 0.0)
             activity[phase].append((derivative.abs().sum() > 0).to(dtype=loss.dtype))
     return loss
 
@@ -1270,7 +1279,8 @@ def update(model, episodes, *, device, gamma=1.0, gae_lambda=0.95, clip=0.2,
            normalize_advantages: bool | None = None, advantage_clip: float | None = None,
            max_grad_norm: float | None = None, value_loss_type: str | None = None,
            huber_delta: float | None = None, value_clip: float | None = None, target_kl: float | None = None,
-           aux_coef: float | None = None):
+           aux_coef: float | None = None, pbrs_mode: str | None = None, pbrs_beta: float | None = None,
+           pbrs_phase_gate: bool | None = None, phase_entropy_coefs: dict[str, float] | None = None):
     """Return (new frozen DeepModel, core-compatible PPO report).
 
     Room256 float32 GPU callers can opt into a third result, the updated Adam
@@ -1362,7 +1372,11 @@ def update(model, episodes, *, device, gamma=1.0, gae_lambda=0.95, clip=0.2,
     episodes = list(episodes)
     if not episodes:
         raise ValueError("PPO needs at least one episode")
-    steps, forks, deck_credits, failures, openings = core._prepare(model, episodes, gamma, gae_lambda)
+    config = core.jc_pbrs.resolve_pbrs_config(pbrs_mode=pbrs_mode, pbrs_beta=pbrs_beta,
+                                              pbrs_phase_gate=pbrs_phase_gate)
+    phase_ent = core._phase_entropy_vector(entropy_coef, phase_entropy_coefs)
+    steps, forks, deck_credits, failures, openings, pbrs = core._prepare(
+        model, episodes, gamma, gae_lambda, pbrs_config=config)
     options = core._stability_options(normalize_advantages=normalize_advantages, advantage_clip=advantage_clip,
                                       max_grad_norm=max_grad_norm, value_loss_type=value_loss_type,
                                       huber_delta=huber_delta, value_clip=value_clip, target_kl=target_kl)
@@ -1382,7 +1396,7 @@ def update(model, episodes, *, device, gamma=1.0, gae_lambda=0.95, clip=0.2,
            or not isinstance(step.selected, (int, np.integer))
            or not 0 <= step.selected < len(step.prior) for step in steps):
         raise ValueError("PPO action_index is outside the legal options")
-    settings = dict(clip=clip, entropy_coef=entropy_coef, value_coef=value_coef,
+    settings = dict(clip=clip, entropy_coef=entropy_coef, phase_ent=phase_ent, value_coef=value_coef,
                     **{k: options[k] for k in ("value_loss_type", "huber_delta", "value_clip")})
     if timing is not None:
         finish_phase("preparation_cpu_ns", "ppo_prepare")
@@ -1397,9 +1411,9 @@ def update(model, episodes, *, device, gamma=1.0, gae_lambda=0.95, clip=0.2,
             raise ValueError("Live Room256 inputs require an independent CPU64 replay sample")
         if cpu64_audit:
             core._batch(model, audit, replay=True, replay_timing=timing, **settings)
-        before, counts = core._collected_before(steps, **settings)
+        before, counts = core._collected_before(steps, phase_entropy=True, **settings)
     else:
-        before, counts, _ = core._batch(model, steps, replay=True, replay_timing=timing, **settings)
+        before, counts, _ = core._batch(model, steps, replay=True, replay_timing=timing, phase_entropy=True, **settings)
     if timing is not None:
         finish_phase("old_cpu64_replay_ns", "old_cpu64", (
             ("old_cpu64_pack", "old_cpu64_pack_ns"),
@@ -1529,7 +1543,7 @@ def update(model, episodes, *, device, gamma=1.0, gae_lambda=0.95, clip=0.2,
     if timing is not None:
         finish_phase("readback_export_host_ns", "readback_export")
     if replay_after:
-        after, _, _ = core._batch(trained, steps, **settings)
+        after, _, _ = core._batch(trained, steps, phase_entropy=True, **settings)
     else:
         # The gradient does not use this second float64 pass. Training skips it.
         after = {"replayed": False}
@@ -1543,6 +1557,7 @@ def update(model, episodes, *, device, gamma=1.0, gae_lambda=0.95, clip=0.2,
         "deck_credit_count": deck_credits,
         "fork_baseline_count": len(forks), "fork_override_count": sum(row["applied"] for row in forks),
         "fork_overrides": forks, "before": before, "after": after,
+        "pbrs": pbrs, "phase_entropy": {"before": before.pop("phase_entropy"), "after": after.pop("phase_entropy", None)},
         "old_policy_replay_steps": len(steps) - reused_steps,
         "old_policy_reused_steps": reused_steps,
         "audit_mode": audit_mode, "audit_cpu64_replayed": cpu64_audit, "audit_gpu": gpu_audit,

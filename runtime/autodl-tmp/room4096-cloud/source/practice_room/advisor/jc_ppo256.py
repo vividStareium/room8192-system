@@ -22,6 +22,7 @@ from types import ModuleType
 import numpy as np
 
 from . import jc_joint_v3_model as v3
+from . import jc_pbrs
 
 
 KINDS = v3.KINDS
@@ -38,6 +39,7 @@ _CONTEXT_ARCHITECTURES = ("deep4096_context", "deep4096_context256", "deep4096_v
                           *_ROOM_ARCHITECTURES)
 _CONTEXT_BRANCH = {KINDS.index("event"): 0, KINDS.index("shop_mid"): 1, KINDS.index("shop_final"): 1}
 _DECK_PHASE = KINDS.index("deck")
+_SHOP_FINAL_PHASE = KINDS.index("shop_final")
 _room256_input_capture = ContextVar("room256_input_capture", default=None)
 
 
@@ -362,18 +364,29 @@ def _recorded_step(model, record, old_value, advantage, target, *, room256_item_
     return _Step(phase, pack, prior, selected, log_probs, network_logits, old_value, advantage, target)
 
 
-def _prepare(model, episodes, gamma, gae_lambda):
+def _prepare(model, episodes, gamma, gae_lambda, *, pbrs_config=None):
+    config = jc_pbrs.PBRSConfig() if pbrs_config is None else pbrs_config
     steps = []
     forks = []
     openings = []
     deck_credits = 0
     rewards = {False: [], True: []}
+    raw_rewards = []
+    raw_failures = shaped_steps = sign_flips = 0
+    shaping_sum = 0.0
+    pbrs = dict(mode=config.mode, beta=config.beta, phase_gate=config.phase_gate, episodes_shaped=0,
+                max_telescope_error=0.0, mean_abs_shaping=0.0, shop_final_steps=0,
+                shop_final_sign_flip_rate=0.0, failure_rate=0.0, raw_terminal_reward_mean=0.0)
     for ep_index, episode in enumerate(episodes):
         reward = v3._number(episode["terminal_reward"], "terminal_reward")
         failed = episode["failed"]
         if type(failed) is not bool or (failed and reward >= 0):
             raise ValueError("failed episodes require an explicit negative terminal_reward")
         rewards[failed].append(reward)
+        grpo_only = episode.get("grpo_actor_only") is True
+        if not grpo_only:
+            raw_rewards.append(v3._number(episode.get("raw_terminal_reward", reward), "raw_terminal_reward"))
+            raw_failures += failed
         trace = episode["steps"]
         collected = type(trace) is _Room256Collected
         if collected:
@@ -400,13 +413,42 @@ def _prepare(model, episodes, gamma, gae_lambda):
                       else [v3._number(step["value"], "old value") for step in trace])
         terminal_only = np.zeros(len(trace))
         terminal_only[-1] = reward
-        advantages, targets = gae(terminal_only, old_values, gamma=gamma, gae_lambda=gae_lambda)
+        if grpo_only and (collected or any(record["kind"] != "shop_final" for record in trace)):
+            raise ValueError("actor-only GRPO requires archived shop_final decisions")
+        terminal = episode.get("terminal")
+        truncated = (episode.get("truncated") is True or
+                     (isinstance(terminal, dict) and terminal.get("status") == "truncated"))
+        bootstrap = 0.0
+        if truncated:
+            supplied = episode.get("bootstrap_value")
+            bootstrap = old_values[-1] if supplied is None else v3._number(supplied, "bootstrap_value")
+        shaping = config.enabled and not grpo_only
+        phis = None
+        if shaping:
+            phis = jc_pbrs.episode_potentials(trace, collected=collected,
+                         explicit_potentials=episode.get("potentials"),
+                         phase_gate=config.phase_gate, gate_start=config.gate_start)
+        deck_return = reward if not truncated else reward + bootstrap
+        learning_deck_delta = None
+        if shaping or truncated:
+            phases = ([step.phase for step in trace] if collected else [record["kind"] for record in trace])
+            advantages, targets, diag = jc_pbrs.shape_episode_gae(
+                terminal_only, old_values, phis, gamma=gamma, gae_lambda=gae_lambda, config=config,
+                truncated=truncated, terminal_phi=episode.get("terminal_phi"), bootstrap_value=bootstrap,
+                phases=phases, grpo_actor_only=grpo_only)
+            if shaping:
+                pbrs["episodes_shaped"] += 1
+                pbrs["max_telescope_error"] = max(pbrs["max_telescope_error"], diag["telescope_error"])
+                shaped_steps += len(trace)
+                shaping_sum += diag["mean_abs_shaping"] * len(trace)
+                sign_flips += diag["shop_final_sign_flips"]
+                if gamma == 1.0 and deck_indices and config.mode == "learning":
+                    learning_deck_delta = config.beta * (diag["phi_terminal"] - phis)
+        else:
+            advantages, targets = gae(terminal_only, old_values, gamma=gamma, gae_lambda=gae_lambda)
         room256_item_table = None
         if type(trace) is _Room256Trace and getattr(model, "architecture", None) in _ROOM_ARCHITECTURES:
             room256_item_table = model._pack_room256_item_table(trace.item_rows)
-        grpo_only = episode.get("grpo_actor_only") is True
-        if grpo_only and (collected or any(record["kind"] != "shop_final" for record in trace)):
-            raise ValueError("actor-only GRPO requires archived shop_final decisions")
         ep_aux = None if failed or grpo_only else episode.get("aux_targets")
         if ep_aux is not None:
             ep_aux = np.asarray(ep_aux, dtype=np.float64)
@@ -414,12 +456,17 @@ def _prepare(model, episodes, gamma, gae_lambda):
                 zip(trace, old_values, advantages, targets)):
             advantage = float(base)
             if collected:
+                pbrs["shop_final_steps"] += record.phase == _SHOP_FINAL_PHASE
                 if gamma == 1.0 and record.phase == _DECK_PHASE and len(record.prior) > 1:
-                    advantage = v3._number(reward - old_value, "deck advantage")
+                    advantage = deck_return - old_value
+                    if learning_deck_delta is not None:
+                        advantage += learning_deck_delta[index]
+                    advantage = v3._number(advantage, "deck advantage")
                     deck_credits += 1
                 steps.append(replace(record, advantage=advantage, target=float(target), aux_target=ep_aux))
                 continue
             multi = len(record["options"]) > 1
+            pbrs["shop_final_steps"] += not grpo_only and record["kind"] == "shop_final"
             if grpo_only:
                 # A missing or nonfinite branch score supplies no actor credit.
                 score = record.get("grpo_advantage")
@@ -436,7 +483,10 @@ def _prepare(model, episodes, gamma, gae_lambda):
                               "applied": applied})
             elif gamma == 1.0 and record["kind"] == "deck" and multi:
                 # The deck prefixes can precede 150+ decisions. Avoid lambda attenuation.
-                advantage = v3._number(reward - old_value, "deck advantage")
+                advantage = deck_return - old_value
+                if learning_deck_delta is not None:
+                    advantage += learning_deck_delta[index]
+                advantage = v3._number(advantage, "deck advantage")
                 deck_credits += 1
             step_obj = _recorded_step(model, record, old_value, advantage, float(target),
                                       room256_item_table=room256_item_table)
@@ -453,7 +503,70 @@ def _prepare(model, episodes, gamma, gae_lambda):
                              "conditional_logps": conditional, "joint_logp": math.fsum(conditional)})
     if rewards[True] and rewards[False] and max(rewards[True]) >= min(rewards[False]):
         raise ValueError("failure rewards must be below every successful terminal reward")
-    return steps, forks, deck_credits, len(rewards[True]), openings
+    pbrs["mean_abs_shaping"] = shaping_sum / max(shaped_steps, 1)
+    pbrs["shop_final_sign_flip_rate"] = sign_flips / max(pbrs["shop_final_steps"], 1)
+    pbrs["failure_rate"] = raw_failures / max(len(raw_rewards), 1)
+    if raw_rewards:
+        pbrs["raw_terminal_reward_mean"] = math.fsum(reward / len(raw_rewards) for reward in raw_rewards)
+    return steps, forks, deck_credits, len(rewards[True]), openings, pbrs
+
+
+def _resolve_phase_entropy_coefs(environ=None, *, phase_entropy_coefs=None):
+    env = os.environ if environ is None else environ
+    if phase_entropy_coefs is None:
+        value = env.get("UMA_PPO_PHASE_ENTROPY_COEFS")
+        if value is None:
+            return None
+        value = value.strip()
+        if value.startswith("{"):
+            phase_entropy_coefs = json.loads(value, object_pairs_hook=v3._unique_keys)
+        else:
+            phase_entropy_coefs = {}
+            for entry in value.split(","):
+                phase, sep, coef = entry.partition("=")
+                phase = phase.strip()
+                if not sep or phase in phase_entropy_coefs:
+                    raise ValueError("UMA_PPO_PHASE_ENTROPY_COEFS requires unique phase=coef pairs")
+                phase_entropy_coefs[phase] = float(coef)
+    if not isinstance(phase_entropy_coefs, Mapping):
+        raise ValueError("phase_entropy_coefs must map phases to coefficients")
+    resolved = {}
+    for phase, coef in phase_entropy_coefs.items():
+        if phase not in KINDS:
+            raise ValueError(f"unknown entropy phase: {phase!r}")
+        resolved[phase] = jc_pbrs._nonnegative(coef, f"{phase} entropy_coef")
+    return resolved or None
+
+
+def _phase_entropy_vector(entropy_coef, phase_entropy_coefs):
+    coefs = _resolve_phase_entropy_coefs(phase_entropy_coefs=phase_entropy_coefs)
+    return None if coefs is None else tuple(coefs.get(kind, entropy_coef) for kind in KINDS)
+
+
+class _PhaseEntropy:
+    def __init__(self):
+        self.forced = [0] * len(KINDS)
+        self.options = [0] * len(KINDS)
+        self.sums = [0.0] * len(KINDS)
+        self.normalized = [0.0] * len(KINDS)
+
+    def add(self, phase, n_opts, entropy):
+        if n_opts > 1:
+            self.options[phase] += n_opts
+            self.sums[phase] += entropy
+            self.normalized[phase] += entropy / math.log(n_opts)
+        else:
+            self.forced[phase] += 1
+
+    def report(self, counts, entropy_coef, phase_ent):
+        return {
+            kind: dict(count=int(count), forced_count=self.forced[phase],
+                       mean_entropy=self.sums[phase] / max(int(count), 1),
+                       mean_normalized_entropy=self.normalized[phase] / max(int(count), 1),
+                       mean_n_opts=self.options[phase] / max(int(count), 1),
+                       entropy_coef=entropy_coef if phase_ent is None else phase_ent[phase])
+            for phase, (kind, count) in enumerate(zip(KINDS, counts))
+        }
 
 
 def _stability_options(*, normalize_advantages, advantage_clip, max_grad_norm,
@@ -657,11 +770,14 @@ def _room_batch_pack(chunk, pooled_only):
 
 
 def _batch(model, steps, *, clip, entropy_coef, value_coef, grad=None, replay=False,
-           replay_timing=None, value_loss_type="mse", huber_delta=1.0, value_clip=None, kl=None):
+           replay_timing=None, value_loss_type="mse", huber_delta=1.0, value_clip=None, kl=None,
+           phase_ent=None, phase_entropy=False):
     params = model.params
     split_policy = "critic_global_w" in params
     stats = dict.fromkeys(("policy_loss", "value_loss", "entropy", "clip_fraction", "old_kl"), 0.0)
     actor_counts = np.zeros(len(KINDS), dtype=int)
+    entropy_report = _PhaseEntropy() if phase_entropy else None
+    weighted_entropy = 0.0
     active = np.zeros(len(KINDS), dtype=bool)
     buckets = [[] for _ in KINDS]
     for step in steps:
@@ -685,6 +801,7 @@ def _batch(model, steps, *, clip, entropy_coef, value_coef, grad=None, replay=Fa
         if timed:
             forward_ns += perf_counter_ns() - started
     for phase, bucket in enumerate(buckets):
+        phase_coef = entropy_coef if phase_ent is None else phase_ent[phase]
         for chunk in _chunks(bucket):
             if timed:
                 pack_started = perf_counter_ns()
@@ -741,6 +858,10 @@ def _batch(model, steps, *, clip, entropy_coef, value_coef, grad=None, replay=Fa
                 if len(step.prior) > 1:
                     probs = np.exp(log_probs)
                     entropy = -float(probs @ log_probs)
+                    if phase_ent is not None:
+                        weighted_entropy += phase_coef * entropy
+                    if entropy_report is not None:
+                        entropy_report.add(phase, len(step.prior), entropy)
                     log_ratio = float(log_probs[step.selected] - step.old_log_probs[step.selected])
                     if kl is not None:
                         log_delta = min(log_ratio, _KL_LOG_RATIO_LIMIT)
@@ -753,9 +874,11 @@ def _batch(model, steps, *, clip, entropy_coef, value_coef, grad=None, replay=Fa
                     stats["old_kl"] += float(np.exp(step.old_log_probs) @ (step.old_log_probs - log_probs))
                     actor_counts[phase] += 1
                     if with_grad:
-                        derivative = -slope * probs + entropy_coef * probs * (log_probs + entropy)
+                        derivative = -slope * probs + phase_coef * probs * (log_probs + entropy)
                         derivative[step.selected] += slope
                         actor_derivative[span] = derivative / actor_total
+                elif entropy_report is not None:
+                    entropy_report.add(phase, len(step.prior), 0.0)
                 start = end
             if timed:
                 check_ns += perf_counter_ns() - check_started
@@ -778,7 +901,10 @@ def _batch(model, steps, *, clip, entropy_coef, value_coef, grad=None, replay=Fa
     stats["value_loss"] /= critic_count
     for name in ("policy_loss", "entropy", "clip_fraction", "old_kl"):
         stats[name] /= actor_count
-    stats["loss"] = stats["policy_loss"] - entropy_coef * stats["entropy"] + value_coef * stats["value_loss"]
+    entropy_bonus = entropy_coef * stats["entropy"] if phase_ent is None else weighted_entropy / actor_count
+    stats["loss"] = stats["policy_loss"] - entropy_bonus + value_coef * stats["value_loss"]
+    if entropy_report is not None:
+        stats["phase_entropy"] = entropy_report.report(actor_counts, entropy_coef, phase_ent)
     if timed:
         replay_timing.update(
             old_cpu64_pack_ns=pack_ns,
@@ -789,10 +915,11 @@ def _batch(model, steps, *, clip, entropy_coef, value_coef, grad=None, replay=Fa
 
 
 def _collected_before(steps, *, entropy_coef, value_coef, value_loss_type="mse", huber_delta=1.0,
-                      value_clip=None, **_):
+                      value_clip=None, phase_ent=None, phase_entropy=False, **_):
     # With the behavior policy on both sides, the ratio is one and KL is zero.
     counts = np.zeros(len(KINDS), dtype=int)
-    policy_loss = entropy = value_loss = 0.0
+    entropy_report = _PhaseEntropy() if phase_entropy else None
+    policy_loss = entropy = value_loss = weighted_entropy = 0.0
     for step in steps:
         if step.critic_weight:
             objective, _ = _value_objective(step.old_value, step.target, step.old_value,
@@ -801,14 +928,25 @@ def _collected_before(steps, *, entropy_coef, value_coef, value_loss_type="mse",
         if len(step.prior) > 1:
             counts[step.phase] += 1
             policy_loss -= step.advantage
-            entropy -= float(np.exp(step.old_log_probs) @ step.old_log_probs)
+            row_entropy = -float(np.exp(step.old_log_probs) @ step.old_log_probs)
+            entropy += row_entropy
+            if phase_ent is not None:
+                weighted_entropy += phase_ent[step.phase] * row_entropy
+            if entropy_report is not None:
+                entropy_report.add(step.phase, len(step.prior), row_entropy)
+        elif entropy_report is not None:
+            entropy_report.add(step.phase, len(step.prior), 0.0)
     actors = max(int(counts.sum()), 1)
     policy_loss /= actors
     entropy /= actors
     value_loss /= _critic_count(steps)
-    return dict(policy_loss=policy_loss, entropy=entropy, value_loss=value_loss,
-                clip_fraction=0.0, old_kl=0.0,
-                loss=policy_loss - entropy_coef * entropy + value_coef * value_loss), counts
+    entropy_bonus = entropy_coef * entropy if phase_ent is None else weighted_entropy / actors
+    stats = dict(policy_loss=policy_loss, entropy=entropy, value_loss=value_loss,
+                 clip_fraction=0.0, old_kl=0.0,
+                 loss=policy_loss - entropy_bonus + value_coef * value_loss)
+    if entropy_report is not None:
+        stats["phase_entropy"] = entropy_report.report(counts, entropy_coef, phase_ent)
+    return stats, counts
 
 
 def _integer(value, label):
@@ -880,7 +1018,9 @@ def update(model, episodes, *, gamma=1.0, gae_lambda=0.95, clip=0.2, entropy_coe
            value_coef=0.5, learning_rate=3e-4, epochs=4, batch_size=32, seed=0, replay_after=True,
            normalize_advantages: bool | None = None, advantage_clip: float | None = None,
            max_grad_norm: float | None = None, value_loss_type: str | None = None,
-           huber_delta: float | None = None, value_clip: float | None = None, target_kl: float | None = None):
+           huber_delta: float | None = None, value_clip: float | None = None, target_kl: float | None = None,
+           pbrs_mode: str | None = None, pbrs_beta: float | None = None,
+           pbrs_phase_gate: bool | None = None, phase_entropy_coefs: dict[str, float] | None = None):
     """Run mini-batch clipped PPO from one frozen rollout model.
 
     Episodes have steps, terminal_reward, failed and deck_mode (fixed/open).
@@ -893,6 +1033,8 @@ def update(model, episodes, *, gamma=1.0, gae_lambda=0.95, clip=0.2, entropy_coe
     a fork override, each sampled deck prefix gets full terminal credit minus
     its old value. The critic regresses the real-trajectory GAE targets.
     Actor-only GRPO episodes contribute their supplied final-shop advantages.
+    PBRS is opt-in. Phase entropy coefficients weight raw entropy in the loss.
+    The report normalizes entropy over decisions with multiple legal options.
     Adam moments are local to this rollout update and used across its epochs.
     Returns a new frozen model and a JSON-compatible report.
     """
@@ -909,18 +1051,21 @@ def update(model, episodes, *, gamma=1.0, gae_lambda=0.95, clip=0.2, entropy_coe
     episodes = list(episodes)
     if not episodes:
         raise ValueError("PPO needs at least one episode")
-    steps, forks, deck_credits, failures, openings = _prepare(model, episodes, gamma, gae_lambda)
+    config = jc_pbrs.resolve_pbrs_config(pbrs_mode=pbrs_mode, pbrs_beta=pbrs_beta, pbrs_phase_gate=pbrs_phase_gate)
+    phase_ent = _phase_entropy_vector(entropy_coef, phase_entropy_coefs)
+    steps, forks, deck_credits, failures, openings, pbrs = _prepare(
+        model, episodes, gamma, gae_lambda, pbrs_config=config)
     options = _stability_options(normalize_advantages=normalize_advantages, advantage_clip=advantage_clip,
                                  max_grad_norm=max_grad_norm, value_loss_type=value_loss_type,
                                  huber_delta=huber_delta, value_clip=value_clip, target_kl=target_kl)
     advantage_stats = _normalize_advantages(steps, options["normalize_advantages"], options["advantage_clip"])
     stability = _StabilityReport(options["max_grad_norm"], options["target_kl"])
-    settings = dict(clip=clip, entropy_coef=entropy_coef, value_coef=value_coef,
+    settings = dict(clip=clip, entropy_coef=entropy_coef, phase_ent=phase_ent, value_coef=value_coef,
                     **{k: options[k] for k in ("value_loss_type", "huber_delta", "value_clip")})
-    before, counts, _ = _batch(model, steps, replay=True, **settings)
+    before, counts, _ = _batch(model, steps, replay=True, phase_entropy=True, **settings)
     trained = _adam(model, steps, np.random.default_rng(seed), learning_rate, epochs, batch_size, settings, stability)
     if replay_after:
-        after, _, _ = _batch(trained, steps, **settings)
+        after, _, _ = _batch(trained, steps, phase_entropy=True, **settings)
     else:
         after = {"replayed": False}
     delta = trained.params["heads"] - model.params["heads"]
@@ -933,6 +1078,7 @@ def update(model, episodes, *, gamma=1.0, gae_lambda=0.95, clip=0.2, entropy_coe
         "deck_credit_count": deck_credits,
         "fork_baseline_count": len(forks), "fork_override_count": sum(row["applied"] for row in forks),
         "fork_overrides": forks, "before": before, "after": after,
+        "pbrs": pbrs, "phase_entropy": {"before": before.pop("phase_entropy"), "after": after.pop("phase_entropy", None)},
         "advantage_stats": advantage_stats, **stability.metrics(),
     }
 
