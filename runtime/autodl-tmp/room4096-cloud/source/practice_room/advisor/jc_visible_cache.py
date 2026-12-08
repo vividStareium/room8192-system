@@ -126,6 +126,8 @@ _BOOL, _FLOAT, _LIST, _TUPLE, _MAP = range(5)
 
 
 def _sorted_keys(value):
+    if type(value) is dict and all(type(key) is str for key in value):
+        return sorted(value)
     return sorted(value, key=lambda key: (type(key).__name__, key))
 
 
