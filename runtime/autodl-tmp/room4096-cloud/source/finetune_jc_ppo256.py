@@ -20,10 +20,11 @@ held-out evaluation of the start checkpoint, never with another training batch.
 """
 
 import argparse
-from collections import Counter
+from collections import Counter, deque
 from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor, as_completed
 from contextlib import contextmanager, nullcontext
-from dataclasses import replace
+from dataclasses import dataclass, replace
+from functools import partial
 import gzip
 import hashlib
 from inspect import Parameter, signature
@@ -38,7 +39,8 @@ from random import Random
 from statistics import fmean
 import struct
 import sys
-from threading import Lock
+from tempfile import NamedTemporaryFile
+from threading import Condition, Lock, Thread
 from time import perf_counter
 
 sys.dont_write_bytecode = True
@@ -751,18 +753,172 @@ def _generated_room256_item_table(rows):
     return table.astype(np.float32)
 
 
-def worker_play(job, *, archive_timing=False, prepare_ppo=False):
+@dataclass(frozen=True)
+class AsyncArchiveConfig:
+    enabled: bool = False
+    max_workers: int = 2
+    max_queue: int = 16
+    max_bytes: int = 256 * 1024 * 1024
+    compress: bool = False
+
+
+def resolve_async_archive_config(environ=None):
+    env = os.environ if environ is None else environ
+
+    def enabled(name):
+        return env.get(name, '').strip().lower() in ('1', 'true', 'on')
+
+    def limit(name, default, minimum, maximum=None):
+        try:
+            value = int(env.get(name, default))
+        except (TypeError, ValueError):
+            value = default
+        value = max(minimum, value)
+        return value if maximum is None else min(maximum, value)
+
+    active = enabled('UMA_ROLLOUT_ASYNC_ARCHIVE')
+    return AsyncArchiveConfig(
+        enabled=active,
+        max_workers=limit('UMA_ROLLOUT_ASYNC_ARCHIVE_WORKERS', 2, 1, 4),
+        max_queue=limit('UMA_ROLLOUT_ASYNC_ARCHIVE_QUEUE_MAX', 16, 1, 64),
+        max_bytes=limit('UMA_ROLLOUT_ASYNC_ARCHIVE_MAX_BYTES', 256 * 1024 * 1024, 1024 * 1024),
+        compress=active and enabled('UMA_ROLLOUT_ASYNC_COMPRESS'),
+    )
+
+
+class AsyncArchiveWriter:
+    """Seal immutable payloads with bounded queued and in-flight work."""
+
+    _publish_lock = Lock()
+
+    def __init__(self, max_workers=2, max_queue=16, max_bytes=256 * 1024 * 1024):
+        self.max_queue = min(64, max(1, max_queue))
+        self.max_bytes = max(1024 * 1024, max_bytes)
+        self._condition = Condition()
+        self._tasks = deque()
+        self._threads = []
+        self._indices = set()
+        self._results = {}
+        self._pending_count = self._pending_bytes = 0
+        self._closing = False
+        self._error = None
+        try:
+            for index in range(min(4, max(1, max_workers))):
+                thread = Thread(target=self._run, name=f'rollout-archive-{index}')
+                thread.start()
+                self._threads.append(thread)
+        except BaseException:
+            self.drain()
+            raise
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_exc):
+        self.drain()
+
+    def submit(self, index, path, data, *, already_compressed=True, compress_level=1):
+        with self._condition:
+            if self._error is not None:
+                raise self._error
+            if self._closing:
+                raise RuntimeError('Archive writer is closed')
+            if not isinstance(data, (bytes, bytearray, memoryview)):
+                raise TypeError('Archive data must be bytes, bytearray, or memoryview')
+            data = data if type(data) is bytes else bytes(data)
+            size = len(data)
+            self._condition.wait_for(lambda: (
+                self._error is not None or self._closing
+                or (self._pending_count < self.max_queue
+                    and (self._pending_bytes + size <= self.max_bytes or self._pending_count == 0))
+            ))
+            if self._error is not None:
+                raise self._error
+            if self._closing:
+                raise RuntimeError('Archive writer is closed')
+            if index in self._indices:
+                raise ValueError(f'Archive index already submitted: {index}')
+            path = Path(path)
+            self._indices.add(index)
+            self._tasks.append((index, path, data, already_compressed, compress_level))
+            self._pending_count += 1
+            self._pending_bytes += size
+            self._condition.notify_all()
+
+    def _run(self):
+        while True:
+            with self._condition:
+                self._condition.wait_for(lambda: self._tasks or self._closing)
+                if not self._tasks:
+                    return
+                index, path, data, already_compressed, compress_level = self._tasks.popleft()
+            size = len(data)
+            try:
+                result = self._write(path, data, already_compressed, compress_level)
+                with self._condition:
+                    self._results[index] = result
+            except BaseException as exc:
+                with self._condition:
+                    if self._error is None:
+                        self._error = exc.with_traceback(None)
+                    self._condition.notify_all()
+            finally:
+                del data
+                with self._condition:
+                    self._pending_count -= 1
+                    self._pending_bytes -= size
+                    self._condition.notify_all()
+
+    def _write(self, path, data, already_compressed, compress_level):
+        started = perf_counter()
+        if os.path.lexists(path):
+            raise RuntimeError(f'Rollout file already exists: {path}')
+        archive = data if already_compressed else gzip.compress(data, compresslevel=compress_level, mtime=0)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        temporary = None
+        try:
+            with NamedTemporaryFile(dir=path.parent, prefix=f'.{path.name}.tmp.', delete=False) as stream:
+                temporary = Path(stream.name)
+                stream.write(archive)
+                stream.flush()
+                os.fsync(stream.fileno())
+            if temporary.read_bytes() != archive:
+                raise RuntimeError(f'Sealed bytes differ: {path}')
+            archive_sha = train.digest(archive)
+            with self._publish_lock:
+                if os.path.lexists(path):
+                    raise RuntimeError(f'Rollout file already exists: {path}')
+                os.replace(temporary, path)
+                temporary = None
+        finally:
+            if temporary is not None:
+                temporary.unlink(missing_ok=True)
+        return archive_sha, len(archive), perf_counter() - started
+
+    def drain(self):
+        with self._condition:
+            self._closing = True
+            self._condition.notify_all()
+        for thread in self._threads:
+            thread.join()
+        with self._condition:
+            if self._error is not None:
+                raise self._error
+            return dict(sorted(self._results.items()))
+
+
+def worker_play(job, *, archive_timing=False, prepare_ppo=False, archive_raw=False):
     if not prepare_ppo:
-        return _worker_play(job, archive_timing=archive_timing)
+        return _worker_play(job, archive_timing=archive_timing, archive_raw=archive_raw)
     inputs = []
     token = core._room256_input_capture.set(inputs)
     try:
-        return _worker_play(job, archive_timing=archive_timing, inputs=inputs)
+        return _worker_play(job, archive_timing=archive_timing, inputs=inputs, archive_raw=archive_raw)
     finally:
         core._room256_input_capture.reset(token)
 
 
-def _worker_play(job, *, archive_timing, inputs=None):
+def _worker_play(job, *, archive_timing, inputs=None, archive_raw=False):
     current, old, model, checksum = WORKER
     space = old if job['group'] == 'OLD' else current
     if WORKER_HEAD_TO_HEAD_RELEASE is not None:
@@ -787,7 +943,7 @@ def _worker_play(job, *, archive_timing, inputs=None):
         train.require(encoded.find(b',"trace":[', 0, prefix_limit) >= 0 and encoded.endswith(b']}'),
                       f'Room256 trace is outside the dashboard archive layout (seed {job["seed"]}, '
                       f'metadata limit {prefix_limit} bytes)')
-        archive = gzip.compress(encoded, compresslevel=1, mtime=0)
+        archive = encoded if archive_raw else gzip.compress(encoded, compresslevel=1, mtime=0)
         if inputs is not None:
             trace = row['trace']
             train.require(len(inputs) == len(trace), 'Room256 PPO inputs differ from the executed trace')
@@ -816,7 +972,7 @@ def _worker_play(job, *, archive_timing, inputs=None):
 def collect(jobs, checkpoint, frozen, workers, output, *, head_to_head=False, phase_timing=None,
             _keep_room256_indices=False, _reuse_room256_inputs=False,
             _rollout_config=None, _rollout_model=None, _allow_batched_rollout=True,
-            _resident_parameter_sha=None):
+            _resident_parameter_sha=None, _async_archive=None):
     from practice_room.japan_cup import jc_training_release
     release = frozen.get('training_release')
     release_binding = jc_training_release.worker_binding(release)
@@ -871,6 +1027,13 @@ def collect(jobs, checkpoint, frozen, workers, output, *, head_to_head=False, ph
     timed_rollout = completion_order and phase_timing is not None
     encode_times = []
     completion_times = []
+    if isinstance(_async_archive, AsyncArchiveConfig):
+        archive_config = _async_archive
+    else:
+        archive_config = resolve_async_archive_config()
+        if _async_archive is not None:
+            archive_config = replace(archive_config, enabled=bool(_async_archive))
+    archive_raw = archive_config.enabled and archive_config.compress
 
     def record_completion(_future):
         completion_times.append(perf_counter())
@@ -878,7 +1041,9 @@ def collect(jobs, checkpoint, frozen, workers, output, *, head_to_head=False, ph
     entries = [None] * len(jobs)
     rows = [None] * len(jobs)
     server_ctx = rollout_server if rollout_server is not None else nullcontext()
-    with server_ctx as active_server:
+    archive_ctx = (AsyncArchiveWriter(archive_config.max_workers, archive_config.max_queue, archive_config.max_bytes)
+                   if archive_config.enabled else nullcontext())
+    with archive_ctx as archive_writer, server_ctx as active_server:
         pool_initargs = (*initargs, active_server.worker_endpoint()) if active_server is not None else initargs
         with ProcessPoolExecutor(max_workers=worker_count,
                                  mp_context=mp_ctx,
@@ -888,6 +1053,8 @@ def collect(jobs, checkpoint, frozen, workers, output, *, head_to_head=False, ph
                 if completion_order:
                     pending = {}
                     worker_options = {'archive_timing': True} if timed_rollout else {}
+                    if archive_raw:
+                        worker_options['archive_raw'] = True
                     for index, job in enumerate(jobs):
                         # One full episode per batch retains independent CPU64 replay.
                         options = (dict(worker_options, prepare_ppo=True)
@@ -897,14 +1064,16 @@ def collect(jobs, checkpoint, frozen, workers, output, *, head_to_head=False, ph
                             future.add_done_callback(record_completion)
                         pending[future] = index
                 else:
-                    results = enumerate(executor.map(worker_play, jobs))
+                    play = partial(worker_play, archive_raw=True) if archive_raw else worker_play
+                    results = enumerate(executor.map(play, jobs))
             if completion_order:
                 # Drop completed futures so their result bytes do not accumulate in the parent.
                 results = ((pending.pop(future), future.result()) for future in as_completed(pending))
             for completed, (index, payload) in enumerate(results, 1):
                 archive_started = perf_counter()
                 path = output / f'episode-{index:04d}.json.gz'
-                train.require(not path.exists(), f'Rollout file already exists: {path}')
+                if archive_writer is None:
+                    train.require(not path.exists(), f'Rollout file already exists: {path}')
                 prepared_row = None
                 if type(payload) is tuple:
                     if len(payload) == 3:
@@ -916,7 +1085,8 @@ def collect(jobs, checkpoint, frozen, workers, output, *, head_to_head=False, ph
                 room_archive = type(payload) is bytes
                 if room_archive:
                     archive = payload
-                    row = prepared_row if prepared_row is not None else json.loads(gzip.decompress(archive))
+                    row = (prepared_row if prepared_row is not None else
+                           json.loads(archive if archive_raw else gzip.decompress(archive)))
                     job = jobs[index]
                     train.require(train.wire(row['job']) == train.wire(job)
                                   and row['seed'] == row['opening']['seed'] == job['seed']
@@ -928,9 +1098,17 @@ def collect(jobs, checkpoint, frozen, workers, output, *, head_to_head=False, ph
                     row['opening']['deck'] = tuple(tuple(pair) for pair in row['opening']['deck'])
                 else:
                     row = payload
-                    archive = gzip.compress(train.wire(row), compresslevel=3, mtime=0)
-                archive_sha = train.seal(path, archive)  # Seal compares the bytes on disk.
-                entry = dict(path=path.name, sha256=archive_sha, job=row['job'])
+                    archive = train.wire(row)
+                entry = dict(path=path.name, job=row['job'])
+                if archive_writer is None:
+                    if not room_archive:
+                        archive = gzip.compress(archive, compresslevel=3, mtime=0)
+                    entry['sha256'] = train.seal(path, archive)
+                    archive_bytes += len(archive)
+                else:
+                    archive_writer.submit(index, path, archive,
+                                          already_compressed=room_archive and not archive_raw,
+                                          compress_level=1 if room_archive else 3)
                 purchases = (prepared_row.pop('skill_purchases', None) if prepared_row is not None
                              else _episode_skill_purchases(row))
                 if purchases is not None:
@@ -946,9 +1124,9 @@ def collect(jobs, checkpoint, frozen, workers, output, *, head_to_head=False, ph
                                   'Finished training career lacks verified same-race means')
                     entry.update(player_mean_raw_seconds=float(player), rival_mean_raw_seconds=float(rival))
                 entries[index] = entry
-                archive_bytes += len(archive)
                 del archive, payload
-                archive_seconds += perf_counter() - archive_started
+                if archive_writer is None:
+                    archive_seconds += perf_counter() - archive_started
                 trace = row['trace']
                 if prepared_row is None:
                     if room_archive and _keep_room256_indices and trace and _ROOM256_ITEM_ROWS in trace[-1]:
@@ -958,6 +1136,11 @@ def collect(jobs, checkpoint, frozen, workers, output, *, head_to_head=False, ph
                 rows[index] = row
                 print(f'{output.name}: {completed}/{len(jobs)} {row["job"]["group"]} '
                       f'{row["terminal"]["status"]} {row["player_seconds"]:.1f}s', flush=True)
+        if archive_writer is not None:
+            for index, (sha, size, seconds) in archive_writer.drain().items():
+                entries[index].update(sha256=sha, archive_bytes=size, archive_seconds=seconds)
+                archive_bytes += size
+                archive_seconds += seconds
     rollout_telemetry = None
     if rollout_server is not None:
         rollout_telemetry = rollout_server.telemetry()

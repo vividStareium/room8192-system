@@ -93,6 +93,15 @@ def rng_sha(game):
     return digest(wire(game.rng.getstate()))
 
 
+def _rng_state_sha256(state):
+    if (type(state) is tuple and len(state) == 3 and type(state[0]) is int
+            and type(state[1]) is tuple and state[2] is None
+            and all(type(x) is int for x in state[1])):
+        raw = f'[{state[0]},[{",".join(map(str, state[1]))}],null]'.encode('ascii')
+        return digest(raw)
+    return digest(wire(state))
+
+
 def model_sha(model):
     return digest(wire(core_api().serialize(model)))
 
@@ -309,12 +318,15 @@ def record_cultivation_score(terminal, game):
 
 
 def run_career(ep, model, space, stats, rng, *, include_trace=True, fork_seeds=()):
+    from practice_room.advisor.jc_visible_cache import episode_cache_namespace
+
     require(rng is not None and rng is not ep.game.rng, 'Career requires an independent policy RNG')
     trace, counts = [], Counter()
     window = None
+    last_rng_state, last_rng_sha = None, None
     room = getattr(model, 'architecture', None) in ROOM_ARCHITECTURES
     next_stop = room_policy_api().next_stop if room else runner.next_stop
-    with room_policy_api().rollout_caches() if room else nullcontext():
+    with episode_cache_namespace(object()), (room_policy_api().rollout_caches() if room else nullcontext()):
         while (stop := measured(stats, 'engine_progression', next_stop, ep)).kind != 'done':
             if room:
                 if sum(counts.values()) >= ROOM_EPISODE_DECISION_BUDGET:
@@ -323,12 +335,12 @@ def run_career(ep, model, space, stats, rng, *, include_trace=True, fork_seeds=(
             else:
                 require(sum(counts.values()) < 500, 'Episode exceeded decision limit')
             counts[stop.kind] += 1
-            rng_before = rng_sha(ep.game)
+            state_before = ep.game.rng.getstate()
             options = measured(stats, 'candidate_features', career_options, ep, stop, space, model,
                                _for_rollout=room)
             step = decide_neural(model, stop.kind, options, stats, rng, _room_options=room)
-            require(rng_sha(ep.game) == rng_before and ep.pending == stop,
-                    'Neural decision changed the pending stop or Practice RNG')
+            if not (ep.game.rng.getstate() == state_before and ep.pending == stop):
+                raise RuntimeError('Neural decision changed the pending stop or Practice RNG')
             if fork_seeds and stop.kind == 'shop_final' and window is None:
                 window_started = perf_counter()
                 window = estimate_forks(ep, model, space, fork_seeds)
@@ -354,8 +366,12 @@ def run_career(ep, model, space, stats, rng, *, include_trace=True, fork_seeds=(
             else:
                 executed = v3.execute(ep, stop, step, stats)
             if include_trace:
+                rng_before = last_rng_sha if state_before == last_rng_state else _rng_state_sha256(state_before)
+                state_after = ep.game.rng.getstate()
+                rng_after = rng_before if state_after == state_before else _rng_state_sha256(state_after)
+                last_rng_state, last_rng_sha = state_after, rng_after
                 trace.append(dict(executed, rng_before_sha256=rng_before,
-                                  rng_after_sha256=rng_sha(ep.game)))
+                                  rng_after_sha256=rng_after))
     completed = not ep.game.failed and not getattr(ep, 'room_truncation_reason', None)
     if completed and fork_seeds:
         require(window is not None, 'Preassigned fork job finished without a target')

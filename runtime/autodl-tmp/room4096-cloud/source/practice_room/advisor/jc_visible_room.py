@@ -37,7 +37,7 @@ def require_room_deck(game):
         raise ValueError('练习房策略需要塔克 Lv50')
 
 
-@lru_cache(maxsize=8192)
+@lru_cache(maxsize=65536)
 def _identity(parts):
     # Four exactly representable 16-bit components, independent of Python's hash seed.
     raw = json.dumps(parts, ensure_ascii=False, separators=(',', ':')).encode('utf-8')
@@ -71,11 +71,21 @@ def item_row(kind, identity, related='', values=()):
     return _row(_identity((kind,)), _identity((identity,)), _identity((related,)), map(_scaled, values))
 
 
-@lru_cache(maxsize=8192)
+@lru_cache(maxsize=65536)
 def _fact_prefix(section, path, positions):
     field = path if len(positions) <= 3 else (*path, ('indices', *positions[3:]))
     coords = tuple(_scaled(n + 1) for n in positions[:3])
     return (*_identity((section,)), *_identity(field)), (*coords, *(0. for _ in range(3 - len(coords)))), _identity((section, path, positions))[0] < 0
+
+
+def _small_numeric_list(value):
+    return all(type(n) in (int, float) and abs(n) < 2**18 and isfinite(n) for n in value)
+
+
+def _emit_string_fact_row(section, path, positions, text):
+    prefix, coords, negative = _fact_prefix(section, path, positions)
+    row = [*prefix, *_identity((text,)), 1., *coords, *([0.] * 8)]
+    return [-x if x else 0. for x in row] if negative else row
 
 
 def fact_rows(section, public_value):
@@ -91,6 +101,11 @@ def fact_rows(section, public_value):
     key and a list index are distinct. Null, false, zero and empty containers
     are distinct, including after conversion to float32.
     """
+    return fact_rows_at(section, public_value)
+
+
+def fact_rows_at(section, public_value, path=(), positions=()):
+    """Encode a value at its original field path and sequence coordinates."""
     rows = []
 
     def emit(path, positions, tag, numbers=(), text=None):
@@ -111,7 +126,7 @@ def fact_rows(section, public_value):
         elif isinstance(value, (list, tuple)):
             if not value:
                 emit(path, positions, 2)
-            elif all(type(n) in (int, float) and abs(n) < 2**18 and isfinite(n) for n in value):
+            elif _small_numeric_list(value):
                 for i in range(0, len(value), 7):
                     emit((*path, None), (*positions, i), 3, value[i:i + 7])
             else:
@@ -132,7 +147,7 @@ def fact_rows(section, public_value):
         else:
             raise ValueError('unsupported public fact value')
 
-    visit(public_value, (), ())
+    visit(public_value, path, positions)
     return rows
 
 
