@@ -347,7 +347,8 @@ class _RoomInputs:
             priors.append(prior)
         self.policy = self._field(priors)
         loss_rows = np.asarray(
-            [(step.target, step.advantage, step.old_log_probs[step.selected]) for step in steps],
+            [(step.target, step.advantage, step.old_log_probs[step.selected], step.old_value,
+              step.critic_weight) for step in steps],
             dtype=self.dtype)
         first_aux = next((s.aux_target for s in steps if s.aux_target is not None), None)
         if first_aux is not None:
@@ -705,7 +706,7 @@ def _chunk_predictions(torch, params, chunk, loss_groups, tensor, depth, timing,
 
 
 def _chunk_loss(torch, params, chunk, loss_groups, tensor, settings, depth, timing, fixed, gemm,
-                trunk, readout, step_count, actor_total, activity, ratios, loss_parts):
+                trunk, readout, step_count, actor_total, activity, ratios, loss_parts, critic_count, kl_rows):
     loss = None
     for phase, width, group, states, ids, mask, sizes, value_state, widths in _chunk_predictions(
             torch, params, chunk, loss_groups, tensor, depth, timing, fixed, gemm, trunk):
@@ -715,7 +716,7 @@ def _chunk_loss(torch, params, chunk, loss_groups, tensor, settings, depth, timi
             part = _group_loss(torch, params, group, width, phase, states, residual,
                                tensor, settings, step_count, actor_total, activity, timing,
                                fixed=fixed, ids=ids, mask=mask, sizes=sizes, value_state=value_state,
-                               widths=widths, ratios=ratios)
+                               widths=widths, ratios=ratios, critic_count=critic_count, kl_rows=kl_rows)
         loss = part if loss is None else loss + part
     if loss_parts is not None:
         loss_parts.append(loss.detach())
@@ -723,15 +724,17 @@ def _chunk_loss(torch, params, chunk, loss_groups, tensor, settings, depth, timi
 
 
 def _gradient_attempt(torch, params, steps, tensor, settings, depth, option_batch, timing, fixed,
-                      gemm, trunk, readout, batched_loss, padding_waste, ratios, scaler, loss_parts):
+                      gemm, trunk, readout, batched_loss, padding_waste, ratios, scaler, loss_parts, kl_rows=None):
     actor_total = max(sum(len(step.prior) > 1 for step in steps), 1)
+    critic_count = core._critic_count(steps)
     activity = [[] for _ in core.KINDS]
     finite = []
     directml = next(iter(params.values())).device.type == "privateuseone"
     for chunk, loss_groups in _microbatches(steps, option_batch, batched_loss, padding_waste, directml):
         forward_start = perf_counter_ns() if timing is not None else 0
         loss = _chunk_loss(torch, params, chunk, loss_groups, tensor, settings, depth, timing, fixed,
-                           gemm, trunk, readout, len(steps), actor_total, activity, ratios, loss_parts)
+                           gemm, trunk, readout, len(steps), actor_total, activity, ratios, loss_parts,
+                           critic_count, kl_rows)
         finite.append(torch.isfinite(loss.detach()).to(dtype=loss.dtype))
         if timing is not None:
             backward_start = _record_phase(timing, "forward_loss_host_ns", forward_start)
@@ -767,7 +770,7 @@ def _option_budget(budget, params, steps, depth, option_batch, extra_bytes):
 def _gradients(torch, params, steps, tensor, settings, depth, option_batch, timing=None, *,
                fixed=None, budget=None, extra_bytes=0, gemm=_matmul, trunk=_residual_trunk,
                readout=nullcontext, batched_loss=None, padding_waste=0.35, ratio_report=None,
-               scaler=None, loss_parts=None):
+               scaler=None, loss_parts=None, kl=None):
     """Accumulate the entire logical minibatch before advancing any Adam clock."""
     device = next(iter(params.values())).device
     if batched_loss is None:
@@ -780,12 +783,13 @@ def _gradients(torch, params, steps, tensor, settings, depth, option_batch, timi
         working_options = _option_budget(budget, params, steps, depth, option_batch, extra_bytes)
     while True:
         ratios = [] if ratio_report is not None else None
+        kl_rows = [] if kl is not None else None
         attempt_losses = [] if loss_parts is not None else None
         attempt_timing = timing.copy() if timing is not None else None
         try:
             activity, finite = _gradient_attempt(
                 torch, params, steps, tensor, settings, depth, working_options, attempt_timing, fixed,
-                gemm, trunk, readout, batched_loss, padding_waste, ratios, scaler, attempt_losses)
+                gemm, trunk, readout, batched_loss, padding_waste, ratios, scaler, attempt_losses, kl_rows)
         except torch.OutOfMemoryError:
             if budget is None:
                 raise
@@ -805,7 +809,7 @@ def _gradients(torch, params, steps, tensor, settings, depth, option_batch, timi
         # The failed attempt's traceback and graph have left scope.
         for weight in params.values():
             weight.grad = None
-        del ratios, attempt_losses
+        del ratios, attempt_losses, kl_rows
         if budget is not None:
             torch.cuda.empty_cache()
         working_options = smaller
@@ -817,6 +821,9 @@ def _gradients(torch, params, steps, tensor, settings, depth, option_batch, timi
         timing["minibatches"] += 1
     if loss_parts is not None:
         loss_parts.extend(attempt_losses)
+    if kl_rows:
+        count = sum(len(step.prior) > 1 for step in steps)
+        kl[:] = (float(torch.stack(kl_rows).sum().item()) * count, count)
     return active
 
 
@@ -879,9 +886,22 @@ def _critic_values(torch, params, group, width, hidden, mask, sizes, value_state
     return (value_state @ params["value_w"][:, None]).squeeze(1) + params["value_bias"][0], value_state
 
 
+def _value_losses(torch, values, targets, loss_type, delta):
+    if loss_type == "huber":
+        values, targets = values.float(), targets.float()
+        if values.device.type != "privateuseone":
+            return torch.nn.functional.huber_loss(values, targets, reduction="none", delta=delta)
+        # DirectML uses the same objective through elementary operators.
+        error = (values - targets).abs()
+        quadratic = error.clamp(max=delta)
+        return 0.5 * quadratic.square() + delta * (error - quadratic)
+    return 0.5 * (values - targets).square()
+
+
 def _group_loss(torch, params, group, width, phase, hidden, residual, tensor,
                 settings, step_count, actor_total, activity, timing=None, *, fixed=None, ids=None,
-                mask=None, sizes=None, value_state=None, widths=None, ratios=None):
+                mask=None, sizes=None, value_state=None, widths=None, ratios=None, critic_count=None,
+                kl_rows=None):
     if widths is None:
         widths = ((width, len(group)),)
     if timing is not None:
@@ -900,9 +920,35 @@ def _group_loss(torch, params, group, width, phase, hidden, residual, tensor,
         targets = fixed_loss[:, 0]
     if timing is not None:
         _record_phase(timing, "minibatch_pack_upload_host_ns", pack_start)
-    errors = values - targets
-    del targets
-    loss = settings["value_coef"] * 0.5 * (errors ** 2).sum() / step_count
+    if critic_count is None:
+        critic_count = core._critic_count(group) if len(group) == step_count else step_count
+    critic_weights = None
+    if any(s.critic_weight != 1.0 for s in group):
+        critic_weights = (tensor([s.critic_weight for s in group]) if fixed is None else fixed_loss[:, 4])
+        # Mask supervised rows before evaluating either value objective.
+        targets = torch.where(critic_weights != 0, targets, values.detach())
+    value_type = settings.get("value_loss_type", "mse")
+    value_clip = settings.get("value_clip")
+    if value_type == "mse" and value_clip is None and critic_weights is None:
+        loss = settings["value_coef"] * 0.5 * ((values - targets) ** 2).sum() / critic_count
+    else:
+        old_values = None
+        if value_clip is not None:
+            old_values = (tensor([s.old_value for s in group]) if fixed is None else fixed_loss[:, 3])
+            if critic_weights is not None:
+                old_values = torch.where(critic_weights != 0, old_values, values.detach())
+        if value_type == "huber":
+            values, targets = values.float(), targets.float()
+            if old_values is not None:
+                old_values = old_values.float()
+        delta = settings.get("huber_delta", 1.0)
+        value_losses = _value_losses(torch, values, targets, value_type, delta)
+        if old_values is not None:
+            clipped_values = old_values + (values - old_values).clamp(-value_clip, value_clip)
+            value_losses = torch.maximum(value_losses, _value_losses(torch, clipped_values, targets, value_type, delta))
+        if critic_weights is not None:
+            value_losses = value_losses * critic_weights.to(value_losses.dtype)
+        loss = settings["value_coef"] * value_losses.sum() / critic_count
     if "aux_w" in params and "critic_aux_w" in params:
         if any(s.aux_target is not None for s in group):
             if fixed is None:
@@ -911,12 +957,26 @@ def _group_loss(torch, params, group, width, phase, hidden, residual, tensor,
                 aux_mask = tensor([1.0 if row is not None else 0.0 for row in aux_rows])[:, None]
                 aux_y = tensor(np.stack([row if row is not None else np.zeros(aux_dim) for row in aux_rows]))
             else:
-                aux_mask, aux_y = fixed_loss[:, 3:4], fixed_loss[:, 4:]
+                aux_mask, aux_y = fixed_loss[:, 5:6], fixed_loss[:, 6:]
             actor_state = _candidate_mean(torch, hidden.reshape(len(group), width, -1), mask, sizes)
-            actor_aux_err = (actor_state @ params["aux_w"] + params["aux_b"] - aux_y) * aux_mask
-            critic_aux_err = (value_state @ params["critic_aux_w"] + params["critic_aux_b"] - aux_y) * aux_mask
+            aux_dtype = torch.float32 if settings.get("aux_fp32") else actor_state.dtype
+            amp_off = (torch.autocast(actor_state.device.type, enabled=False)
+                       if actor_state.device.type in ("cpu", "cuda") else nullcontext())
+            with amp_off:
+                aux_y, aux_mask = aux_y.to(aux_dtype), aux_mask.to(aux_dtype)
+                actor_aux = actor_state.to(aux_dtype) @ params["aux_w"].to(aux_dtype) + params["aux_b"].to(aux_dtype)
+                critic_aux = value_state.to(aux_dtype) @ params["critic_aux_w"].to(aux_dtype) + params["critic_aux_b"].to(aux_dtype)
+                actor_aux_err = (actor_aux - aux_y) * aux_mask
+                critic_aux_err = (critic_aux - aux_y) * aux_mask
             aux_coef = float(settings.get("aux_coef", 0.1))
-            loss = loss + aux_coef * 0.5 * ((actor_aux_err ** 2).mean(dim=1).sum() + (critic_aux_err ** 2).mean(dim=1).sum()) / step_count
+            actor_error = actor_aux_err.square().mean(dim=1).sum()
+            critic_errors = critic_aux_err.square().mean(dim=1)
+            if critic_weights is None and critic_count == step_count:
+                loss = loss + aux_coef * 0.5 * (actor_error + critic_errors.sum()) / step_count
+            else:
+                if critic_weights is not None:
+                    critic_errors = critic_errors * critic_weights.to(aux_dtype)
+                loss = loss + aux_coef * 0.5 * (actor_error / step_count + critic_errors.sum() / critic_count)
     if width > 1 or ratios is not None:
         probs = log_probs.exp()
         if valid is not None:
@@ -937,6 +997,19 @@ def _group_loss(torch, params, group, width, phase, hidden, residual, tensor,
         if timing is not None:
             _record_phase(timing, "minibatch_pack_upload_host_ns", pack_start)
         log_ratio = (log_probs * selected).sum(dim=1) - old_logp
+        if kl_rows is not None and width > 1:
+            with torch.no_grad():
+                # Saturate only extreme positive ratios to keep FP32 telemetry
+                # finite even when a clipped actor would tolerate the ratio.
+                log_delta = log_ratio.detach().float().clamp(max=core._KL_LOG_RATIO_LIMIT)
+                if log_delta.device.type == "privateuseone":
+                    kl = log_delta.exp() - 1.0 - log_delta
+                else:
+                    kl = torch.expm1(log_delta) - log_delta
+                kl = kl.clamp_min(0.0)
+                if sizes is not None:
+                    kl = torch.where(sizes > 1, kl, 0.0)
+                kl_rows.append((kl / actor_total).sum())
         if ratios is not None:
             with torch.no_grad():
                 action = tensor([step.selected for step in group])
@@ -1066,10 +1139,25 @@ def _adam_scratch_elements(params):
     return min(max(p.numel() for p in params.values()), cap * cuda_budget.MIB // weight.element_size())
 
 
+def _clip_grad_norm(torch, params, stability):
+    """Reduce bounded FP32 blocks, then scale the existing gradient buffers."""
+    with torch.no_grad():
+        squared = next(iter(params.values())).new_zeros((), dtype=torch.float32)
+        for weight in params.values():
+            if weight.grad is not None:
+                for block in weight.grad.detach().view(-1).split(1024 * 1024):
+                    squared.add_(block.float().square().sum())
+        scale = stability.gradient_scale(math.sqrt(squared.item()))
+        if scale < 1:
+            for weight in params.values():
+                if weight.grad is not None:
+                    weight.grad.mul_(scale)
+
+
 def _adam(torch, params, steps, tensor, *, seed, rate, epochs, batch_size, settings, depth,
           option_batch, timing=None, persist_adam=False, adam_state=None, fixed=None,
           budget=None, gemm=_matmul, trunk=_residual_trunk, readout=nullcontext, scaler=None,
-          amp_active=False, padding_waste=0.35, ratio_report=None):
+          amp_active=False, padding_waste=0.35, ratio_report=None, stability=None):
     # Explicit Torch Adam keeps core's 0.1/0.001 arithmetic, epsilon outside
     # sqrt(bias-corrected variance), and independent *active* head clocks.
     # A shared torch.optim.Adam head parameter would advance inactive rows.
@@ -1109,11 +1197,20 @@ def _adam(torch, params, steps, tensor, *, seed, rate, epochs, batch_size, setti
         order = rng.permutation(len(steps))
         for start in range(0, len(steps), batch_size):
             selection = [steps[index] for index in order[start:start + batch_size]]
+            kl = [0.0, 0] if stability is not None and stability.target_kl is not None else None
             active = _gradients(
                 torch, params, selection, tensor, settings, depth, option_batch, timing, fixed=fixed,
                 budget=budget, extra_bytes=weight_bytes * (1 + amp_active), gemm=gemm, trunk=trunk,
-                readout=readout, padding_waste=padding_waste, scaler=scaler, ratio_report=ratio_report)
+                readout=readout, padding_waste=padding_waste, scaler=scaler, ratio_report=ratio_report, kl=kl)
             ratio_report = None
+            # KL describes the policy before this Adam step. Skip the step
+            # and its clocks once earlier steps have moved it too far.
+            if kl is not None and stability.minibatch_kl(*kl):
+                if timing is not None:
+                    timing["minibatches"] -= 1
+                break
+            if stability is not None and stability.max_grad_norm is not None:
+                _clip_grad_norm(torch, params, stability)
             if timing is not None:
                 adam_start = perf_counter_ns()
             iteration += 1
@@ -1139,6 +1236,10 @@ def _adam(torch, params, steps, tensor, *, seed, rate, epochs, batch_size, setti
                         change(name, slice(None), iteration)
             if timing is not None:
                 _record_phase(timing, "adam_host_dispatch_ns", adam_start)
+            if stability is not None:
+                stability.minibatches += 1
+        if stability is not None and stability.finish_epoch():
+            break
     # Cumulative clocks can be nonzero for heads that had no update here.
     updated_heads = times > starting_head_times
     if not persist_adam:
@@ -1165,7 +1266,11 @@ def _readback(tensors, dtype, *, copy=False):
 def update(model, episodes, *, device, gamma=1.0, gae_lambda=0.95, clip=0.2,
            entropy_coef=0.01, value_coef=0.5, learning_rate=3e-4, epochs=4,
            batch_size=32, seed=0, option_batch=None, phase_timing=None, phase_progress=None,
-           replay_after=True, persist_adam=False, adam_state=None):
+           replay_after=True, persist_adam=False, adam_state=None,
+           normalize_advantages: bool | None = None, advantage_clip: float | None = None,
+           max_grad_norm: float | None = None, value_loss_type: str | None = None,
+           huber_delta: float | None = None, value_clip: float | None = None, target_kl: float | None = None,
+           aux_coef: float | None = None):
     """Return (new frozen DeepModel, core-compatible PPO report).
 
     Room256 float32 GPU callers can opt into a third result, the updated Adam
@@ -1179,6 +1284,10 @@ def update(model, episodes, *, device, gamma=1.0, gae_lambda=0.95, clip=0.2,
     a forward/backward OOM. With no explicit cap, CUDA requests 2048 options
     by default and other backends retain the per-phase/width grouping. An
     explicit cap must accommodate every decision's complete set of candidates.
+
+    UMA_PPO_RL_STABILITY=1 defaults to actor whitening, global-norm clipping,
+    a Huber critic and a KL stop. Explicit arguments override the individual
+    UMA_PPO settings. A zero clip or KL threshold disables that option.
 
     The report includes a pre-update parity sample from the first logical
     minibatch. Live CUDA hybrid audit runs CPU64 replay on the first call per
@@ -1235,8 +1344,7 @@ def update(model, episodes, *, device, gamma=1.0, gae_lambda=0.95, clip=0.2,
         if model.architecture not in deep.ROOM_ARCHITECTURES:
             raise ValueError("persistent Adam requires Room256")
         if adam_state is not None:
-            deep._validate_adam_state(adam_state, model.token_dim, model.visible_dim,
-                                      model.split_policy, model.residual_rank, model.candidate_dim, model.critic_depth)
+            deep._validate_adam_state(adam_state, **model._layout())
     elif adam_state is not None:
         raise ValueError("adam_state requires persist_adam=True")
     gamma = core._unit_interval(gamma, "gamma")
@@ -1255,13 +1363,27 @@ def update(model, episodes, *, device, gamma=1.0, gae_lambda=0.95, clip=0.2,
     if not episodes:
         raise ValueError("PPO needs at least one episode")
     steps, forks, deck_credits, failures, openings = core._prepare(model, episodes, gamma, gae_lambda)
+    options = core._stability_options(normalize_advantages=normalize_advantages, advantage_clip=advantage_clip,
+                                      max_grad_norm=max_grad_norm, value_loss_type=value_loss_type,
+                                      huber_delta=huber_delta, value_clip=value_clip, target_kl=target_kl)
+    advantage_stats = core._normalize_advantages(steps, options["normalize_advantages"], options["advantage_clip"])
+    stability = core._StabilityReport(options["max_grad_norm"], options["target_kl"])
+    aux_setting = os.environ.get("UMA_PPO_AUX_COEF") if aux_coef is None else aux_coef
+    resolved_aux = 0.1 if aux_setting is None else core.v3._number(float(aux_setting), "aux_coef")
+    if resolved_aux < 0:
+        raise ValueError("aux_coef must be nonnegative")
+    aux_fp32 = (model.architecture != deep.ROOM8192_ARCHITECTURE or aux_setting is not None
+                or os.environ.get("UMA_PPO_RL_STABILITY") == "1"
+                or options["normalize_advantages"] or options["value_loss_type"] == "huber"
+                or any(options[key] is not None for key in ("max_grad_norm", "value_clip", "target_kl")))
     if option_batch is not None and any(len(step.prior) > option_batch for step in steps):
         raise ValueError("option_batch must fit every decision's candidate count")
     if any(isinstance(step.selected, (bool, np.bool_))
            or not isinstance(step.selected, (int, np.integer))
            or not 0 <= step.selected < len(step.prior) for step in steps):
         raise ValueError("PPO action_index is outside the legal options")
-    settings = dict(clip=clip, entropy_coef=entropy_coef, value_coef=value_coef)
+    settings = dict(clip=clip, entropy_coef=entropy_coef, value_coef=value_coef,
+                    **{k: options[k] for k in ("value_loss_type", "huber_delta", "value_clip")})
     if timing is not None:
         finish_phase("preparation_cpu_ns", "ppo_prepare")
     reused_steps = sum(step.collected for step in steps)
@@ -1351,10 +1473,11 @@ def update(model, episodes, *, device, gamma=1.0, gae_lambda=0.95, clip=0.2,
             scaler = torch.amp.GradScaler("cuda") if amp.mode == "fp16" else None
             adam_result = _adam(
                 torch, params, steps, tensor, seed=seed, rate=learning_rate, epochs=epochs,
-                batch_size=batch_size, settings=settings, depth=model.depth, option_batch=option_batch,
+                batch_size=batch_size, settings=dict(settings, aux_coef=resolved_aux, aux_fp32=aux_fp32),
+                depth=model.depth, option_batch=option_batch,
                 timing=timing, persist_adam=persist_adam, adam_state=adam_state, fixed=fixed, budget=budget,
                 gemm=gemm, trunk=trunk, readout=readout, scaler=scaler, amp_active=amp_active,
-                padding_waste=padding_waste, ratio_report=ratio_report)
+                padding_waste=padding_waste, ratio_report=ratio_report, stability=stability)
             if audit_call is not None:
                 _CUDA_AUDIT_CALLS[native] = audit_call
             del fixed
@@ -1374,8 +1497,7 @@ def update(model, episodes, *, device, gamma=1.0, gae_lambda=0.95, clip=0.2,
                 adam_state.update((f"adam_{moment}_{name}", array)
                                   for name, array in _readback(tensors, np.dtype("<f4")))
             del first, second, adam_result
-            deep._validate_adam_state(adam_state, model.token_dim, model.visible_dim,
-                                      model.split_policy, model.residual_rank, model.candidate_dim, model.critic_depth)
+            deep._validate_adam_state(adam_state, **model._layout())
         else:
             updated_heads = adam_result
         output = dict(_readback(params, np.dtype(np.float64), copy=True))
@@ -1425,6 +1547,9 @@ def update(model, episodes, *, device, gamma=1.0, gae_lambda=0.95, clip=0.2,
         "old_policy_reused_steps": reused_steps,
         "audit_mode": audit_mode, "audit_cpu64_replayed": cpu64_audit, "audit_gpu": gpu_audit,
         "pre_update_ratio_check": ratio_report or _ratio_metrics(torch, []),
+        "advantage_stats": advantage_stats, **stability.metrics(),
+        "value_loss_type": options["value_loss_type"], "huber_delta": options["huber_delta"],
+        "value_clip": options["value_clip"], "aux_coef": resolved_aux,
     }
     if timing is not None:
         finish_phase("cpu64_post_metrics_ns", "new_cpu64")

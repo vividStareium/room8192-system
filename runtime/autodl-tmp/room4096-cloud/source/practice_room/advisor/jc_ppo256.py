@@ -11,6 +11,7 @@ from copy import deepcopy
 from dataclasses import dataclass, replace
 import json
 import math
+from numbers import Real
 import os
 from pathlib import Path
 import sys
@@ -29,6 +30,7 @@ OPEN_DECK_STEPS = 5
 SCHEMA = "island-jc-ppo256-v1"
 _SHAPES = {**v3._shapes(HIDDEN_SIZE), "value_w": (HIDDEN_SIZE,), "value_bias": (1,)}
 _REPLAY_ATOL = 1e-10
+_KL_LOG_RATIO_LIMIT = 88.0  # exp(88) fits FP32.
 _BATCH_OPTIONS = 384
 _NETWORK_SAMPLE = "network_sample_v1"
 _ROOM_ARCHITECTURES = ("deep256_room256_trial", "deep512_room512_trial", "deep1024_room1024_trial", "deep4096_room4096_trial", "deep8192_room8192_trial")
@@ -293,6 +295,7 @@ class _Step:
     item_table: np.ndarray | None = None
     collected: bool = False
     aux_target: np.ndarray | None = None
+    critic_weight: float = 1.0
 
 
 @dataclass
@@ -401,7 +404,10 @@ def _prepare(model, episodes, gamma, gae_lambda):
         room256_item_table = None
         if type(trace) is _Room256Trace and getattr(model, "architecture", None) in _ROOM_ARCHITECTURES:
             room256_item_table = model._pack_room256_item_table(trace.item_rows)
-        ep_aux = None if failed else episode.get("aux_targets")
+        grpo_only = episode.get("grpo_actor_only") is True
+        if grpo_only and (collected or any(record["kind"] != "shop_final" for record in trace)):
+            raise ValueError("actor-only GRPO requires archived shop_final decisions")
+        ep_aux = None if failed or grpo_only else episode.get("aux_targets")
         if ep_aux is not None:
             ep_aux = np.asarray(ep_aux, dtype=np.float64)
         for index, (record, old_value, base, target) in enumerate(
@@ -414,7 +420,12 @@ def _prepare(model, episodes, gamma, gae_lambda):
                 steps.append(replace(record, advantage=advantage, target=float(target), aux_target=ep_aux))
                 continue
             multi = len(record["options"]) > 1
-            if "fork_baseline" in record:
+            if grpo_only:
+                # A missing or nonfinite branch score supplies no actor credit.
+                score = record.get("grpo_advantage")
+                advantage = (float(score) if isinstance(score, Real) and not isinstance(score, bool)
+                             and math.isfinite(score) else 0.0)
+            elif "fork_baseline" in record:
                 fork = v3._number(record["fork_baseline"], "fork_baseline")
                 applied = gamma == 1.0 and multi
                 if applied:
@@ -429,7 +440,9 @@ def _prepare(model, episodes, gamma, gae_lambda):
                 deck_credits += 1
             step_obj = _recorded_step(model, record, old_value, advantage, float(target),
                                       room256_item_table=room256_item_table)
-            if ep_aux is not None:
+            if grpo_only:
+                step_obj = replace(step_obj, critic_weight=0.0)
+            elif ep_aux is not None:
                 step_obj = replace(step_obj, aux_target=ep_aux)
             steps.append(step_obj)
         if deck_indices:
@@ -441,6 +454,139 @@ def _prepare(model, episodes, gamma, gae_lambda):
     if rewards[True] and rewards[False] and max(rewards[True]) >= min(rewards[False]):
         raise ValueError("failure rewards must be below every successful terminal reward")
     return steps, forks, deck_credits, len(rewards[True]), openings
+
+
+def _stability_options(*, normalize_advantages, advantage_clip, max_grad_norm,
+                       value_loss_type, huber_delta, value_clip, target_kl):
+    """Resolve explicit overrides, individual environment settings, then bundle defaults."""
+    def option(value, env, default):
+        return os.environ.get("UMA_PPO_" + env, default) if value is None else value
+
+    def flag(value, env, default):
+        value = option(value, env, default)
+        if type(value) is bool:
+            return value
+        if value in ("0", "1"):
+            return value == "1"
+        raise ValueError(f"UMA_PPO_{env} must be 0 or 1")
+
+    def number(value, env, default, *, allow_zero=True):
+        value = option(value, env, default)
+        if value is None:
+            return None
+        return v3._number(float(value), f"UMA_PPO_{env}", positive=not allow_zero)
+
+    bundled = flag(None, "RL_STABILITY", False)
+    normalize = flag(normalize_advantages, "ADV_NORM", bundled)
+    loss = option(value_loss_type, "VALUE_LOSS", "huber" if bundled else "mse")
+    if loss not in ("mse", "huber"):
+        raise ValueError("UMA_PPO_VALUE_LOSS must be mse or huber")
+    settings = dict(
+        normalize_advantages=normalize,
+        advantage_clip=number(advantage_clip, "ADV_CLIP", 8.0 if normalize else None),
+        max_grad_norm=number(max_grad_norm, "MAX_GRAD_NORM", 1.0 if bundled else None),
+        value_loss_type=loss,
+        huber_delta=number(huber_delta, "HUBER_DELTA", 1.0, allow_zero=False),
+        value_clip=number(value_clip, "VALUE_CLIP", None),
+        target_kl=number(target_kl, "TARGET_KL", 0.02 if bundled else None),
+    )
+    for name in ("advantage_clip", "max_grad_norm", "value_clip", "target_kl"):
+        if settings[name] is not None:
+            if settings[name] < 0:
+                raise ValueError(f"{name} must be nonnegative")
+            if settings[name] == 0:
+                settings[name] = None
+    return settings
+
+
+def _normalize_advantages(steps, normalize, clip):
+    indices = [i for i, step in enumerate(steps) if len(step.prior) > 1]
+    raw = np.asarray([steps[i].advantage for i in indices], dtype=np.float64)
+    count = len(raw)
+    mean, std = (float(raw.mean()), float(raw.std())) if count else (0.0, 0.0)
+    applied = bool(normalize and count >= 2 and std >= 1e-8)
+    clipped = 0
+    if applied:
+        scaled = (raw - mean) / (std + 1e-8)
+        if clip is not None:
+            clipped = int(np.count_nonzero(np.abs(scaled) > clip))
+            np.clip(scaled, -clip, clip, out=scaled)
+        for i, advantage in zip(indices, scaled):
+            steps[i] = replace(steps[i], advantage=float(advantage))
+    return dict(raw_mean=mean, raw_std=std, normalized=applied, actor_count=count, clipped_count=clipped)
+
+
+def _critic_count(steps):
+    return max(sum(step.critic_weight for step in steps), 1)
+
+
+def _value_objective(value, target, old_value, loss_type, delta, clip):
+    error = value - target
+    if loss_type == "huber":
+        slope = max(-delta, min(error, delta))
+        loss = 0.5 * slope ** 2 + delta * (abs(error) - abs(slope))
+    else:
+        loss, slope = 0.5 * error ** 2, error
+    if clip is not None and abs(value - old_value) > clip:
+        clipped_value = old_value + math.copysign(clip, value - old_value)
+        clipped_loss, _ = _value_objective(clipped_value, target, old_value, loss_type, delta, None)
+        if clipped_loss >= loss:
+            return clipped_loss, 0.0 if clipped_loss > loss else 0.5 * slope
+    return loss, slope
+
+
+class _StabilityReport:
+    def __init__(self, max_grad_norm, target_kl):
+        self.max_grad_norm = max_grad_norm
+        self.target_kl = target_kl
+        self.grad_max = self.grad_sum = self.grad_after = 0.0
+        self.grad_clipped = self.grad_samples = 0
+        self.epochs = self.minibatches = 0
+        self.epoch_sum = self.epoch_count = 0
+        self.last_epoch_kl = self.max_minibatch_kl = 0.0
+        self.triggered = False
+
+    def gradient_scale(self, norm):
+        if not math.isfinite(norm):
+            raise ValueError("nonfinite PPO global gradient norm")
+        self.grad_samples += 1
+        self.grad_sum += norm
+        self.grad_max = max(self.grad_max, norm)
+        scale = 1.0
+        if norm > self.max_grad_norm:
+            self.grad_clipped += 1
+            scale = self.max_grad_norm / (norm + 1e-12)
+        self.grad_after = max(self.grad_after, norm * scale)
+        return scale
+
+    def minibatch_kl(self, total, count):
+        if count == 0:
+            return False
+        mean = total / count
+        self.epoch_sum += total
+        self.epoch_count += count
+        self.max_minibatch_kl = max(self.max_minibatch_kl, mean)
+        self.triggered = self.minibatches > 0 and mean > 1.5 * self.target_kl
+        return self.triggered
+
+    def finish_epoch(self):
+        self.last_epoch_kl = self.epoch_sum / max(self.epoch_count, 1)
+        if not self.triggered:
+            self.epochs += 1
+            self.triggered = self.target_kl is not None and self.last_epoch_kl > self.target_kl
+        self.epoch_sum = self.epoch_count = 0
+        return self.triggered
+
+    def metrics(self):
+        measured = max(self.grad_samples, 1)
+        return dict(
+            grad_norm=dict(max=self.grad_max, mean=self.grad_sum / measured,
+                           clip_fraction=self.grad_clipped / measured, max_grad_norm=self.max_grad_norm,
+                           max_after_clip=self.grad_after, samples=self.grad_samples),
+            kl_early_stop=dict(target_kl=self.target_kl, triggered=self.triggered, epochs_completed=self.epochs,
+                               minibatches_completed=self.minibatches, last_epoch_approx_kl=self.last_epoch_kl,
+                               max_minibatch_approx_kl=self.max_minibatch_kl),
+        )
 
 
 def _chunks(steps):
@@ -511,7 +657,7 @@ def _room_batch_pack(chunk, pooled_only):
 
 
 def _batch(model, steps, *, clip, entropy_coef, value_coef, grad=None, replay=False,
-           replay_timing=None):
+           replay_timing=None, value_loss_type="mse", huber_delta=1.0, value_clip=None, kl=None):
     params = model.params
     split_policy = "critic_global_w" in params
     stats = dict.fromkeys(("policy_loss", "value_loss", "entropy", "clip_fraction", "old_kl"), 0.0)
@@ -522,6 +668,7 @@ def _batch(model, steps, *, clip, entropy_coef, value_coef, grad=None, replay=Fa
         buckets[step.phase].append(step)
 
     with_grad = grad is not None
+    critic_count = _critic_count(steps)
     if with_grad:
         actor_total = max(sum(len(step.prior) > 1 for step in steps), 1)
         if not split_policy:
@@ -581,17 +728,24 @@ def _batch(model, steps, *, clip, entropy_coef, value_coef, grad=None, replay=Fa
                 if replay and (not np.allclose(log_probs, step.old_log_probs, atol=_REPLAY_ATOL, rtol=0)
                                or not math.isclose(value, step.old_value, abs_tol=_REPLAY_ATOL, rel_tol=0)):
                     raise ValueError("rollout log probabilities or value do not replay under frozen model")
-                error = value - step.target
-                stats["value_loss"] += 0.5 * error ** 2
-                if with_grad:
-                    if split_policy:
-                        critic_derivative[decision] = value_coef * error / len(steps)
-                    else:
-                        critic_derivative[span] = (value_coef * error) / (len(steps) * len(step.prior))
+                if step.critic_weight:
+                    objective, slope = _value_objective(value, step.target, step.old_value,
+                                                        value_loss_type, huber_delta, value_clip)
+                    stats["value_loss"] += step.critic_weight * objective
+                    if with_grad:
+                        error = slope * step.critic_weight
+                        if split_policy:
+                            critic_derivative[decision] = value_coef * error / critic_count
+                        else:
+                            critic_derivative[span] = (value_coef * error) / (critic_count * len(step.prior))
                 if len(step.prior) > 1:
                     probs = np.exp(log_probs)
                     entropy = -float(probs @ log_probs)
                     log_ratio = float(log_probs[step.selected] - step.old_log_probs[step.selected])
+                    if kl is not None:
+                        log_delta = min(log_ratio, _KL_LOG_RATIO_LIMIT)
+                        kl[0] += max(math.expm1(log_delta) - log_delta, 0.0)
+                        kl[1] += 1
                     loss, slope, clipped = _clipped_loss(log_ratio, step.advantage, clip)
                     stats["policy_loss"] += loss
                     stats["entropy"] += entropy
@@ -621,7 +775,7 @@ def _batch(model, steps, *, clip, entropy_coef, value_coef, grad=None, replay=Fa
     if timed:
         summary_started = perf_counter_ns()
     actor_count = max(int(actor_counts.sum()), 1)
-    stats["value_loss"] /= max(len(steps), 1)
+    stats["value_loss"] /= critic_count
     for name in ("policy_loss", "entropy", "clip_fraction", "old_kl"):
         stats[name] /= actor_count
     stats["loss"] = stats["policy_loss"] - entropy_coef * stats["entropy"] + value_coef * stats["value_loss"]
@@ -634,12 +788,16 @@ def _batch(model, steps, *, clip, entropy_coef, value_coef, grad=None, replay=Fa
     return stats, actor_counts, active
 
 
-def _collected_before(steps, *, entropy_coef, value_coef, **_):
+def _collected_before(steps, *, entropy_coef, value_coef, value_loss_type="mse", huber_delta=1.0,
+                      value_clip=None, **_):
     # With the behavior policy on both sides, the ratio is one and KL is zero.
     counts = np.zeros(len(KINDS), dtype=int)
     policy_loss = entropy = value_loss = 0.0
     for step in steps:
-        value_loss += 0.5 * (step.old_value - step.target) ** 2
+        if step.critic_weight:
+            objective, _ = _value_objective(step.old_value, step.target, step.old_value,
+                                            value_loss_type, huber_delta, value_clip)
+            value_loss += step.critic_weight * objective
         if len(step.prior) > 1:
             counts[step.phase] += 1
             policy_loss -= step.advantage
@@ -647,7 +805,7 @@ def _collected_before(steps, *, entropy_coef, value_coef, **_):
     actors = max(int(counts.sum()), 1)
     policy_loss /= actors
     entropy /= actors
-    value_loss /= max(len(steps), 1)
+    value_loss /= _critic_count(steps)
     return dict(policy_loss=policy_loss, entropy=entropy, value_loss=value_loss,
                 clip_fraction=0.0, old_kl=0.0,
                 loss=policy_loss - entropy_coef * entropy + value_coef * value_loss), counts
@@ -659,7 +817,7 @@ def _integer(value, label):
     return int(value)
 
 
-def _adam(model, steps, rng, rate, epochs, batch_size, settings):
+def _adam(model, steps, rng, rate, epochs, batch_size, settings, stability):
     first = {name: np.zeros_like(weight) for name, weight in model.params.items()}
     second = {name: np.zeros_like(weight) for name, weight in model.params.items()}
     head_times = np.zeros(len(KINDS), dtype=int)
@@ -671,7 +829,19 @@ def _adam(model, steps, rng, rate, epochs, batch_size, settings):
         for start in range(0, len(steps), batch_size):
             selection = [steps[index] for index in order[start:start + batch_size]]
             grad = {name: np.zeros_like(weight) for name, weight in model.params.items()}
-            _, _, active = _batch(model, selection, grad=grad, **settings)
+            kl = [0.0, 0] if stability.target_kl is not None else None
+            _, _, active = _batch(model, selection, grad=grad, kl=kl, **settings)
+            if kl is not None and stability.minibatch_kl(*kl):
+                break
+            if stability.max_grad_norm is not None:
+                norm = math.sqrt(sum(float(np.dot(row, row)) for weight in grad.values()
+                                     for row in np.nditer(weight, flags=["external_loop", "buffered"],
+                                                          op_dtypes=["float32"], casting="unsafe",
+                                                          buffersize=1024 * 1024)))
+                scale = stability.gradient_scale(norm)
+                if scale < 1:
+                    for weight in grad.values():
+                        weight *= scale
             params = {name: weight.copy() for name, weight in model.params.items()}
             iteration += 1
             head_times[active] += 1
@@ -700,11 +870,17 @@ def _adam(model, steps, rng, rate, epochs, batch_size, settings):
                     variance = second[name][rows] / (1 - 0.999 ** time)
                     params[name][rows] -= rate * mean / (np.sqrt(variance) + 1e-8)
             model = _with_params(model, params)
+            stability.minibatches += 1
+        if stability.finish_epoch():
+            break
     return model
 
 
 def update(model, episodes, *, gamma=1.0, gae_lambda=0.95, clip=0.2, entropy_coef=0.01,
-           value_coef=0.5, learning_rate=3e-4, epochs=4, batch_size=32, seed=0, replay_after=True):
+           value_coef=0.5, learning_rate=3e-4, epochs=4, batch_size=32, seed=0, replay_after=True,
+           normalize_advantages: bool | None = None, advantage_clip: float | None = None,
+           max_grad_norm: float | None = None, value_loss_type: str | None = None,
+           huber_delta: float | None = None, value_clip: float | None = None, target_kl: float | None = None):
     """Run mini-batch clipped PPO from one frozen rollout model.
 
     Episodes have steps, terminal_reward, failed and deck_mode (fixed/open).
@@ -715,7 +891,8 @@ def update(model, episodes, *, gamma=1.0, gae_lambda=0.95, clip=0.2, entropy_coe
     For gamma=1, an optional step fork_baseline overrides its actor advantage
     with terminal_reward minus the independent same-state MC baseline. Without
     a fork override, each sampled deck prefix gets full terminal credit minus
-    its old value. The critic always regresses the real-trajectory GAE targets.
+    its old value. The critic regresses the real-trajectory GAE targets.
+    Actor-only GRPO episodes contribute their supplied final-shop advantages.
     Adam moments are local to this rollout update and used across its epochs.
     Returns a new frozen model and a JSON-compatible report.
     """
@@ -733,9 +910,15 @@ def update(model, episodes, *, gamma=1.0, gae_lambda=0.95, clip=0.2, entropy_coe
     if not episodes:
         raise ValueError("PPO needs at least one episode")
     steps, forks, deck_credits, failures, openings = _prepare(model, episodes, gamma, gae_lambda)
-    settings = {"clip": clip, "entropy_coef": entropy_coef, "value_coef": value_coef}
+    options = _stability_options(normalize_advantages=normalize_advantages, advantage_clip=advantage_clip,
+                                 max_grad_norm=max_grad_norm, value_loss_type=value_loss_type,
+                                 huber_delta=huber_delta, value_clip=value_clip, target_kl=target_kl)
+    advantage_stats = _normalize_advantages(steps, options["normalize_advantages"], options["advantage_clip"])
+    stability = _StabilityReport(options["max_grad_norm"], options["target_kl"])
+    settings = dict(clip=clip, entropy_coef=entropy_coef, value_coef=value_coef,
+                    **{k: options[k] for k in ("value_loss_type", "huber_delta", "value_clip")})
     before, counts, _ = _batch(model, steps, replay=True, **settings)
-    trained = _adam(model, steps, np.random.default_rng(seed), learning_rate, epochs, batch_size, settings)
+    trained = _adam(model, steps, np.random.default_rng(seed), learning_rate, epochs, batch_size, settings, stability)
     if replay_after:
         after, _, _ = _batch(trained, steps, **settings)
     else:
@@ -750,6 +933,7 @@ def update(model, episodes, *, gamma=1.0, gae_lambda=0.95, clip=0.2, entropy_coe
         "deck_credit_count": deck_credits,
         "fork_baseline_count": len(forks), "fork_override_count": sum(row["applied"] for row in forks),
         "fork_overrides": forks, "before": before, "after": after,
+        "advantage_stats": advantage_stats, **stability.metrics(),
     }
 
 

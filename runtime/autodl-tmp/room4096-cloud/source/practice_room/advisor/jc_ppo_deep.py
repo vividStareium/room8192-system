@@ -55,7 +55,9 @@ ROOM1024_ARCHITECTURE = "deep1024_room1024_trial"
 ROOM4096_ARCHITECTURE = "deep4096_room4096_trial"
 ROOM8192_ARCHITECTURE = "deep8192_room8192_trial"
 _WIDE_TOKEN = {ROOM512_ARCHITECTURE: 128, ROOM1024_ARCHITECTURE: 256, ROOM4096_ARCHITECTURE: 1024, ROOM8192_ARCHITECTURE: 2048}
+_ROOM_BY_TOKEN = {width: arch for arch, width in _WIDE_TOKEN.items()}
 _AUX_DIM = 8
+_AUX_NAMES = ("aux_w", "aux_b", "critic_aux_w", "critic_aux_b")
 ROOM_ARCHITECTURES = frozenset((ROOM_ARCHITECTURE, *_WIDE_TOKEN))
 ROOM_ACTION_SCHEMA = "jc-room-action/v1"
 ROOM_COMPACT_TOKEN_DIM = 32
@@ -152,9 +154,17 @@ def _visible_width(architecture, token, visible_dim):
     raise ValueError("unsupported deep visible-state width")
 
 
+def _aux_shapes(hidden, critic):
+    return dict(aux_w=(hidden, _AUX_DIM), aux_b=(_AUX_DIM,),
+                critic_aux_w=(critic, _AUX_DIM), critic_aux_b=(_AUX_DIM,))
+
+
 def _shapes(architecture=ARCHITECTURE, token_dim=None, visible_dim=None, split_policy=False,
-            residual_rank=None, candidate_dim=None, critic_depth=1):
+            residual_rank=None, candidate_dim=None, critic_depth=1, has_aux=None):
     hidden, depth, token, _ = _config(architecture, token_dim)
+    has_aux = architecture == ROOM8192_ARCHITECTURE if has_aux is None else has_aux
+    if has_aux and architecture not in ROOM_ARCHITECTURES:
+        raise ValueError("auxiliary heads require a Room policy")
     visible = _visible_width(architecture, token, visible_dim)
     if architecture in _WIDE_TOKEN:
         if (split_policy, residual_rank, candidate_dim, critic_depth) != (True, token, token, 2):
@@ -176,11 +186,8 @@ def _shapes(architecture=ARCHITECTURE, token_dim=None, visible_dim=None, split_p
             shapes[f"residual_{index}_w"] = (hidden, residual_rank)
             shapes[f"residual_{index}_right"] = (residual_rank, hidden)
             shapes[f"residual_{index}_b"] = (hidden,)
-        if architecture == ROOM8192_ARCHITECTURE:
-            shapes["aux_w"] = (hidden, _AUX_DIM)
-            shapes["aux_b"] = (_AUX_DIM,)
-            shapes["critic_aux_w"] = (token, _AUX_DIM)
-            shapes["critic_aux_b"] = (_AUX_DIM,)
+        if has_aux:
+            shapes.update(_aux_shapes(hidden, token))
         return shapes
     if split_policy and (architecture != ROOM_ARCHITECTURE or token not in ROOM_COMPACT_TOKEN_DIMS):
         raise ValueError("shared turn and independent critic require compact Room256")
@@ -221,7 +228,11 @@ def _shapes(architecture=ARCHITECTURE, token_dim=None, visible_dim=None, split_p
             if candidate_dim is not None:
                 shapes["trunk_w"] = (shapes["trunk_w"][0], candidate_dim)
                 shapes["candidate_up"] = (candidate_dim, hidden)
+            if has_aux:
+                shapes.update(_aux_shapes(hidden, shapes["value_w"][0]))
             return shapes
+        if has_aux:
+            return _ROOM_LEGACY_SHAPES | _aux_shapes(hidden, hidden)
         return _ROOM_LEGACY_SHAPES
     if architecture in VISIBLE_ARCHITECTURES:
         return _SHAPES_VISIBLE
@@ -390,6 +401,10 @@ class DeepModel(RoomInputEncoder):
         return "critic_global_w" in self.params
 
     @property
+    def has_aux(self):
+        return "aux_w" in self.params
+
+    @property
     def critic_depth(self):
         return 2 if "critic_residual_w" in self.params else 1
 
@@ -422,16 +437,19 @@ class DeepModel(RoomInputEncoder):
     def critic_backward(self, params, phase, cache, derivative, grad):
         _critic_backward(params, phase, cache[10][1], derivative, grad)
 
+    def _layout(self):
+        return dict(token_dim=self.token_dim, visible_dim=self.visible_dim, split_policy=self.split_policy,
+                    residual_rank=self.residual_rank, candidate_dim=self.candidate_dim, critic_depth=self.critic_depth,
+                    has_aux=self.has_aux)
+
     def with_params(self, params):
-        return _model(params, architecture=self.architecture, token_dim=self.token_dim,
-                      visible_dim=self.visible_dim, split_policy=self.split_policy, residual_rank=self.residual_rank,
-                      candidate_dim=self.candidate_dim, critic_depth=self.critic_depth)
+        return _model(params, architecture=self.architecture, **self._layout())
 
 
 def _model(params, *, architecture=ARCHITECTURE, token_dim=None, visible_dim=None,
-           split_policy=False, residual_rank=None, candidate_dim=None, critic_depth=1):
+           split_policy=False, residual_rank=None, candidate_dim=None, critic_depth=1, has_aux=None):
     hidden, depth, token, _ = _config(architecture, token_dim)
-    shapes = _shapes(architecture, token, visible_dim, split_policy, residual_rank, candidate_dim, critic_depth)
+    shapes = _shapes(architecture, token, visible_dim, split_policy, residual_rank, candidate_dim, critic_depth, has_aux)
     if not isinstance(params, Mapping) or params.keys() != shapes.keys():
         raise ValueError("unexpected deep parameter keys")
     frozen = {}
@@ -444,6 +462,31 @@ def _model(params, *, architecture=ARCHITECTURE, token_dim=None, visible_dim=Non
         frozen[name] = weight
     return DeepModel(hidden, depth, token, v3.FEATURE_SCHEMA,
                      v3.DEFAULT_CARD_FIELDS, MappingProxyType(frozen), architecture)
+
+
+def add_aux_heads(parent, adam_state=None):
+    """Add zero-initialized 8-output heads, reusing every policy/value array.
+
+    Return the migrated model, or (model, migrated Adam state) when supplied
+    with an optimizer state. Existing clocks and moment arrays are retained.
+    """
+    _validate_model(parent)
+    if parent.architecture not in ROOM_ARCHITECTURES:
+        raise ValueError("auxiliary heads require a Room policy")
+    layout = parent._layout()
+    if adam_state is not None:
+        _validate_adam_state(adam_state, **layout)
+    if parent.has_aux:
+        return parent if adam_state is None else (parent, adam_state)
+    aux = {name: np.zeros(shape) for name, shape in _aux_shapes(parent.hidden_size, len(parent.params["value_w"])).items()}
+    model = _model(dict(parent.params) | aux, architecture=parent.architecture, **(layout | {"has_aux": True}))
+    if adam_state is None:
+        return model
+    moments = dict(adam_state)
+    for name, array in aux.items():
+        for moment in ("first", "second"):
+            moments[f"adam_{moment}_{name}"] = np.zeros(array.shape, dtype="<f4")
+    return model, moments
 
 
 def _strongest_channels(count, *connections):
@@ -495,7 +538,7 @@ def compact_room_model(parent):
                   obs_query=p["obs_query"][:, visible], obs_up=p["obs_up"][visible])
     # Advanced indexing can produce Fortran-order arrays. The codec accepts C order only.
     params = {name: np.ascontiguousarray(weight) for name, weight in params.items()}
-    return _model(params, architecture=ROOM_ARCHITECTURE, token_dim=ROOM_COMPACT_TOKEN_DIM)
+    return _model(params, architecture=ROOM_ARCHITECTURE, token_dim=ROOM_COMPACT_TOKEN_DIM, has_aux=parent.has_aux)
 
 
 def split_room_policy(parent):
@@ -508,8 +551,10 @@ def split_room_policy(parent):
     params = dict(p, critic_global_w=p["obs_global_w"].copy(), critic_item_w=p["obs_item_w"].copy(),
                   critic_card_w=p["token_w"] * 0.1, critic_phase_b=np.zeros((len(v3.KINDS), _CRITIC_DIM)),
                   value_w=p["obs_up"] @ p["value_w"])
+    if parent.has_aux:
+        params["critic_aux_w"] = p["obs_up"] @ p["critic_aux_w"]
     return _model(params, architecture=ROOM_ARCHITECTURE, token_dim=parent.token_dim,
-                  visible_dim=parent.visible_dim, split_policy=True)
+                  visible_dim=parent.visible_dim, split_policy=True, has_aux=parent.has_aux)
 
 
 def factor_room_policy(parent):
@@ -525,7 +570,8 @@ def factor_room_policy(parent):
         params[name] = np.ascontiguousarray(left[:, :ROOM_RESIDUAL_RANK] * scale)
         params[f"residual_{index}_right"] = np.ascontiguousarray(scale[:, None] * right[:ROOM_RESIDUAL_RANK])
     return _model(params, architecture=ROOM_ARCHITECTURE, token_dim=parent.token_dim,
-                  visible_dim=parent.visible_dim, split_policy=True, residual_rank=ROOM_RESIDUAL_RANK)
+                  visible_dim=parent.visible_dim, split_policy=True, residual_rank=ROOM_RESIDUAL_RANK,
+                  has_aux=parent.has_aux)
 
 
 def compact_room_candidates(parent):
@@ -541,7 +587,7 @@ def compact_room_candidates(parent):
                   candidate_up=np.ascontiguousarray(scale[:, None] * right[:width]))
     return _model(params, architecture=ROOM_ARCHITECTURE, token_dim=parent.token_dim,
                   visible_dim=parent.visible_dim, split_policy=True, residual_rank=parent.residual_rank,
-                  candidate_dim=width)
+                  candidate_dim=width, has_aux=parent.has_aux)
 
 
 def _expand_weight(array, shape):
@@ -561,7 +607,7 @@ def widen_room_bottlenecks(parent, adam_state=None, *, seed=0):
 
     width = ROOM_QUARTER_WIDTH
     layout = dict(token_dim=parent.token_dim, visible_dim=width, split_policy=True,
-                  residual_rank=width, candidate_dim=width)
+                  residual_rank=width, candidate_dim=width, has_aux=parent.has_aux)
     shapes = _shapes(ROOM_ARCHITECTURE, **layout)
 
     params = {name: _expand_weight(array, shapes[name]) for name, array in parent.params.items()}
@@ -580,8 +626,7 @@ def widen_room_bottlenecks(parent, adam_state=None, *, seed=0):
     model = _model(params, architecture=ROOM_ARCHITECTURE, **layout)
     if adam_state is None:
         return model, None
-    _validate_adam_state(adam_state, parent.token_dim, parent.visible_dim, parent.split_policy,
-                         parent.residual_rank, parent.candidate_dim)
+    _validate_adam_state(adam_state, **parent._layout())
     moments = {name: _expand_weight(adam_state[name], shape)
                for name, (shape, _) in _room_adam_layout(**layout).items()}
     return model, moments
@@ -596,7 +641,8 @@ def widen_room_cards_and_critic(parent, adam_state=None, *, seed=0):
         raise ValueError("expected quarter-width Room256 with 32-wide cards and critic")
 
     old_token = parent.token_dim
-    layout = dict(token_dim=width, visible_dim=width, split_policy=True, residual_rank=width, candidate_dim=width)
+    layout = dict(token_dim=width, visible_dim=width, split_policy=True, residual_rank=width, candidate_dim=width,
+                  has_aux=parent.has_aux)
     shapes = _shapes(ROOM_ARCHITECTURE, **layout)
     first_pool = v3.FEATURE_DIM
     new_pool_end = first_pool + v3.POOL_COUNT * width
@@ -624,8 +670,7 @@ def widen_room_cards_and_critic(parent, adam_state=None, *, seed=0):
     model = _model(params, architecture=ROOM_ARCHITECTURE, **layout)
     if adam_state is None:
         return model, None
-    _validate_adam_state(adam_state, parent.token_dim, parent.visible_dim, parent.split_policy,
-                         parent.residual_rank, parent.candidate_dim)
+    _validate_adam_state(adam_state, **parent._layout())
     moments = {name: expand(name, adam_state[name], shape)
                for name, (shape, _) in _room_adam_layout(**layout).items()}
     return model, moments
@@ -640,7 +685,8 @@ def deepen_room_critic(parent, adam_state=None):
             != (width, width, width, width)):
         raise ValueError("expected quarter-width Room256 with one 64-wide critic layer")
 
-    layout = dict(token_dim=width, visible_dim=width, split_policy=True, residual_rank=width, candidate_dim=width)
+    layout = dict(token_dim=width, visible_dim=width, split_policy=True, residual_rank=width, candidate_dim=width,
+                  has_aux=parent.has_aux)
     params = dict(parent.params, critic_residual_w=np.zeros((width, width)), critic_residual_b=np.zeros(width))
     model = _model(params, architecture=ROOM_ARCHITECTURE, **layout, critic_depth=2)
     if adam_state is None:
@@ -673,7 +719,7 @@ def _widen_room(parent, adam_state, seed, source, destination):
             (parent.token_dim, parent.visible_dim, parent.residual_rank, parent.candidate_dim) != (_WIDE_TOKEN.get(source, ROOM_QUARTER_WIDTH),) * 4):
         raise ValueError("Expected the preceding fully factored Room checkpoint")
     layout = dict(token_dim=width, visible_dim=width, split_policy=True,
-                  residual_rank=width, candidate_dim=width, critic_depth=2)
+                  residual_rank=width, candidate_dim=width, critic_depth=2, has_aux=parent.has_aux)
     shapes = _shapes(destination, **layout)
     start = v3.FEATURE_DIM
     end = start + v3.POOL_COUNT * layout["token_dim"]
@@ -703,8 +749,7 @@ def _widen_room(parent, adam_state, seed, source, destination):
     model = _model(params, architecture=destination, **layout)
     if adam_state is None:
         return model, None
-    _validate_adam_state(adam_state, parent.token_dim, parent.visible_dim, parent.split_policy,
-                         parent.residual_rank, parent.candidate_dim, parent.critic_depth)
+    _validate_adam_state(adam_state, **parent._layout())
     moments = {name: array.copy() for name, array in adam_state.items()
                if not name.startswith(("adam_first_", "adam_second_"))}
     for name in params:
@@ -1195,9 +1240,7 @@ def _validate_model(model):
             or type(model.token_dim) is not int or model.token_dim != token
             or model.feature_schema != v3.FEATURE_SCHEMA or model.card_fields != v3.DEFAULT_CARD_FIELDS):
         raise ValueError("invalid deep model contract")
-    _model(model.params, architecture=model.architecture, token_dim=token,
-           visible_dim=model.visible_dim, split_policy=model.split_policy, residual_rank=model.residual_rank,
-           candidate_dim=model.candidate_dim, critic_depth=model.critic_depth)
+    _model(model.params, architecture=model.architecture, **model._layout())
 
 
 # The versioned Room256 extension keeps metadata and parameter SHA weights-only.
@@ -1206,9 +1249,10 @@ _ROOM_ADAM_OBSERVATIONS = tuple(sorted(_OBS_SHAPES))
 
 
 def _room_adam_layout(token_dim=None, visible_dim=None, split_policy=False, residual_rank=None,
-                      candidate_dim=None, critic_depth=1):
-    architecture = {128: ROOM512_ARCHITECTURE, 256: ROOM1024_ARCHITECTURE, 1024: ROOM4096_ARCHITECTURE, 2048: ROOM8192_ARCHITECTURE}.get(token_dim, ROOM_ARCHITECTURE)
-    shapes = _shapes(architecture, token_dim, visible_dim, split_policy, residual_rank, candidate_dim, critic_depth)
+                      candidate_dim=None, critic_depth=1, has_aux=None):
+    architecture = _ROOM_BY_TOKEN.get(token_dim, ROOM_ARCHITECTURE)
+    shapes = _shapes(architecture, token_dim, visible_dim, split_policy, residual_rank, candidate_dim,
+                     critic_depth, has_aux)
     return {
         "adam_version": ((), "|u1"),
         "adam_iteration": ((), "<i8"),
@@ -1226,8 +1270,9 @@ def _validate_adam_version(version):
 
 
 def _validate_adam_state(state, token_dim=None, visible_dim=None, split_policy=False, residual_rank=None,
-                         candidate_dim=None, critic_depth=1):
-    layout = _room_adam_layout(token_dim, visible_dim, split_policy, residual_rank, candidate_dim, critic_depth)
+                         candidate_dim=None, critic_depth=1, has_aux=None):
+    layout = _room_adam_layout(token_dim, visible_dim, split_policy, residual_rank, candidate_dim, critic_depth,
+                              has_aux)
     if not isinstance(state, Mapping) or state.keys() != layout.keys():
         raise ValueError("unexpected Room256 Adam keys")
     for name, (shape, dtype) in layout.items():
@@ -1359,13 +1404,21 @@ def _inspect_stream(source, *, build, with_adam):
     length = source.tell()
     if not 22 <= length <= max(layout[3] for layout in _CONFIGS.values()):
         raise ValueError("checkpoint exceeds bounded request size or is truncated")
-    contracts = {(arch, False, None, None, None, 1): _shapes(arch)
-                 for arch in DEEP_ARCHITECTURES if arch not in _WIDE_TOKEN}
-    room_adam = {(ROOM_ARCHITECTURE, False, None, None, None, 1): _room_adam_layout()}
+    contracts = {(arch, False, None, None, None, 1, False): _shapes(arch)
+                 for arch in DEEP_ARCHITECTURES if arch not in ROOM_ARCHITECTURES}
+    room_adam = {}
+
+    def room_contract(arch, token, visible, split=False, rank=None, candidate=None, depth=1):
+        for has_aux in (False, True):
+            key = (arch, split, rank, candidate, token, depth, has_aux)
+            layout = (token, visible, split, rank, candidate, depth, has_aux)
+            contracts[key] = _shapes(arch, *layout)
+            room_adam[key] = _room_adam_layout(*layout)
+
+    room_contract(ROOM_ARCHITECTURE, _CONFIGS[ROOM_ARCHITECTURE][2], None)
+    room_contract(ROOM_ARCHITECTURE, ROOM_COMPACT_TOKEN_DIM, None)
     for arch, width in _WIDE_TOKEN.items():
-        wide_key = (arch, True, width, width, width, 2)
-        contracts[wide_key] = _shapes(arch, width, width, True, width, width, 2)
-        room_adam[wide_key] = _room_adam_layout(width, width, True, width, width, 2)
+        room_contract(arch, width, width, True, width, width, 2)
     for token, rank, candidate_dim, visible_dim, critic_depth in (
             (ROOM_COMPACT_TOKEN_DIM, None, None, None, 1),
             (ROOM_COMPACT_TOKEN_DIM, ROOM_RESIDUAL_RANK, None, None, 1),
@@ -1373,11 +1426,7 @@ def _inspect_stream(source, *, build, with_adam):
             (ROOM_COMPACT_TOKEN_DIM, ROOM_QUARTER_WIDTH, ROOM_QUARTER_WIDTH, ROOM_QUARTER_WIDTH, 1),
             (ROOM_QUARTER_WIDTH, ROOM_QUARTER_WIDTH, ROOM_QUARTER_WIDTH, ROOM_QUARTER_WIDTH, 1),
             (ROOM_QUARTER_WIDTH, ROOM_QUARTER_WIDTH, ROOM_QUARTER_WIDTH, ROOM_QUARTER_WIDTH, 2)):
-        key = (ROOM_ARCHITECTURE, True, rank, candidate_dim, token, critic_depth)
-        contracts[key] = _shapes(ROOM_ARCHITECTURE, token, visible_dim, split_policy=True,
-                                 residual_rank=rank, candidate_dim=candidate_dim, critic_depth=critic_depth)
-        room_adam[key] = _room_adam_layout(token, visible_dim, split_policy=True,
-                                         residual_rank=rank, candidate_dim=candidate_dim, critic_depth=critic_depth)
+        room_contract(ROOM_ARCHITECTURE, token, visible_dim, True, rank, candidate_dim, critic_depth)
     counts = {len(shapes) + 1 for shapes in contracts.values()}
     counts.update(len(contracts[key]) + 1 + len(adam) for key, adam in room_adam.items())
     count, offset = _npz_central_directory(source, length, counts)
@@ -1442,8 +1491,11 @@ def _inspect_stream(source, *, build, with_adam):
         candidate_dim = actual.get("candidate_hidden_dim")
         token_dim = actual.get("token_dim")
         critic_depth = actual.get("critic_depth", 1)
-        key = (architecture, split_policy, residual_rank, candidate_dim, token_dim if split_policy else None,
-               critic_depth)
+        # The complete parameter key set already identifies auxiliary layouts.
+        # Keep canonical metadata and legacy parameter hashes byte-identical.
+        has_aux = "aux_w" in member_keys
+        key = (architecture, split_policy, residual_rank, candidate_dim,
+               token_dim if architecture in ROOM_ARCHITECTURES else None, critic_depth, has_aux)
         if key not in candidates:
             raise ValueError("deep checkpoint metadata mismatch")
         visible_dim = actual.get("visible_hidden_dim")
@@ -1451,7 +1503,8 @@ def _inspect_stream(source, *, build, with_adam):
                                     critic_depth)
         if json.dumps(actual, sort_keys=True, separators=(",", ":"), allow_nan=False).encode() != canonical:
             raise ValueError("deep checkpoint metadata mismatch")
-        shapes = _shapes(architecture, token_dim, visible_dim, split_policy, residual_rank, candidate_dim, critic_depth)
+        shapes = _shapes(architecture, token_dim, visible_dim, split_policy, residual_rank, candidate_dim,
+                         critic_depth, has_aux)
         limit = _config(architecture)[3]
         if length > limit or total > limit:
             raise ValueError("checkpoint exceeds metadata-selected architecture limit")
@@ -1459,7 +1512,7 @@ def _inspect_stream(source, *, build, with_adam):
         layout = {name: (shape, "<f8") for name, shape in shapes.items()}
         if has_adam:
             adam_layout = _room_adam_layout(token_dim, visible_dim, split_policy, residual_rank, candidate_dim,
-                                            critic_depth)
+                                            critic_depth, has_aux)
             layout.update(adam_layout)
         for name, (shape, dtype) in layout.items():
             info = archive.getinfo(name + ".npy")
@@ -1473,7 +1526,7 @@ def _inspect_stream(source, *, build, with_adam):
                     for name, (shape, dtype) in adam_layout.items()
                 }
                 _validate_adam_state(adam_state, token_dim, visible_dim, split_policy, residual_rank, candidate_dim,
-                                     critic_depth)
+                                     critic_depth, has_aux)
             else:
                 # Weights-only readers check the extension structure and
                 # version without decoding optimizer arrays.
@@ -1484,7 +1537,7 @@ def _inspect_stream(source, *, build, with_adam):
                       for name, shape in shapes.items()}
             model = _model(params, architecture=architecture, token_dim=token_dim,
                            visible_dim=visible_dim, split_policy=split_policy, residual_rank=residual_rank,
-                           candidate_dim=candidate_dim, critic_depth=critic_depth)
+                           candidate_dim=candidate_dim, critic_depth=critic_depth, has_aux=has_aux)
             return (model, adam_state) if with_adam else model
         digest = hashlib.sha256(canonical)
         for name in sorted(shapes):
@@ -1554,8 +1607,7 @@ def save_model(model, path, *, adam_state=None) -> str:
     if adam_state is not None:
         if model.architecture not in ROOM_ARCHITECTURES:
             raise ValueError("Adam checkpoints require a Room policy")
-        _validate_adam_state(adam_state, model.token_dim, model.visible_dim, model.split_policy,
-                             model.residual_rank, model.candidate_dim, model.critic_depth)
+        _validate_adam_state(adam_state, **model._layout())
     path = Path(path)
     if path.exists():
         # Avoid writing another large temporary for an already-published model;

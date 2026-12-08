@@ -241,7 +241,6 @@ def sample_shop_grpo(
                 step["grpo_centered"] = cen
                 step["grpo_group_mean_reward"] = grpo["mean_reward"]
                 step["grpo_group_std_reward"] = grpo["std_reward"]
-                # Compatible with jc_ppo256._prepare (at gamma=1.0, advantage = terminal_reward - fork_baseline)
                 step["fork_baseline"] = grpo["mean_reward"]
 
     seconds = [b["mean_raw_seconds"] for b in branches]
@@ -266,24 +265,26 @@ def sample_shop_grpo(
 def build_shop_grpo_ppo_episodes(grpo_result: dict[str, Any]) -> list[dict[str, Any]]:
     """Convert a `sample_shop_grpo` result into PPO-compatible shop-only episode dicts.
 
-    Each returned episode contains only the `shop_final` steps of one branch with
-    `deck_mode='fixed'` and `fork_baseline = group_mean_reward`, so it can be fed
-    directly into `jc_ppo256.update(...)` or `jc_ppo_torch.update(...)` alongside
-    (or separately from) standard full-career episodes.
+    Each branch contributes its group-relative advantage to the final-shop
+    actor and has zero critic weight in either PPO updater.
     """
     episodes: list[dict[str, Any]] = []
     for branch in grpo_result["branches"]:
         shop_trace = [deepcopy(s) for s in branch["trace"] if s.get("kind") == "shop_final"]
         if not shop_trace:
             continue
+        advantage = float(branch["grpo_advantage"])
+        for step in shop_trace:
+            step["grpo_advantage"] = advantage
         episodes.append(
             {
                 "deck_mode": "fixed",
                 "failed": False,
                 "terminal_reward": float(branch["reward"]),
                 "steps": shop_trace,
+                "grpo_actor_only": True,
                 "grpo_branch_index": int(branch["branch_index"]),
-                "grpo_advantage": float(branch["grpo_advantage"]),
+                "grpo_advantage": advantage,
                 "grpo_centered": float(branch["grpo_centered"]),
                 "mean_raw_seconds": float(branch["mean_raw_seconds"]),
                 "race_count": int(branch["race_count"]),
