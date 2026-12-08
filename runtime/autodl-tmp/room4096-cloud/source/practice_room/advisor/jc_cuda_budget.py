@@ -13,12 +13,29 @@ MIB = 1024 ** 2
 TARGET_GPU_BYTES = 20_000_000_000
 ADMISSION_LIMIT_BYTES = 22_000_000_000
 ABSOLUTE_LIMIT_BYTES = 24_000_000_000
+T4_VRAM_BYTES = (12_000_000_000, 14_000_000_000, 15_000_000_000)
+VRAM_DEFAULTS = (TARGET_GPU_BYTES, ADMISSION_LIMIT_BYTES, ABSOLUTE_LIMIT_BYTES)
+VRAM_ENV = ("UMA_CUDA_TARGET_BYTES", "UMA_CUDA_ADMISSION_BYTES", "UMA_CUDA_ABSOLUTE_LIMIT_BYTES")
+LEGACY_ABSOLUTE_ENV = "UMA_CUDA_ABSOLUTE_BYTES"
 INPUT_CACHE_MAX_MIB = 768
 INPUT_CACHE_MAX_FRACTION = 0.10
 DEFAULT_OPTION_MICROBATCH = 2048
 ADAM_SCRATCH_MAX_MIB = 512
 PINNED_TRANSFER_MAX_MIB = 512
 PINNED_TRANSFER_CHUNK_MIB = 128
+ITEM_CACHE_HARD_MAX_MIB = 256
+
+
+def memory_units(byte_count):
+    return dict(bytes=byte_count, decimal_gb=byte_count / 10**9, binary_gib=byte_count / 2**30)
+
+
+def effective_limit_bytes(configured_bytes, device_total_bytes, external_reserved_bytes=0):
+    return min(configured_bytes, max(0, device_total_bytes - external_reserved_bytes))
+
+
+def tf32_enabled(environ, default="1"):
+    return environ.get("UMA_CUDA_ALLOW_TF32", environ.get("UMA_PPO_TF32", default)) == "1"
 
 
 def _env_int(name, default, *, minimum=1):
@@ -214,21 +231,38 @@ class MemorySnapshot:
     reserved: int
 
     @property
+    def external_reserved(self):
+        return max(0, self.total - self.free - max(self.allocated, self.reserved))
+
+    @property
     def committed(self):
-        # Include other GPU users and driver overhead. PyTorch's unused
-        # reserved blocks are available to this process.
-        return max(self.allocated, self.total - self.free - max(0, self.reserved - self.allocated))
+        return self.allocated + self.external_reserved
 
 
 class CudaMemoryBudget:
     def __init__(self, device=None, *, total_bytes=None, allocated_bytes=None,
-                 free_bytes=None, reserved_bytes=None, torch=None):
+                 free_bytes=None, reserved_bytes=None, torch=None,
+                 target_bytes=None, admission_bytes=None, absolute_bytes=None):
         self.device = device
         self.torch = torch
         self.overrides = total_bytes, allocated_bytes, free_bytes, reserved_bytes
-        self.absolute = min(ABSOLUTE_LIMIT_BYTES, _env_int("UMA_CUDA_ABSOLUTE_BYTES", ABSOLUTE_LIMIT_BYTES))
-        self.admission = min(self.absolute, _env_int("UMA_CUDA_ADMISSION_BYTES", ADMISSION_LIMIT_BYTES))
-        self.target = min(self.admission, _env_int("UMA_CUDA_TARGET_BYTES", TARGET_GPU_BYTES))
+        defaults = VRAM_DEFAULTS
+        if total_bytes is None and getattr(device, "type", str(device).split(":")[0]) == "cuda":
+            backend = torch or importlib.import_module("torch")
+            if backend.cuda.get_device_capability(device) == (7, 5):
+                defaults = T4_VRAM_BYTES
+        values = []
+        for key, explicit, default in zip(VRAM_ENV, (target_bytes, admission_bytes, absolute_bytes), defaults):
+            if key == VRAM_ENV[2] and key not in os.environ:
+                key = LEGACY_ABSOLUTE_ENV
+            value = _env_int(key, default) if explicit is None else explicit
+            if type(value) is not int or value < 1:
+                raise ValueError(f"{key} must be a positive integer byte count")
+            values.append(value)
+        target, admission, absolute = values
+        self.absolute = min(defaults[2], absolute)
+        self.admission = min(self.absolute, admission)
+        self.target = min(self.admission, target)
         self.cache_max = min(INPUT_CACHE_MAX_MIB, _env_int(
             "UMA_CUDA_INPUT_CACHE_MAX_MIB", INPUT_CACHE_MAX_MIB, minimum=0)) * MIB
         self.default_options = _env_int("UMA_CUDA_OPTION_MICROBATCH", DEFAULT_OPTION_MICROBATCH)
@@ -259,9 +293,35 @@ class CudaMemoryBudget:
             reserved = allocated if reserved is None else reserved
         return MemorySnapshot(total, free, allocated, reserved)
 
+    @property
+    def target_bytes(self):
+        return self.target
+
+    @property
+    def admission_bytes(self):
+        return self.admission
+
+    @property
+    def absolute_bytes(self):
+        return self.absolute
+
+    def effective_limit(self, configured_bytes, memory=None):
+        memory = self.snapshot() if memory is None else memory
+        return effective_limit_bytes(configured_bytes, memory.total, memory.external_reserved)
+
+    def gates(self, memory=None):
+        memory = self.snapshot() if memory is None else memory
+        return {name: memory_units(self.effective_limit(getattr(self, name), memory))
+                for name in ("target", "admission", "absolute")}
+
+    def headroom(self, configured_bytes, memory):
+        # Enforce the adapter-wide ceiling as well as the process's physical headroom.
+        return min(self.effective_limit(configured_bytes, memory) - memory.allocated,
+                   configured_bytes - memory.committed)
+
     def input_cache_budget_bytes(self, device=None, *, reserved_for_training=0):
         memory = self.snapshot(device)
-        headroom = min(self.target, memory.total) - memory.committed - reserved_for_training - 1
+        headroom = self.headroom(self.target, memory) - reserved_for_training - 1
         return max(0, min(self.cache_max, int(memory.free * INPUT_CACHE_MAX_FRACTION), headroom))
 
     @staticmethod
@@ -271,23 +331,22 @@ class CudaMemoryBudget:
 
     def require_capacity(self, extra_bytes):
         memory = self.snapshot()
-        if memory.committed + extra_bytes > min(self.absolute, memory.total):
+        if extra_bytes > self.headroom(self.absolute, memory):
             raise MemoryError("CUDA PPO exceeds the absolute VRAM budget")
 
     def compile_has_headroom(self, extra_bytes):
         memory = self.snapshot()
-        return memory.committed + extra_bytes <= min(self.target, memory.total)
+        return extra_bytes <= self.headroom(self.target, memory)
 
     def admit_option_budget(self, requested_options, largest_decision, *, hidden_size,
                             decision_rows, dtype_bytes=4, width_factor=16, extra_bytes=0):
         memory = self.snapshot()
         options = max(largest_decision, self.default_options if requested_options is None else requested_options)
-        base = memory.committed + extra_bytes
-        limit = min(self.admission, memory.total)
+        headroom = self.headroom(self.admission, memory) - extra_bytes
         while True:
-            peak = base + self.estimate_working_set(
+            working = self.estimate_working_set(
                 hidden_size, options, min(options, decision_rows), dtype_bytes, width_factor)
-            if peak <= limit:
+            if working <= headroom:
                 return options
             if options == largest_decision:
                 raise MemoryError("CUDA PPO cannot admit one complete decision within the VRAM budget")
@@ -304,17 +363,18 @@ class AmpMode:
     tf32: bool = False
 
 
-def resolve_amp_mode(device, requested=None, *, torch=None):
+def resolve_amp_mode(device, requested=None, *, torch=None, environ=None):
     """Resolve AMP and TF32 independently for the actual adapter capability."""
     if getattr(device, "type", str(device).split(":")[0]) != "cuda":
         return AmpMode("off")
     torch = torch or importlib.import_module("torch")
     major, _ = torch.cuda.get_device_capability(device)
-    mode = os.environ.get("UMA_PPO_AMP", "off") if requested is None else requested
+    env = os.environ if environ is None else environ
+    mode = env.get("UMA_PPO_AMP", "off") if requested is None else requested
     if mode not in {"off", "fp32", "auto", "bf16", "fp16"}:
         raise ValueError("UMA_PPO_AMP must be off, fp32, auto, bf16, or fp16")
     if mode in {"auto", "bf16"}:
         mode = "bf16" if major >= 8 else "fp32"
     if mode == "off":
         mode = "fp32"
-    return AmpMode(mode, major >= 8 and os.environ.get("UMA_PPO_TF32", "1") == "1")
+    return AmpMode(mode, major >= 8 and tf32_enabled(env))

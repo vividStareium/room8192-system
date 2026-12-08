@@ -261,7 +261,7 @@ def _resolve_dtype(environ, device, torch):
         return dtype, False
     mode = {"auto": "auto", "bf16": "bf16", "bfloat16": "bf16",
             "fp16": "fp16", "float16": "fp16"}[requested]
-    amp = cuda_budget.resolve_amp_mode(device, mode, torch=torch)
+    amp = cuda_budget.resolve_amp_mode(device, mode, torch=torch, environ=environ)
     if mode == "bf16" and amp.mode != "bf16":
         raise ValueError(f"{ENV_DTYPE}=bf16 requires native CUDA bfloat16 support (SM80+)")
     return _DTYPE_ALIASES[amp.mode], amp.tf32
@@ -292,7 +292,7 @@ def resolve_config(environ=None, *, update_device: str | None = None, popart_sta
     if item_delta not in _DISABLED_VALUES | {"1", "true", "on"}:
         raise ValueError(f"{ENV_ITEM_DELTA} must be 0, 1, false, true, off, or on")
     if item_delta in {"1", "true", "on"}:
-        max_mib = cuda_budget.ABSOLUTE_LIMIT_BYTES // cuda_budget.MIB
+        max_mib = cuda_budget.ITEM_CACHE_HARD_MAX_MIB
         limits.update(
             item_delta=True,
             item_cache_soft_mib=_parse_int_env(env, ENV_ITEM_CACHE_SOFT_MIB, 128, 0, max_mib),
@@ -753,7 +753,7 @@ def _item_slab_rows(engine, byte_limit, row_bytes):
             engine._width, engine.max_batch_options, engine.config.max_batch_decisions,
             np.dtype(engine.numpy_dtype).itemsize, 16,
         )
-        headroom = min(budget.target, memory.total) - memory.committed - working
+        headroom = budget.headroom(budget.target, memory) - working
         byte_limit = min(byte_limit, max(0, headroom))
         if byte_limit >= row_bytes:
             budget.require_capacity(byte_limit + working)
@@ -781,6 +781,7 @@ class _FixedSlabItemCache:
         self._cpu_used = 0
         self._raw_bytes = 0
         self._hits = self._misses = self._evictions = self._resyncs = 0
+        self._peak_occupied = 0
         self._precision = None
         self._slab = None
         self._row_bytes = 0
@@ -788,9 +789,11 @@ class _FixedSlabItemCache:
         if engine is not None and engine.vis_item_w is not None:
             width = engine.vis_item_w.shape[1]
             self._row_bytes = width * np.dtype(engine.numpy_dtype).itemsize
-            limit = min(config.item_cache_soft_mib, config.item_cache_hard_mib) * cuda_budget.MIB
-            capacity = _item_slab_rows(engine, limit, self._row_bytes)
-            self._slab = engine.torch.empty((capacity, width), device=engine.device, dtype=engine.state_dtype)
+            limit = min(config.item_cache_soft_mib, config.item_cache_hard_mib,
+                        cuda_budget.ITEM_CACHE_HARD_MAX_MIB) * cuda_budget.MIB
+            with engine._cuda_limits():
+                capacity = _item_slab_rows(engine, limit, self._row_bytes)
+                self._slab = engine.torch.empty((capacity, width), device=engine.device, dtype=engine.state_dtype)
         self._capacity = capacity
         self._free_slots = np.arange(capacity, dtype=np.int64)
         self._free_count = capacity
@@ -968,6 +971,7 @@ class _FixedSlabItemCache:
                 self._slab.index_copy_(0, engine._to_i64(allocated), projected[:admitted])
                 entry.gpu_slots[unique[:admitted]] = allocated
                 self._free_count = start
+                self._peak_occupied = max(self._peak_occupied, self._capacity - start)
             if admitted == len(unique):
                 return self._slab.index_select(0, engine._to_i64(entry.gpu_slots[ids]))
             if len(missing) == len(ids):
@@ -986,7 +990,9 @@ class _FixedSlabItemCache:
                         item_cache_evictions=self._evictions, item_cache_resyncs=self._resyncs,
                         item_cache_hit_rate=self._hits / accesses if accesses else 0.0,
                         item_cache_gpu_bytes=occupied * self._row_bytes, item_cache_cpu_bytes=self._raw_bytes,
-                        item_cache_slab_bytes=self._capacity * self._row_bytes, item_cache_gpu_slots=occupied)
+                        item_cache_slab_bytes=self._capacity * self._row_bytes, item_cache_gpu_slots=occupied,
+                        item_cache_row_bytes=self._row_bytes,
+                        peak_item_cache_gpu_bytes=self._peak_occupied * self._row_bytes)
 
 
 class BatchedTorchEngine:
@@ -1040,7 +1046,7 @@ class BatchedTorchEngine:
                 config.max_batch_options, 1, hidden_size=self._width,
                 decision_rows=config.max_batch_decisions, dtype_bytes=s_bytes, extra_bytes=resident_bytes)
             memory = self._budget.snapshot()
-            target_options = ((min(self._budget.target, memory.total) - memory.committed - resident_bytes)
+            target_options = ((self._budget.headroom(self._budget.target, memory) - resident_bytes)
                               // (self._width * s_bytes * 16)) - config.max_batch_decisions
             if target_options > 0:
                 self.max_batch_options = min(self.max_batch_options, target_options)
@@ -2259,6 +2265,7 @@ class BatchedRolloutServer:
         self._admitted_options = self.config.max_batch_options
         self._dtype_code = int(self.config.mode == "cuda" and self.config.dtype != "float64")
         self._peak_in_flight = 0
+        self._forward_concurrency = self._peak_forward_concurrency = 0
         self._total_requests = 0
         self._total_batches = 0
         self._total_options = 0
@@ -2705,6 +2712,9 @@ class BatchedRolloutServer:
                 self._ready_event.set()
                 while batch := self._next_batch():
                     try:
+                        self._forward_concurrency += 1
+                        self._peak_forward_concurrency = max(self._peak_forward_concurrency,
+                                                             self._forward_concurrency)
                         if self._item_cache is None:
                             self._execute_batch(engine, batch)
                         else:
@@ -2714,6 +2724,7 @@ class BatchedRolloutServer:
                                 "precision_fatal" if isinstance(exc, _PrecisionDivergence) else "engine_fatal")
                         self._fail(f"fatal rollout engine error: {type(exc).__name__}: {exc}", tier)
                     finally:
+                        self._forward_concurrency -= 1
                         with self._cond:
                             self._executing_batch = 0
                             self._finish_requests(batch)
@@ -2874,6 +2885,7 @@ class BatchedRolloutServer:
             "worker_concurrency": self.worker_concurrency,
             "round_id": self._round_id,
             "peak_in_flight": self._peak_in_flight,
+            "peak_gpu_forward_concurrency": self._peak_forward_concurrency,
             "engine_released": (not self._engine_requested and not self._engine_active),
             "round_drained": (not self._in_flight_requests and not self._active_slots
                               and not self._executing_batch and not self._queue and self._fatal_error is None),

@@ -66,8 +66,8 @@ def _cuda_precision(torch, device, amp, budget):
         # estimate misses. Respect an existing, smaller process limit.
         memory = budget.snapshot()
         previous = torch.cuda.get_per_process_memory_fraction(device)
-        external = max(0, memory.total - memory.free - memory.reserved)
-        limit = min(previous, (budget.absolute - external) / memory.total)
+        ceiling = memory.allocated + budget.headroom(budget.absolute, memory)
+        limit = min(previous, ceiling / memory.total)
         budget.require_capacity(0)
         if limit <= 0:
             raise MemoryError("CUDA PPO has no allocator capacity")
@@ -365,6 +365,7 @@ class _BucketedCompiledRunner:
                     mode=config.mode, cudagraphs_disabled=True, backend=config.backend,
                     buckets=list(config.buckets), max_variants=config.max_variants,
                     compiled_variants={name: len(seen) for name, seen in self.variants.items()},
+                    compiled_bucket_sizes={name: sorted(seen) for name, seen in self.variants.items()},
                     compiled_calls=self.compiled_calls, eager_calls=self.eager_calls,
                     fallback_reason=self.fallback_reason)
 
@@ -1465,7 +1466,7 @@ def _adam(torch, params, steps, tensor, *, seed, rate, epochs, batch_size, setti
           option_batch, timing=None, persist_adam=False, adam_state=None, fixed=None,
           budget=None, gemm=_matmul, trunk=_residual_trunk, readout=nullcontext, scaler=None,
           amp_active=False, padding_waste=0.35, ratio_report=None, stability=None, parameter_tensor=None,
-          compiler=None):
+          compiler=None, optimizer_step_seconds=None):
     # Explicit Torch Adam keeps core's 0.1/0.001 arithmetic, epsilon outside
     # sqrt(bias-corrected variance), and independent *active* head clocks.
     # A shared torch.optim.Adam head parameter would advance inactive rows.
@@ -1512,6 +1513,10 @@ def _adam(torch, params, steps, tensor, *, seed, rate, epochs, batch_size, setti
     for _ in range(epochs):
         order = rng.permutation(len(steps))
         for start in range(0, len(steps), batch_size):
+            if optimizer_step_seconds is not None:
+                if sample.device.type == "cuda":
+                    torch.cuda.synchronize(sample.device)
+                step_started = perf_counter_ns()
             selection = [steps[index] for index in order[start:start + batch_size]]
             kl = [0.0, 0] if stability is not None and stability.target_kl is not None else None
             active = _gradients(
@@ -1564,6 +1569,10 @@ def _adam(torch, params, steps, tensor, *, seed, rate, epochs, batch_size, setti
                 _record_phase(timing, "adam_host_dispatch_ns", adam_start)
             if stability is not None:
                 stability.minibatches += 1
+            if optimizer_step_seconds is not None:
+                if sample.device.type == "cuda":
+                    torch.cuda.synchronize(sample.device)
+                optimizer_step_seconds.append((perf_counter_ns() - step_started) / 1e9)
         if stability is not None and stability.finish_epoch():
             break
     # Cumulative clocks can be nonzero for heads that had no update here.
@@ -1611,7 +1620,8 @@ def update(model, episodes, *, device, gamma=1.0, gae_lambda=0.95, clip=0.2,
            pbrs_phase_gate: bool | None = None, phase_entropy_coefs: dict[str, float] | None = None,
            fail_head_coef: float | None = None, cond_value_coef: float | None = None,
            bimodal_blend_alpha: float | None = None, bimodal_detach_trunk: bool | None = None,
-           popart: bool | None = None, popart_state: PopArtState | None = None):
+           popart: bool | None = None, popart_state: PopArtState | None = None,
+           optimizer_step_seconds=None):
     """Return (new frozen DeepModel, core-compatible PPO report).
 
     Room callers can opt into a third result, the updated Adam state. Pass
@@ -1655,6 +1665,9 @@ def update(model, episodes, *, device, gamma=1.0, gae_lambda=0.95, clip=0.2,
     seconds. Replay and optimizer subphases are aggregates emitted when their
     parent phase finishes. Optimizer subphases can overlap. Progress callbacks
     are excluded from the reported timings.
+
+    Supply optimizer_step_seconds to capture completed minibatch wall times,
+    including compilation and CUDA synchronization when applicable.
     """
     timing = None
     if phase_timing is not None or phase_progress is not None:
@@ -1840,7 +1853,8 @@ def update(model, episodes, *, device, gamma=1.0, gae_lambda=0.95, clip=0.2,
                 timing=timing, persist_adam=persist_adam, adam_state=adam_state, fixed=fixed, budget=budget,
                 gemm=gemm, readout=readout, scaler=scaler, amp_active=amp_active,
                 padding_waste=padding_waste, ratio_report=ratio_report, stability=stability,
-                parameter_tensor=parameter_tensor, compiler=compiler if compile_config.enabled else None)
+                parameter_tensor=parameter_tensor, compiler=compiler if compile_config.enabled else None,
+                optimizer_step_seconds=optimizer_step_seconds)
             if audit_call is not None:
                 _CUDA_AUDIT_CALLS[native] = audit_call
             del fixed

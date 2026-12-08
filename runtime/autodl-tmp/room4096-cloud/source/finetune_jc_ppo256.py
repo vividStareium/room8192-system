@@ -388,7 +388,8 @@ def checked_model(model, architecture):
         train.require(model.hidden_size == 256, 'ppo256 cannot load a deep checkpoint')
     if architecture in train.WIDE_CONTEXT_ARCHITECTURES:
         expected = deep_api()._shapes(architecture, model.token_dim, model.visible_dim,
-                                      model.split_policy, model.residual_rank, model.candidate_dim, model.critic_depth)
+                                      model.split_policy, model.residual_rank, model.candidate_dim, model.critic_depth,
+                                      has_aux=model.has_aux, has_bimodal_critic=model.has_bimodal_critic)
         train.require({name: weight.shape for name, weight in model.params.items()} == expected,
                       f'Unexpected {architecture} parameter layout')
     return model
@@ -1766,17 +1767,52 @@ class ResidentBatch:
         return parent_path, parent_sha
 
 
+def _apply_trainer_opt_profile(args):
+    from practice_room.advisor import jc_opt_profiles
+
+    if jc_opt_profiles.PRESET_ENV not in os.environ:
+        return None
+    env = os.environ.copy()
+    profile = jc_opt_profiles.resolve_opt_profile(environ=env)
+    update_spec = args.update_device
+    rollout_mode = env.get('ROOM256_GPU_ROLLOUT', profile.env['ROOM256_GPU_ROLLOUT']).strip().lower()
+    devices = {update_spec} if update_spec.startswith('cuda') else set()
+    if rollout_mode.startswith('cuda'):
+        devices.add(rollout_mode)
+    elif rollout_mode in ('1', 'true', 'on', 'yes'):
+        devices.add(env.get('ROOM256_GPU_ROLLOUT_DEVICE', '').strip() or
+                    (update_spec if devices else 'cuda:0'))
+    hardware = {}
+    if devices:
+        import torch
+
+        if not torch.cuda.is_available():
+            raise RuntimeError('Optimization preset requested CUDA, but CUDA is unavailable')
+        properties = [torch.cuda.get_device_properties(int(spec.partition(':')[2] or 0))
+                      for spec in sorted(devices)]
+        capabilities = {(props.major, props.minor) for props in properties}
+        hardware = dict(device_capability=(7, 5) if (7, 5) in capabilities else min(capabilities),
+                        device_total_bytes=min(props.total_memory for props in properties))
+    return jc_opt_profiles.apply_opt_profile(environ=env, **hardware)
+
+
 def run(args, *, resident=None, score_resident_rollout=None, persistent_pool=None, _async_checkpoint=None):
+    from practice_room.advisor.jc_opt_profiles import scoped_opt_environment
+
+    profile = _apply_trainer_opt_profile(args)
     options = dict(resident=resident, score_resident_rollout=score_resident_rollout,
                    persistent_pool=persistent_pool)
-    config = resolve_async_checkpoint_config()
-    if resident is None and _async_checkpoint is None and config.enabled:
-        with AsyncCheckpointWriter(config.max_bytes) as writer:
-            return _run(args, _async_checkpoint=writer, **options)
-    return _run(args, _async_checkpoint=_async_checkpoint, **options)
+    with scoped_opt_environment(profile.env) if profile is not None else nullcontext():
+        if profile is not None:
+            options['opt_profile'] = profile
+        config = resolve_async_checkpoint_config()
+        if resident is None and _async_checkpoint is None and config.enabled:
+            with AsyncCheckpointWriter(config.max_bytes) as writer:
+                return _run(args, _async_checkpoint=writer, **options)
+        return _run(args, _async_checkpoint=_async_checkpoint, **options)
 
 
-def _run(args, *, resident, score_resident_rollout, persistent_pool, _async_checkpoint):
+def _run(args, *, resident, score_resident_rollout, persistent_pool, _async_checkpoint, opt_profile=None):
     preflight_started = perf_counter()
     update_blas = update_blas_configuration(args)
     # Preflight before reading weights or creating a run. Missing both means old v2.
@@ -1897,6 +1933,14 @@ def _run(args, *, resident, score_resident_rollout, persistent_pool, _async_chec
     else:
         initial = checked_model(original, architecture)
     del original
+    if (room and opt_profile is not None and resident is None and not initial.has_bimodal_critic
+            and any(float(opt_profile.env[key]) > 0 for key in
+                    ('UMA_PPO_FAIL_HEAD_COEF', 'UMA_PPO_COND_VALUE_COEF', 'UMA_PPO_BIMODAL_BLEND_ALPHA'))):
+        if adam_state is None:
+            initial = deep.add_bimodal_critic_heads(initial)
+        else:
+            initial, adam_state = deep.add_bimodal_critic_heads(initial, adam_state)
+        migration['bimodal_heads_added'] = True
     token_dim = getattr(initial, 'token_dim', None) if architecture in DEEP_ARCHITECTURES else None
     context = decision_context_contract(architecture, token_dim, model=initial)
     visible = visible_state_contract(architecture, token_dim, getattr(initial, 'visible_dim', None))
@@ -1941,6 +1985,8 @@ def _run(args, *, resident, score_resident_rollout, persistent_pool, _async_chec
                   race_seeds=list(train.timing.SEEDS), gate_sha256=train.timing.GATE_SHA,
                   validation=None)
     report['args']['race_objective'] = race_objective
+    if opt_profile is not None:
+        report['opt_profile'] = opt_profile.to_dict()
     if persist_adam:
         report['adam_persistence'] = dict(status='initialized' if adam_state is None else 'resumed',
                                           input_iteration=0 if adam_state is None else adam_state['adam_iteration'].item())
