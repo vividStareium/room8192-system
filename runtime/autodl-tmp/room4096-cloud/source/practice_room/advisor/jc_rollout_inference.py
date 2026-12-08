@@ -3,10 +3,11 @@
 Enabled explicitly via environment variable ``ROOM256_GPU_ROLLOUT``:
 - unset / ``0`` / ``false`` / ``off``: disabled (standard per-worker CPU NumPy).
 - ``1`` / ``true`` / ``on`` / ``cuda`` / ``cuda:N``: Linux/CUDA single-GPU-owner
-  batched float64 inference. Never silently falls back to CPU.
-- ``cpu-ref`` / ``cpu_ref`` / ``torch-cpu``: explicit Torch CPU float64
-  reference mode running the exact same IPC and dynamic batching pipeline for
-  offline parity, concurrency, and process-level verification.
+  batched inference with capability-aware precision.
+- ``cpu-ref`` / ``cpu_ref`` / ``torch-cpu``: Torch CPU reference mode with
+  FP64 by default, using the same IPC and batching pipeline.
+
+``ROOM256_ROLLOUT_DTYPE`` selects auto, bf16, fp16, fp32, or fp64.
 
 Workers pack legal option arrays on CPU, preserve their own per-episode policy
 RNG and legality checks, and send packed numeric buffers over dedicated duplex
@@ -17,13 +18,15 @@ from __future__ import annotations
 
 import atexit
 from collections import Counter, deque
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from contextvars import ContextVar
 from dataclasses import dataclass, replace
 import hashlib
 import importlib
+import logging
 import math
 import multiprocessing
+from operator import matmul
 import os
 from pathlib import Path
 import re
@@ -37,6 +40,8 @@ import numpy as np
 
 from . import jc_joint_v3_model as v3
 from . import jc_ppo_deep as deep
+from . import jc_cuda_budget as cuda_budget
+from .jc_ppo_torch import _cuda_precision
 
 
 ENV_MODE = "ROOM256_GPU_ROLLOUT"
@@ -45,8 +50,12 @@ ENV_MAX_BATCH = "ROOM256_GPU_ROLLOUT_MAX_BATCH"
 ENV_MAX_OPTIONS = "ROOM256_GPU_ROLLOUT_MAX_OPTIONS"
 ENV_WAIT_MS = "ROOM256_GPU_ROLLOUT_WAIT_MS"
 ENV_TIMEOUT_S = "ROOM256_GPU_ROLLOUT_TIMEOUT_S"
+ENV_PREFER_PHASE = "ROOM256_GPU_ROLLOUT_PREFER_PHASE"
+ENV_DTYPE = "ROOM256_ROLLOUT_DTYPE"
 
-PROTOCOL_VERSION = 1
+PROTOCOL_VERSION_V1 = 1
+PROTOCOL_VERSION_V2 = 2
+PROTOCOL_VERSION = PROTOCOL_VERSION_V2
 
 _MSG_HELLO = 1
 _MSG_ACK = 2
@@ -61,11 +70,22 @@ _STATE_BYE = 2
 
 _HELLO_STRUCT = struct.Struct("<BBII")
 _ACK_STRUCT = struct.Struct("<BB")
+_ACK_STRUCT_V2 = struct.Struct("<BBBq")
 _STATE_STRUCT = struct.Struct("<BBB")
-_INFER_STRUCT = struct.Struct("<BBIIIIIIIIII")
+_INFER_STRUCT_V1 = struct.Struct("<BBIIIIIIIIII")
+_INFER_STRUCT = _INFER_STRUCT_V1
+_INFER_STRUCT_V2 = struct.Struct("<BBBIIIIIIIIII")
 _RESULT_STRUCT = struct.Struct("<BIdI")
 _ERROR_STRUCT = struct.Struct("<BII")
 
+_WIRE_DTYPES = (np.dtype("<f8"), np.dtype("<f4"))
+_DTYPE_ALIASES = {
+    "bf16": "bfloat16", "bfloat16": "bfloat16", "fp16": "float16", "float16": "float16",
+    "fp32": "float32", "float32": "float32", "fp64": "float64", "float64": "float64",
+}
+_OPTION_LIMIT = 65536
+_NUMERICAL_PREFIX = "numerical rollout error: "
+_LOG = logging.getLogger(__name__)
 _DECK_PHASE = v3.KINDS.index("deck")
 _CONTEXT_BRANCH = deep._CONTEXT_BRANCH
 _DISABLED_VALUES = frozenset({"", "0", "false", "off", "no"})
@@ -88,7 +108,7 @@ class RolloutConfig:
     device: str  # "cpu", "cuda:N"
     index: int
     name: str
-    dtype: str  # "float64"
+    dtype: str
     torch_version: str | None
     max_batch_decisions: int
     max_batch_options: int
@@ -96,6 +116,8 @@ class RolloutConfig:
     request_timeout_s: float
     cpu_fallback: bool = False
     audit_episode_id: int | None = None
+    prefer_phase: bool = True
+    allow_tf32: bool = False
 
     def info(self) -> dict[str, Any]:
         source = Path(__file__).resolve()
@@ -114,6 +136,7 @@ class RolloutConfig:
             "max_batch_decisions": self.max_batch_decisions,
             "max_batch_options": self.max_batch_options,
             "batch_wait_ms": self.batch_wait_ms,
+            "prefer_phase": self.prefer_phase,
             "request_timeout_s": self.request_timeout_s,
             "source_sha256": source_sha,
         }
@@ -174,6 +197,23 @@ def _probe_torch_device(torch, native_device, dtype, spec: str):
         raise RuntimeError(f"rollout inference device probe failed: {spec}")
 
 
+def _resolve_dtype(environ, device, torch):
+    requested = str(environ.get(ENV_DTYPE, "auto")).strip().lower() or "auto"
+    if requested != "auto" and requested not in _DTYPE_ALIASES:
+        raise ValueError(f"{ENV_DTYPE} must be auto, bf16, fp16, fp32, or fp64")
+    if device.type == "cpu":
+        return _DTYPE_ALIASES.get(requested, "float64"), False
+    dtype = _DTYPE_ALIASES.get(requested)
+    if dtype in ("float32", "float64"):
+        return dtype, False
+    mode = {"auto": "auto", "bf16": "bf16", "bfloat16": "bf16",
+            "fp16": "fp16", "float16": "fp16"}[requested]
+    amp = cuda_budget.resolve_amp_mode(device, mode, torch=torch)
+    if mode == "bf16" and amp.mode != "bf16":
+        raise ValueError(f"{ENV_DTYPE}=bf16 requires native CUDA bfloat16 support (SM80+)")
+    return _DTYPE_ALIASES[amp.mode], amp.tf32
+
+
 def resolve_config(environ=None, *, update_device: str | None = None) -> RolloutConfig:
     """Resolve and strictly validate ROOM256_GPU_ROLLOUT configuration.
 
@@ -184,9 +224,10 @@ def resolve_config(environ=None, *, update_device: str | None = None) -> Rollout
     normalized = "" if raw_mode is None else str(raw_mode).strip().lower()
 
     max_batch = _parse_int_env(env, ENV_MAX_BATCH, 32, 1, 256)
-    max_options = _parse_int_env(env, ENV_MAX_OPTIONS, 4096, 32, 65536)
+    max_options = _parse_int_env(env, ENV_MAX_OPTIONS, 4096, 32, _OPTION_LIMIT)
     wait_ms = _parse_float_env(env, ENV_WAIT_MS, 1.0, 0.0, 500.0)
     timeout_s = _parse_float_env(env, ENV_TIMEOUT_S, 60.0, 0.1, 3600.0)
+    prefer_phase = bool(_parse_int_env(env, ENV_PREFER_PHASE, 1, 0, 1))
 
     if normalized in _DISABLED_VALUES:
         return RolloutConfig(
@@ -204,6 +245,7 @@ def resolve_config(environ=None, *, update_device: str | None = None) -> Rollout
             batch_wait_ms=wait_ms,
             request_timeout_s=timeout_s,
             cpu_fallback=False,
+            prefer_phase=prefer_phase,
         )
 
     device_env = env.get(ENV_DEVICE)
@@ -216,7 +258,8 @@ def resolve_config(environ=None, *, update_device: str | None = None) -> Rollout
             )
         torch = _torch()
         native = torch.device("cpu")
-        _probe_torch_device(torch, native, torch.float64, "torch-cpu")
+        dtype, allow_tf32 = _resolve_dtype(env, native, torch)
+        _probe_torch_device(torch, native, getattr(torch, dtype), "torch-cpu")
         return RolloutConfig(
             enabled=True,
             mode="cpu-ref",
@@ -225,13 +268,15 @@ def resolve_config(environ=None, *, update_device: str | None = None) -> Rollout
             device="cpu",
             index=0,
             name="Torch CPU (reference)",
-            dtype="float64",
+            dtype=dtype,
             torch_version=str(torch.__version__),
             max_batch_decisions=max_batch,
             max_batch_options=max_options,
             batch_wait_ms=wait_ms,
             request_timeout_s=timeout_s,
             cpu_fallback=False,
+            prefer_phase=prefer_phase,
+            allow_tf32=allow_tf32,
         )
 
     is_cuda_spec = re.fullmatch(r"cuda(?::[0-9]+)?", normalized) is not None
@@ -268,7 +313,8 @@ def resolve_config(environ=None, *, update_device: str | None = None) -> Rollout
                 f"device_count={torch.cuda.device_count() if torch.cuda.is_available() else 0})"
             )
         native = torch.device("cuda", index)
-        _probe_torch_device(torch, native, torch.float64, f"cuda:{index}")
+        dtype, allow_tf32 = _resolve_dtype(env, native, torch)
+        _probe_torch_device(torch, native, getattr(torch, dtype), f"cuda:{index}")
         gpu_name = torch.cuda.get_device_name(index)
         return RolloutConfig(
             enabled=True,
@@ -278,13 +324,15 @@ def resolve_config(environ=None, *, update_device: str | None = None) -> Rollout
             device=f"cuda:{index}",
             index=index,
             name=str(gpu_name),
-            dtype="float64",
+            dtype=dtype,
             torch_version=str(torch.__version__),
             max_batch_decisions=max_batch,
             max_batch_options=max_options,
-            batch_wait_ms=wait_ms,
+            batch_wait_ms=_parse_float_env(env, ENV_WAIT_MS, 2.0, 0.0, 500.0),
             request_timeout_s=timeout_s,
             cpu_fallback=False,
+            prefer_phase=prefer_phase,
+            allow_tf32=allow_tf32,
         )
 
     raise ValueError(
@@ -350,6 +398,67 @@ class _InferRequest:
     enqueued_at: float
 
 
+class _RolloutContractError(ValueError):
+    pass
+
+
+class _NumericalError(ValueError):
+    pass
+
+
+def _dense_fields(req):
+    return req.features, req.cards, req.peer_weights, req.pool_weights, req.occupancy
+
+
+def _dense_shapes(n_opts, m_cards):
+    return (
+        (n_opts, v3.FEATURE_DIM), (m_cards, v3.MAX_CARDS, v3.CARD_DIM),
+        (m_cards, v3.MAX_CARDS, v3.MAX_CARDS), (m_cards, v3.POOL_COUNT, v3.MAX_CARDS),
+        (m_cards, v3.POOL_COUNT),
+    )
+
+
+def _check_header_counts(phase, n_opts, m_cards):
+    if not 0 <= phase < len(v3.KINDS) or not (
+        1 <= n_opts <= _OPTION_LIMIT and 1 <= m_cards <= _OPTION_LIMIT
+    ):
+        raise _RolloutContractError("invalid phase, option count, or card count in inference request")
+
+
+def _check_card_indices(indices, n_opts, m_cards):
+    if indices is None:
+        if m_cards != n_opts:
+            raise _RolloutContractError("m_cards must equal n_opts when card_indices are omitted")
+    elif (indices.shape != (n_opts,) or indices.dtype.kind not in "iu"
+          or int(indices.min()) < 0 or int(indices.max()) >= m_cards):
+        raise _RolloutContractError("invalid shape or out-of-bounds card_indices in inference request")
+
+
+def _check_contract(req, *, has_context, has_visible):
+    _check_header_counts(req.phase, req.n_opts, req.m_cards)
+    if any(field.shape != shape for field, shape in zip(
+        _dense_fields(req), _dense_shapes(req.n_opts, req.m_cards), strict=True
+    )):
+        raise _RolloutContractError("invalid dense input shapes in inference request")
+    _check_card_indices(req.card_indices, req.n_opts, req.m_cards)
+    if req.side is None:
+        if has_context and req.phase in _CONTEXT_BRANCH:
+            raise _RolloutContractError("context phase requires decision_features side input")
+    elif req.side.shape != (req.n_opts, deep.CONTEXT_DIM):
+        raise _RolloutContractError("invalid decision_features shape")
+    if req.visible_global is None or req.visible_items is None:
+        if has_visible or req.visible_global is not req.visible_items:
+            raise _RolloutContractError("inference request requires complete visible_state inputs")
+    elif (req.visible_global.shape != (1, deep._GLOBAL_DIM) or req.visible_items.ndim != 2
+          or req.visible_items.shape[1] != deep._ITEM_DIM):
+        raise _RolloutContractError("invalid visible_state shapes")
+
+
+def _require_finite(array, field):
+    if array is not None and not np.isfinite(array).all():
+        raise _NumericalError(f"nonfinite {field} in rollout inference request")
+
+
 def _as_c_f64(arr: np.ndarray) -> np.ndarray:
     return np.ascontiguousarray(arr, dtype="<f8")
 
@@ -360,118 +469,109 @@ def _encode_infer_request(
     phase: int,
     pack: tuple,
     card_indices: np.ndarray | None,
+    *,
+    version: int = PROTOCOL_VERSION,
+    dtype_code: int = 0,
 ) -> bytes:
-    features = _as_c_f64(pack[0])
-    cards = _as_c_f64(pack[1])
-    peer_weights = _as_c_f64(pack[2])
-    pool_weights = _as_c_f64(pack[3])
-    occupancy = _as_c_f64(pack[4])
-    n_opts = int(features.shape[0])
-    m_cards = int(cards.shape[0])
-
-    has_card_indices = 1 if card_indices is not None else 0
-    ci_arr = np.ascontiguousarray(card_indices, dtype="<i4") if has_card_indices else None
-
-    has_side = 0
-    side_arr = None
-    if len(pack) >= 6 and phase in _CONTEXT_BRANCH:
-        has_side = 1
-        side_arr = _as_c_f64(pack[5])
-
-    has_visible = 0
-    k_items = 0
-    vis_g = None
-    vis_items = None
-    if len(pack) == 9:
-        has_visible = 1
-        vis_g = _as_c_f64(pack[6]).reshape(1, deep._GLOBAL_DIM)
-        vis_items = _as_c_f64(pack[7]).reshape(-1, deep._ITEM_DIM)
-        k_items = int(vis_items.shape[0])
-
-    header = _INFER_STRUCT.pack(
-        _MSG_INFER,
-        PROTOCOL_VERSION,
-        phase,
-        req_id & 0xFFFFFFFF,
-        episode_id & 0xFFFFFFFF,
-        n_opts,
-        m_cards,
-        has_card_indices,
-        has_side,
-        has_visible,
-        k_items,
-        0,
-    )
-    parts = [header]
-    for array in (features, cards, peer_weights, pool_weights, occupancy, ci_arr, side_arr):
-        if array is not None:
-            # The byte cast preserves the existing checks on empty array shapes.
-            parts.append(array if array.size else memoryview(array).cast("B"))
+    if version not in (PROTOCOL_VERSION_V1, PROTOCOL_VERSION_V2) or dtype_code not in (0, 1):
+        raise _RolloutContractError("unsupported protocol version or request dtype")
+    if version == PROTOCOL_VERSION_V1 and dtype_code != 0:
+        raise _RolloutContractError("IPC v1 requires float64")
+    if len(pack) not in (5, 6, 9):
+        raise _RolloutContractError("invalid inference option pack")
+    dtype = _WIRE_DTYPES[dtype_code]
+    dense_fields = tuple(np.asarray(field) for field in pack[:5])
+    n_opts, m_cards = len(dense_fields[0]), len(dense_fields[1])
+    _check_header_counts(phase, n_opts, m_cards)
+    if tuple(field.shape for field in dense_fields) != _dense_shapes(n_opts, m_cards):
+        raise _RolloutContractError("invalid dense input shapes in inference request")
+    # Narrowing can turn finite float64 into infinity. The receiver's finite
+    # check rejects it along with any infinities or NaNs already in the pack.
+    with np.errstate(over="ignore", invalid="ignore") if dtype_code else nullcontext():
+        arrays = ([np.concatenate([field.ravel() for field in dense_fields], dtype=dtype)] if dtype_code
+                  else [np.ascontiguousarray(field, dtype=dtype) for field in dense_fields])
+        has_side = len(pack) >= 6 and phase in _CONTEXT_BRANCH
+        has_visible = len(pack) == 9
+        side = np.ascontiguousarray(pack[5], dtype=dtype) if has_side else None
+        if side is not None and side.shape != (n_opts, deep.CONTEXT_DIM):
+            raise _RolloutContractError("invalid decision_features shape")
+        if len(pack) >= 6 and not has_side:
+            _require_finite(pack[5], "decision_features")
+        if has_visible:
+            vis_g = np.ascontiguousarray(pack[6], dtype=dtype).reshape(1, deep._GLOBAL_DIM)
+            vis_items = np.ascontiguousarray(pack[7], dtype=dtype).reshape(-1, deep._ITEM_DIM)
+    indices = np.asarray(card_indices) if card_indices is not None else None
+    _check_card_indices(indices, n_opts, m_cards)
+    if indices is not None:
+        arrays.append(np.ascontiguousarray(indices, dtype="<i4"))
+    if side is not None:
+        arrays.append(side)
     if has_visible:
-        parts.append(vis_g)
-        if k_items:
-            parts.append(vis_items)
-    return b"".join(parts)
+        arrays.extend((vis_g, vis_items))
+    fields = (phase, req_id & 0xFFFFFFFF, episode_id & 0xFFFFFFFF, n_opts, m_cards,
+              indices is not None, has_side, has_visible, len(vis_items) if has_visible else 0)
+    if version == PROTOCOL_VERSION_V1:
+        header = _INFER_STRUCT_V1.pack(_MSG_INFER, version, *fields, 0)
+    else:
+        header = _INFER_STRUCT_V2.pack(_MSG_INFER, version, dtype_code, *fields,
+                                       sum(array.nbytes for array in arrays))
+    return b"".join((header, *(array for array in arrays if array.size)))
 
 
 def _decode_infer_request(raw: bytes, slot: int) -> _InferRequest:
     mv = memoryview(raw)
-    if len(mv) < _INFER_STRUCT.size:
-        raise ValueError("truncated inference request header")
-    (
-        msg_type,
-        version,
-        phase,
-        req_id,
-        episode_id,
-        n_opts,
-        m_cards,
-        has_card_indices,
-        has_side,
-        has_visible,
-        k_items,
-        _reserved,
-    ) = _INFER_STRUCT.unpack_from(mv, 0)
-    if msg_type != _MSG_INFER or version != PROTOCOL_VERSION:
-        raise ValueError("invalid inference request header or protocol version")
-    if not (0 <= phase < len(v3.KINDS)) or n_opts < 1 or m_cards < 1:
-        raise ValueError("invalid phase, option count, or card count in inference request")
+    if len(mv) < 2 or mv[0] != _MSG_INFER:
+        raise _RolloutContractError("invalid inference request header")
+    version = mv[1]
+    dtype_code = 0
+    if version == PROTOCOL_VERSION_V1 and len(mv) >= _INFER_STRUCT_V1.size:
+        _, _, *fields, _reserved = _INFER_STRUCT_V1.unpack_from(mv)
+        offset = _INFER_STRUCT_V1.size
+    elif version == PROTOCOL_VERSION_V2 and len(mv) >= _INFER_STRUCT_V2.size:
+        _, _, dtype_code, *fields, payload_length = _INFER_STRUCT_V2.unpack_from(mv)
+        offset = _INFER_STRUCT_V2.size
+        if dtype_code not in (0, 1) or payload_length != len(mv) - offset:
+            raise _RolloutContractError("invalid v2 dtype code or payload_length")
+    else:
+        raise _RolloutContractError("truncated inference request header or unsupported protocol version")
+    phase, req_id, episode_id, n_opts, m_cards, has_card_indices, has_side, has_visible, k_items = fields
+    _check_header_counts(phase, n_opts, m_cards)
+    if any(flag not in (0, 1) for flag in (has_card_indices, has_side, has_visible)) or (
+        k_items and not has_visible
+    ):
+        raise _RolloutContractError("invalid inference request field flags")
+    dtype = _WIRE_DTYPES[dtype_code]
 
-    offset = _INFER_STRUCT.size
-
-    def take(shape, dtype):
+    def take(count, dtype):
         nonlocal offset
-        count = math.prod(shape)
-        nbytes = count * np.dtype(dtype).itemsize
+        nbytes = count * dtype.itemsize
         end = offset + nbytes
         if end > len(mv):
-            raise ValueError("truncated inference request payload")
-        arr = np.frombuffer(mv[offset:end], dtype=dtype).reshape(shape)
+            raise _RolloutContractError("truncated inference request payload")
+        arr = np.frombuffer(mv, dtype=dtype, count=count, offset=offset)
         offset = end
         return arr
 
-    features = take((n_opts, v3.FEATURE_DIM), "<f8")
-    cards = take((m_cards, v3.MAX_CARDS, v3.CARD_DIM), "<f8")
-    peer_weights = take((m_cards, v3.MAX_CARDS, v3.MAX_CARDS), "<f8")
-    pool_weights = take((m_cards, v3.POOL_COUNT, v3.MAX_CARDS), "<f8")
-    occupancy = take((m_cards, v3.POOL_COUNT), "<f8")
-    card_indices = take((n_opts,), "<i4") if has_card_indices else None
-    side = take((n_opts, deep.CONTEXT_DIM), "<f8") if has_side else None
+    shapes = _dense_shapes(n_opts, m_cards)
+    sizes = tuple(map(math.prod, shapes))
+    dense = take(sum(sizes), dtype)
+    dense_views = []
+    cursor = 0
+    for shape, size in zip(shapes, sizes, strict=True):
+        dense_views.append(dense[cursor:cursor + size].reshape(shape))
+        cursor += size
+    features, cards, peer_weights, pool_weights, occupancy = dense_views
+    card_indices = take(n_opts, np.dtype("<i4")) if has_card_indices else None
+    side = take(n_opts * deep.CONTEXT_DIM, dtype).reshape(n_opts, deep.CONTEXT_DIM) if has_side else None
     visible_global = None
     visible_items = None
     if has_visible:
-        visible_global = take((1, deep._GLOBAL_DIM), "<f8")
-        visible_items = (
-            take((k_items, deep._ITEM_DIM), "<f8")
-            if k_items
-            else np.empty((0, deep._ITEM_DIM), dtype="<f8")
-        )
+        visible = take(deep._GLOBAL_DIM + k_items * deep._ITEM_DIM, dtype)
+        visible_global = visible[:deep._GLOBAL_DIM].reshape(1, deep._GLOBAL_DIM)
+        visible_items = visible[deep._GLOBAL_DIM:].reshape(k_items, deep._ITEM_DIM)
     if offset != len(mv):
-        raise ValueError("trailing bytes in inference request payload")
-    if not has_card_indices and m_cards != n_opts:
-        raise ValueError("m_cards must equal n_opts when card_indices are omitted")
-    if card_indices is not None and (int(card_indices.min()) < 0 or int(card_indices.max()) >= m_cards):
-        raise ValueError("card_indices out of bounds in inference request")
+        raise _RolloutContractError("trailing bytes in inference request payload")
+    _check_card_indices(card_indices, n_opts, m_cards)
     return _InferRequest(
         slot=slot,
         req_id=req_id,
@@ -503,6 +603,15 @@ def _encode_error(req_id: int, message: str) -> bytes:
     return _ERROR_STRUCT.pack(_MSG_ERROR, req_id & 0xFFFFFFFF, len(payload)) + payload
 
 
+def _checkpoint_token(checkpoint_sha):
+    return bytes(32) if checkpoint_sha is None else hashlib.sha256(checkpoint_sha.encode("utf-8")).digest()
+
+
+def _request_id(raw):
+    offset = 7 if len(raw) >= 2 and raw[1] == PROTOCOL_VERSION_V2 else 6
+    return struct.unpack_from("<I", raw, offset)[0] if len(raw) >= offset + 4 else 0
+
+
 class BatchedTorchEngine:
     """Single-owner frozen Torch inference engine supporting all model layouts."""
 
@@ -515,6 +624,10 @@ class BatchedTorchEngine:
             else self.torch.device("cpu")
         )
         self.dtype = getattr(self.torch, config.dtype)
+        self.compute_dtype = self.dtype
+        self.state_dtype = self.torch.float64 if config.dtype == "float64" else self.torch.float32
+        self.numpy_dtype = np.float64 if config.dtype == "float64" else np.float32
+        self.allow_tf32 = config.allow_tf32 and self.device.type == "cuda" and config.dtype != "float64"
         self.architecture = getattr(model, "architecture", "ppo256")
         self.is_deep = isinstance(model, deep.DeepModel)
         self.hidden_size = int(model.hidden_size)
@@ -525,15 +638,38 @@ class BatchedTorchEngine:
         self.shared_phases = frozenset(deep._shared_phases(model.params)) if self.is_deep else frozenset()
         self.has_ctx_self = "ctx_self" in model.params
         self.has_critic_residual = "critic_residual_w" in model.params
+        self.max_batch_options = config.max_batch_options
+        self._budget = None
+        # Preserve independent FP32 biases and readout weights in reduced precision.
+        readouts = {"heads", "value_w", "value_bias"}
+        sensitive = readouts | {name for name in model.params if "_b" in name or name.endswith("_bias")}
+        if self.device.type == "cuda":
+            self._budget = cuda_budget.CudaMemoryBudget(self.device, torch=self.torch)
+            w_bytes = 2 if config.dtype in ("bfloat16", "float16") else np.dtype(self.numpy_dtype).itemsize
+            s_bytes = np.dtype(self.numpy_dtype).itemsize
+            resident_bytes = sum(weight.size * (s_bytes if name in sensitive else w_bytes)
+                                 for name, weight in model.params.items())
+            if self.has_visible and self.split_policy:
+                resident_bytes += w_bytes * sum(model.params[name].size for name in
+                                                ("obs_global_w", "critic_global_w", "obs_item_w", "critic_item_w"))
+            self._width = max(self.hidden_size, int(model.params["token_w"].shape[1]) * v3.MAX_CARDS)
+            self._item_width = sum(model.params[name].shape[1] for name in
+                                   ("obs_item_w", "critic_item_w") if name in model.params)
+            self._budget.require_capacity(resident_bytes)
+            self.max_batch_options = self._budget.admit_option_budget(
+                config.max_batch_options, 1, hidden_size=self._width,
+                decision_rows=config.max_batch_decisions, dtype_bytes=s_bytes, extra_bytes=resident_bytes)
+            memory = self._budget.snapshot()
+            target_options = ((min(self._budget.target, memory.total) - memory.committed - resident_bytes)
+                              // (self._width * s_bytes * 16)) - config.max_batch_decisions
+            if target_options > 0:
+                self.max_batch_options = min(self.max_batch_options, target_options)
 
-        with self.torch.inference_mode():
+        with self.torch.inference_mode(), self._cuda_limits():
             self.params = {
                 name: self.torch.tensor(
-                    np.ascontiguousarray(weight, dtype=np.float64),
-                    dtype=self.dtype,
-                    device=self.device,
-                    requires_grad=False,
-                )
+                    weight, dtype=self.state_dtype if name in sensitive else self.dtype, device="cpu",
+                ).to(self.device)
                 for name, weight in model.params.items()
             }
             trunk_w = self.params["trunk_w"]
@@ -556,6 +692,14 @@ class BatchedTorchEngine:
                 self.vis_global_w = None
                 self.vis_item_w = None
 
+    def _cuda_limits(self):
+        if self._budget is None:
+            return nullcontext()
+        return _cuda_precision(self.torch, self.device, cuda_budget.AmpMode("fp32", self.allow_tf32), self._budget)
+
+    def _gemm(self, left, right):
+        return (left.to(self.compute_dtype) @ right.to(self.compute_dtype)).to(self.state_dtype)
+
     def close(self) -> None:
         self.params.clear()
         self.candidate_w = None
@@ -567,16 +711,26 @@ class BatchedTorchEngine:
             self.torch.cuda.empty_cache()
 
     def _to_f(self, array: np.ndarray):
-        arr = np.ascontiguousarray(array, dtype=self.config.dtype)
+        arr = np.ascontiguousarray(array, dtype=self.numpy_dtype)
         if not arr.flags.writeable:
             arr = arr.copy()
         return self.torch.from_numpy(arr).to(self.device, non_blocking=True)
+
+    def _pack_finite(self, arrays, field):
+        with np.errstate(over="ignore", invalid="ignore"):
+            packed = (np.ascontiguousarray(arrays[0], dtype=self.numpy_dtype) if len(arrays) == 1
+                      else np.concatenate(arrays, dtype=self.numpy_dtype))
+        _require_finite(packed, field)
+        return packed
 
     def _to_i64(self, array: np.ndarray):
         arr = np.ascontiguousarray(array, dtype=np.int64)
         if not arr.flags.writeable:
             arr = arr.copy()
-        return self.torch.from_numpy(arr).to(self.device, non_blocking=True)
+        tensor = self.torch.from_numpy(arr)
+        if self.device.type == "cuda":
+            tensor = tensor.pin_memory()
+        return tensor.to(self.device, non_blocking=True)
 
     def infer_batch(self, requests: list[_InferRequest]) -> tuple[list[tuple[np.ndarray, float]], float, float]:
         """Run one fused Torch forward pass across mixed-career, variable-candidate requests.
@@ -588,47 +742,49 @@ class BatchedTorchEngine:
         torch = self.torch
         params = self.params
         batch_size = len(requests)
+        if not batch_size:
+            return [], 0.0, 0.0
+        for request in requests:
+            _check_contract(request, has_context=self.has_context, has_visible=self.has_visible)
         sizes_np = np.array([r.n_opts for r in requests], dtype=np.int64)
         total_opts = int(sizes_np.sum())
+        total_cards = sum(r.m_cards for r in requests)
         phases_np = np.array([r.phase for r in requests], dtype=np.int64)
+        if self._budget is not None:
+            if sum(max(r.n_opts, r.m_cards) for r in requests) > self.max_batch_options:
+                raise _RolloutContractError("rollout batch exceeds the admitted option budget")
+            item_rows = sum(len(r.visible_items) for r in requests if r.visible_items is not None)
+            item_bytes = item_rows * (deep._ITEM_DIM + 4 * self._item_width) * np.dtype(self.numpy_dtype).itemsize
+            self._budget.admit_option_budget(
+                max(total_opts, total_cards), max(total_opts, total_cards),
+                hidden_size=self._width, decision_rows=batch_size,
+                dtype_bytes=np.dtype(self.numpy_dtype).itemsize, extra_bytes=item_bytes)
 
+        dense_shapes = _dense_shapes(total_opts, total_cards)
+        # One contiguous host buffer serves both the finite check and the upload.
+        with np.errstate(over="ignore", invalid="ignore"):
+            payload = np.concatenate(
+                [field.ravel() for fields in zip(*map(_dense_fields, requests), strict=True) for field in fields],
+                dtype=self.numpy_dtype,
+            )
+        _require_finite(payload, "packed inputs")
         if batch_size == 1:
-            r0 = requests[0]
-            features_np = r0.features
-            cards_np = r0.cards
-            peer_np = r0.peer_weights
-            pool_np = r0.pool_weights
-            occ_np = r0.occupancy
-            joined_ci_np = r0.card_indices.astype(np.int64, copy=False) if r0.card_indices is not None else None
+            joined_ci_np = requests[0].card_indices
+        elif any(r.card_indices is not None for r in requests):
+            parts = []
+            offset = 0
+            for r in requests:
+                indices = np.arange(r.m_cards, dtype=np.int64) if r.card_indices is None else r.card_indices
+                parts.append(indices.astype(np.int64, copy=False) + offset)
+                offset += r.m_cards
+            joined_ci_np = np.concatenate(parts)
         else:
-            features_np = np.concatenate([r.features for r in requests], axis=0)
-            cards_np = np.concatenate([r.cards for r in requests], axis=0)
-            peer_np = np.concatenate([r.peer_weights for r in requests], axis=0)
-            pool_np = np.concatenate([r.pool_weights for r in requests], axis=0)
-            occ_np = np.concatenate([r.occupancy for r in requests], axis=0)
-            if any(r.card_indices is not None for r in requests):
-                parts = []
-                offset = 0
-                for r in requests:
-                    if r.card_indices is None:
-                        parts.append(np.arange(r.m_cards, dtype=np.int64) + offset)
-                    else:
-                        parts.append(r.card_indices.astype(np.int64, copy=False) + offset)
-                    offset += r.m_cards
-                joined_ci_np = np.concatenate(parts)
-            else:
-                joined_ci_np = None
-
-        if (
-            not np.isfinite(features_np).all()
-            or not np.isfinite(cards_np).all()
-            or not np.isfinite(peer_np).all()
-            or not np.isfinite(pool_np).all()
-            or not np.isfinite(occ_np).all()
-        ):
-            raise ValueError("nonfinite packed inputs in rollout inference request")
+            joined_ci_np = None
 
         opt_decision_idx_np = np.repeat(np.arange(batch_size, dtype=np.int64), sizes_np)
+        index_arrays = {"opt_decision": opt_decision_idx_np, "phases": phases_np}
+        if joined_ci_np is not None:
+            index_arrays["card_indices"] = joined_ci_np
 
         # Shared-state routing metadata
         shared_flags = [r.phase in self.shared_phases for r in requests]
@@ -667,33 +823,25 @@ class BatchedTorchEngine:
                     state_cursor += n
                 opt_cursor += n
             total_states = state_cursor
-            opt_to_state_np = np.concatenate(opt_to_state_parts)
+            index_arrays["opt_to_state"] = np.concatenate(opt_to_state_parts)
             state_decision_idx_np = np.concatenate(state_dec_parts)
             state_inv_count_np = np.concatenate(state_inv_parts)
-            shared_opt_idx_np = np.concatenate(shared_opt_idx_parts)
-            shared_opt_to_state_np = np.concatenate(shared_opt_to_state_parts)
-            nonshared_opt_idx_np = np.concatenate(nonshared_opt_idx_parts)
-            nonshared_state_idx_np = np.concatenate(nonshared_state_idx_parts)
+            index_arrays.update(
+                shared_opt=np.concatenate(shared_opt_idx_parts),
+                shared_opt_to_state=np.concatenate(shared_opt_to_state_parts),
+                nonshared_opt=np.concatenate(nonshared_opt_idx_parts),
+                nonshared_state=np.concatenate(nonshared_state_idx_parts),
+            )
 
         # Visible state inputs
         if self.has_visible:
-            if any(r.visible_global is None or r.visible_items is None for r in requests):
-                raise ValueError(f"{self.architecture} requires visible_state inputs")
-            vis_g_np = (
-                requests[0].visible_global
-                if batch_size == 1
-                else np.concatenate([r.visible_global for r in requests], axis=0)
-            )
-            if not np.isfinite(vis_g_np).all():
-                raise ValueError("nonfinite visible_state globals in rollout inference request")
+            vis_g_np = self._pack_finite([r.visible_global for r in requests], "visible_state globals")
             item_counts_np = np.array([len(r.visible_items) for r in requests], dtype=np.int64)
             total_items = int(item_counts_np.sum())
             if total_items:
                 nonempty_items = [r.visible_items for r in requests if len(r.visible_items)]
-                vis_items_np = nonempty_items[0] if len(nonempty_items) == 1 else np.concatenate(nonempty_items, axis=0)
-                if not np.isfinite(vis_items_np).all():
-                    raise ValueError("nonfinite visible_state items in rollout inference request")
-                item_dec_idx_np = np.repeat(np.arange(batch_size, dtype=np.int64), item_counts_np)
+                vis_items_np = self._pack_finite(nonempty_items, "visible_state items")
+                index_arrays["item_dec"] = np.repeat(np.arange(batch_size, dtype=np.int64), item_counts_np)
                 inv_sqrt_items_np = np.where(
                     item_counts_np > 0, 1.0 / np.sqrt(np.maximum(1, item_counts_np)), 0.0
                 )
@@ -702,12 +850,23 @@ class BatchedTorchEngine:
             non_deck_mask = phases_np[state_decision_idx_np] != _DECK_PHASE
             all_non_deck = bool(non_deck_mask.all())
             any_non_deck = bool(non_deck_mask.any())
-            if any_non_deck and not all_non_deck:
+            if all_non_deck:
+                if state_decision_idx_np is not opt_decision_idx_np:
+                    index_arrays["state_decision"] = state_decision_idx_np
+            elif any_non_deck:
                 vis_state_idx_np = np.flatnonzero(non_deck_mask).astype(np.int64, copy=False)
-                vis_state_dec_idx_np = state_decision_idx_np[vis_state_idx_np]
+                index_arrays["vis_state"] = vis_state_idx_np
+                index_arrays["vis_state_dec"] = state_decision_idx_np[vis_state_idx_np]
+        else:
+            for r in requests:
+                _require_finite(r.visible_global, "visible_state globals")
+                _require_finite(r.visible_items, "visible_state items")
 
         # Context adapter inputs per branch (0: event, 1: shop_mid/shop_final)
         ctx_batches = []
+        for r in requests:
+            if not self.has_context or r.phase not in _CONTEXT_BRANCH:
+                _require_finite(r.side, "decision_features")
         if self.has_context:
             for branch in (0, 1):
                 b_opt_idx = []
@@ -718,10 +877,6 @@ class BatchedTorchEngine:
                 local_d = 0
                 for r in requests:
                     if _CONTEXT_BRANCH.get(r.phase) == branch:
-                        if r.side is None:
-                            raise ValueError("context phase requires decision_features side input")
-                        if not np.isfinite(r.side).all():
-                            raise ValueError("nonfinite decision_features in rollout inference request")
                         b_opt_idx.append(np.arange(opt_cursor, opt_cursor + r.n_opts, dtype=np.int64))
                         b_sides.append(r.side)
                         b_local_dec.append(np.full(r.n_opts, local_d, dtype=np.int64))
@@ -729,97 +884,92 @@ class BatchedTorchEngine:
                         local_d += 1
                     opt_cursor += r.n_opts
                 if b_sizes:
-                    ctx_batches.append((
-                        branch,
-                        local_d,
-                        np.concatenate(b_opt_idx),
-                        b_sides[0] if len(b_sides) == 1 else np.concatenate(b_sides, axis=0),
-                        np.concatenate(b_local_dec),
-                        np.array(b_sizes, dtype=np.float64),
-                    ))
+                    full_batch = sum(b_sizes) == total_opts
+                    if not full_batch:
+                        index_arrays[f"context_opt_{branch}"] = np.concatenate(b_opt_idx)
+                    index_arrays[f"context_dec_{branch}"] = np.concatenate(b_local_dec)
+                    ctx_batches.append((branch, local_d, full_batch, self._pack_finite(b_sides, "decision_features"),
+                                        np.array(b_sizes, dtype=self.numpy_dtype)))
 
         same_phase = bool(np.all(phases_np == phases_np[0]))
         if not same_phase:
-            opt_phase_idx_np = np.repeat(phases_np, sizes_np)
+            index_arrays["opt_phase"] = np.repeat(phases_np, sizes_np)
+        index_payload = np.concatenate(list(index_arrays.values()), dtype=np.int64)
+        index_sizes = [array.size for array in index_arrays.values()]
 
         pack_seconds = perf_counter() - pack_started
         forward_started = perf_counter()
 
-        with torch.inference_mode():
-            fields = (features_np, cards_np, peer_np, pool_np, occ_np)
-            if self.config.backend == "cuda":
-                # Submit the five dense FP64 fields in one host-to-device copy.
-                # Views below share that allocation until inference has finished.
-                payload = np.concatenate([field.ravel() for field in fields])
-                pieces = self._to_f(payload).split([field.size for field in fields])
-                features, cards, peer_weights, pool_weights, occupancy = (
-                    piece.view(field.shape) for piece, field in zip(pieces, fields, strict=True)
-                )
-            else:
-                features, cards, peer_weights, pool_weights, occupancy = map(self._to_f, fields)
-            card_indices_t = self._to_i64(joined_ci_np) if joined_ci_np is not None else None
-            opt_decision_idx_t = self._to_i64(opt_decision_idx_np)
-            sizes_t = self._to_f(sizes_np.astype(np.float64, copy=False))
+        gemm = matmul if self.compute_dtype == self.state_dtype else self._gemm
+        with torch.inference_mode(), self._cuda_limits():
+            pieces = self._to_f(payload).split([math.prod(shape) for shape in dense_shapes])
+            features, cards, peer_weights, pool_weights, occupancy = (
+                piece.view(shape) for piece, shape in zip(pieces, dense_shapes, strict=True)
+            )
+            indices = dict(zip(index_arrays, self._to_i64(index_payload).split(index_sizes), strict=True))
+            card_indices_t = indices.get("card_indices")
+            opt_decision_idx_t = indices["opt_decision"]
+            sizes_t = self._to_f(sizes_np)
 
             # 1. Card token encoder + interaction + pooling
-            encoded = torch.tanh(cards @ params["token_w"] + params["token_b"])
-            peers = peer_weights @ encoded
+            encoded = torch.tanh(gemm(cards, params["token_w"]) + params["token_b"])
+            peers = gemm(peer_weights, encoded)
             interaction = torch.tanh(
-                encoded @ params["self_w"] + peers @ params["peer_w"] + params["interaction_b"]
+                gemm(encoded, params["self_w"]) + gemm(peers, params["peer_w"]) + params["interaction_b"]
             )
-            pooled = (pool_weights @ (encoded + interaction)).reshape(len(cards), -1)
+            pooled = gemm(pool_weights, encoded + interaction).reshape(len(cards), -1)
 
             # 2. First candidate/card projection
             if card_indices_t is not None:
                 card_rows = torch.cat((pooled, occupancy), dim=1)
-                card_proj = card_rows @ self.card_w
-                projection = features @ self.candidate_w + card_proj.index_select(0, card_indices_t)
+                card_proj = gemm(card_rows, self.card_w)
+                projection = gemm(features, self.candidate_w) + card_proj.index_select(0, card_indices_t)
             else:
-                projection = torch.cat((features, pooled, occupancy), dim=1) @ params["trunk_w"]
+                projection = gemm(torch.cat((features, pooled, occupancy), dim=1), params["trunk_w"])
 
             # 3. Shared-state pooling (if active for any phase in batch)
             if not any_shared:
                 trunk_projection = projection
             elif all_shared:
                 trunk_projection = torch.zeros(
-                    (batch_size, projection.shape[1]), device=self.device, dtype=self.dtype
+                    (batch_size, projection.shape[1]), device=self.device, dtype=self.state_dtype
                 )
                 trunk_projection.index_add_(0, opt_decision_idx_t, projection)
                 trunk_projection = trunk_projection / sizes_t[:, None]
             else:
                 trunk_projection = torch.zeros(
-                    (total_states, projection.shape[1]), device=self.device, dtype=self.dtype
+                    (total_states, projection.shape[1]), device=self.device, dtype=self.state_dtype
                 )
-                trunk_projection.index_add_(0, self._to_i64(opt_to_state_np), projection)
+                trunk_projection.index_add_(0, indices["opt_to_state"], projection)
                 trunk_projection = trunk_projection * self._to_f(state_inv_count_np)[:, None]
 
             if self.candidate_up is not None:
-                trunk_projection = trunk_projection @ self.candidate_up
+                trunk_projection = gemm(trunk_projection, self.candidate_up)
 
             first_hidden = torch.tanh(trunk_projection + params["trunk_b"])
             hidden = first_hidden
             for index in range(1, self.depth):
-                projected = hidden @ params[f"residual_{index}_w"]
+                projected = gemm(hidden, params[f"residual_{index}_w"])
                 right = params.get(f"residual_{index}_right")
                 if right is not None:
-                    projected = projected @ right
+                    projected = gemm(projected, right)
                 hidden = hidden + torch.tanh(projected + params[f"residual_{index}_b"])
 
             # 4. Visible-state & split-critic context
             critic_ctx = None
             if self.has_visible:
                 vis_g = self._to_f(vis_g_np)
-                context = vis_g @ self.vis_global_w
+                context = gemm(vis_g, self.vis_global_w)
                 if total_items:
                     vis_items = self._to_f(vis_items_np)
-                    enc_items = torch.tanh(vis_items @ self.vis_item_w)
+                    enc_items = torch.tanh(gemm(vis_items, self.vis_item_w))
                     if batch_size == 1:
                         context = context + enc_items.sum(dim=0, keepdim=True) * float(inv_sqrt_items_np[0])
                     else:
                         pooled_items = torch.zeros(
-                            (batch_size, enc_items.shape[1]), device=self.device, dtype=self.dtype
+                            (batch_size, enc_items.shape[1]), device=self.device, dtype=self.state_dtype
                         )
-                        pooled_items.index_add_(0, self._to_i64(item_dec_idx_np), enc_items)
+                        pooled_items.index_add_(0, indices["item_dec"], enc_items)
                         context = context + pooled_items * self._to_f(inv_sqrt_items_np)[:, None]
                 if self.split_policy:
                     obs_ctx, critic_ctx = torch.split(context, (self.obs_dim, self.critic_dim), dim=1)
@@ -828,20 +978,20 @@ class BatchedTorchEngine:
 
                 if any_non_deck:
                     if all_non_deck:
-                        state_dec_t = self._to_i64(state_decision_idx_np)
+                        state_dec_t = indices.get("state_decision", opt_decision_idx_t)
                         branch = torch.tanh(
-                            hidden @ params["obs_query"] + obs_ctx.index_select(0, state_dec_t)
+                            gemm(hidden, params["obs_query"]) + obs_ctx.index_select(0, state_dec_t)
                         )
-                        hidden = hidden + branch @ params["obs_up"]
+                        hidden = hidden + gemm(branch, params["obs_up"])
                     else:
-                        vis_state_idx_t = self._to_i64(vis_state_idx_np)
-                        vis_state_dec_t = self._to_i64(vis_state_dec_idx_np)
+                        vis_state_idx_t = indices["vis_state"]
+                        vis_state_dec_t = indices["vis_state_dec"]
                         vis_rows = hidden.index_select(0, vis_state_idx_t)
                         branch = torch.tanh(
-                            vis_rows @ params["obs_query"] + obs_ctx.index_select(0, vis_state_dec_t)
+                            gemm(vis_rows, params["obs_query"]) + obs_ctx.index_select(0, vis_state_dec_t)
                         )
                         hidden = hidden.clone()
-                        hidden.index_add_(0, vis_state_idx_t, branch @ params["obs_up"])
+                        hidden.index_add_(0, vis_state_idx_t, gemm(branch, params["obs_up"]))
 
             # 5. Independent split critic (fused across all decisions and phases)
             values_t = None
@@ -849,93 +999,93 @@ class BatchedTorchEngine:
                 card_means = cards.mean(dim=1)
                 if card_indices_t is not None:
                     card_means = card_means.index_select(0, card_indices_t)
-                card_state = torch.zeros((batch_size, v3.CARD_DIM), device=self.device, dtype=self.dtype)
+                card_state = torch.zeros((batch_size, v3.CARD_DIM), device=self.device, dtype=self.state_dtype)
                 card_state.index_add_(0, opt_decision_idx_t, card_means)
                 card_state = card_state / sizes_t[:, None]
-                phase_bias = params["critic_phase_b"].index_select(0, self._to_i64(phases_np))
-                critic_in = card_state @ params["critic_card_w"] + phase_bias
+                phase_bias = params["critic_phase_b"].index_select(0, indices["phases"])
+                critic_in = gemm(card_state, params["critic_card_w"]) + phase_bias
                 if critic_ctx is not None:
                     critic_in = critic_in + critic_ctx
                 critic_h = torch.tanh(critic_in)
                 if self.has_critic_residual:
                     critic_h = critic_h + torch.tanh(
-                        critic_h @ params["critic_residual_w"] + params["critic_residual_b"]
+                        gemm(critic_h, params["critic_residual_w"]) + params["critic_residual_b"]
                     )
-                values_t = critic_h @ params["value_w"] + params["value_bias"][0]
+                values_t = (critic_h * params["value_w"]).sum(dim=1) + params["value_bias"][0]
 
             # 6. Expand shared state back to per-option hidden
             if not any_shared:
                 opt_hidden = hidden
             elif all_shared:
                 correction = hidden - first_hidden
-                action_proj = projection if self.candidate_up is None else projection @ self.candidate_up
+                action_proj = projection if self.candidate_up is None else gemm(projection, self.candidate_up)
                 opt_hidden = torch.tanh(
                     action_proj + params["trunk_b"] + correction.index_select(0, opt_decision_idx_t)
                 )
             else:
-                opt_hidden = torch.empty((total_opts, self.hidden_size), device=self.device, dtype=self.dtype)
-                nonshared_opt_t = self._to_i64(nonshared_opt_idx_np)
-                nonshared_state_t = self._to_i64(nonshared_state_idx_np)
+                opt_hidden = torch.empty((total_opts, self.hidden_size), device=self.device, dtype=self.state_dtype)
+                nonshared_opt_t = indices["nonshared_opt"]
+                nonshared_state_t = indices["nonshared_state"]
                 opt_hidden.index_copy_(0, nonshared_opt_t, hidden.index_select(0, nonshared_state_t))
-                shared_opt_t = self._to_i64(shared_opt_idx_np)
-                shared_state_t = self._to_i64(shared_opt_to_state_np)
+                shared_opt_t = indices["shared_opt"]
+                shared_state_t = indices["shared_opt_to_state"]
                 correction = (hidden - first_hidden).index_select(0, shared_state_t)
                 action_proj = projection.index_select(0, shared_opt_t)
                 if self.candidate_up is not None:
-                    action_proj = action_proj @ self.candidate_up
+                    action_proj = gemm(action_proj, self.candidate_up)
                 opt_hidden.index_copy_(0, shared_opt_t, torch.tanh(action_proj + params["trunk_b"] + correction))
 
             # 7. Decision context adapter (event / shop_mid / shop_final)
             if ctx_batches:
                 cloned = False
-                for branch, b_count, b_opt_np, b_side_np, b_local_np, b_sizes_np in ctx_batches:
-                    full_batch = len(b_opt_np) == total_opts
-                    h_b = opt_hidden if full_batch else opt_hidden.index_select(0, self._to_i64(b_opt_np))
+                for branch, b_count, full_batch, b_side_np, b_sizes_np in ctx_batches:
+                    b_opt_t = indices.get(f"context_opt_{branch}")
+                    h_b = opt_hidden if full_batch else opt_hidden.index_select(0, b_opt_t)
                     side_b = self._to_f(b_side_np)
-                    b_local_t = self._to_i64(b_local_np)
+                    b_local_t = indices[f"context_dec_{branch}"]
                     b_sizes_t = self._to_f(b_sizes_np)
                     if self.has_ctx_self:
                         a = torch.tanh(
-                            h_b @ params["ctx_down"][branch]
-                            + side_b @ params["ctx_side"][branch]
+                            gemm(h_b, params["ctx_down"][branch])
+                            + gemm(side_b, params["ctx_side"][branch])
                             + params["ctx_b1"][branch]
                         )
-                        mean_a = torch.zeros((b_count, a.shape[1]), device=self.device, dtype=self.dtype)
+                        mean_a = torch.zeros((b_count, a.shape[1]), device=self.device, dtype=self.state_dtype)
                         mean_a.index_add_(0, b_local_t, a)
                         mean_a = mean_a / b_sizes_t[:, None]
-                        peers_b = (mean_a @ params["ctx_peer"][branch]).index_select(0, b_local_t)
+                        peers_b = gemm(mean_a, params["ctx_peer"][branch]).index_select(0, b_local_t)
                         f = torch.tanh(
-                            a @ params["ctx_self"][branch] + peers_b + params["ctx_b2"][branch]
+                            gemm(a, params["ctx_self"][branch]) + peers_b + params["ctx_b2"][branch]
                         )
-                        delta_b = f @ params["ctx_up"][branch]
+                        delta_b = gemm(f, params["ctx_up"][branch])
                     else:
-                        a = torch.tanh(h_b @ params["ctx_down"] + side_b @ params["ctx_side"])
-                        mean_a = torch.zeros((b_count, a.shape[1]), device=self.device, dtype=self.dtype)
+                        a = torch.tanh(gemm(h_b, params["ctx_down"]) + gemm(side_b, params["ctx_side"]))
+                        mean_a = torch.zeros((b_count, a.shape[1]), device=self.device, dtype=self.state_dtype)
                         mean_a.index_add_(0, b_local_t, a)
                         mean_a = mean_a / b_sizes_t[:, None]
-                        peers_b = (mean_a @ params["ctx_peer"]).index_select(0, b_local_t)
+                        peers_b = gemm(mean_a, params["ctx_peer"]).index_select(0, b_local_t)
                         f = torch.tanh(a + peers_b)
-                        delta_b = f @ params["ctx_up"][branch]
+                        delta_b = gemm(f, params["ctx_up"][branch])
                     if full_batch:
                         opt_hidden = opt_hidden + delta_b
                     else:
                         if not cloned:
                             opt_hidden = opt_hidden.clone()
                             cloned = True
-                        opt_hidden.index_add_(0, self._to_i64(b_opt_np), delta_b)
+                        opt_hidden.index_add_(0, b_opt_t, delta_b)
 
             # 8. Actor heads + non-split critic readout
-            if same_phase:
-                residuals_t = opt_hidden @ params["heads"][int(phases_np[0])]
-            else:
-                head_w = params["heads"].index_select(0, self._to_i64(opt_phase_idx_np))
-                residuals_t = (opt_hidden * head_w).sum(dim=1)
+            # Elementwise dot products keep the readouts in IEEE FP32 even
+            # while TF32 is enabled for the trunk (FP64 in reference mode).
+            head_w = (params["heads"][int(phases_np[0])] if same_phase else
+                      params["heads"].index_select(0, indices["opt_phase"]))
+            residuals_t = (opt_hidden * head_w).sum(dim=1)
 
             if values_t is None:
-                val_h = torch.zeros((batch_size, self.hidden_size), device=self.device, dtype=self.dtype)
+                val_h = torch.zeros((batch_size, self.hidden_size), device=self.device, dtype=self.state_dtype)
                 val_h.index_add_(0, opt_decision_idx_t, opt_hidden)
                 val_h = val_h / sizes_t[:, None]
-                values_t = val_h @ params["value_w"] + params["value_bias"][0]
+                values_t = (val_h * params["value_w"]).sum(dim=1) + params["value_bias"][0]
 
             # Single device-to-host readback for the entire batch
             combined = torch.cat((residuals_t, values_t), dim=0).cpu().numpy()
@@ -943,8 +1093,7 @@ class BatchedTorchEngine:
         forward_seconds = perf_counter() - forward_started
         residuals_all = combined[:total_opts]
         values_all = combined[total_opts:]
-        if not np.isfinite(residuals_all).all() or not np.isfinite(values_all).all():
-            raise ValueError("nonfinite batched rollout inference outputs")
+        _require_finite(combined, "logits or value")
 
         outputs: list[tuple[np.ndarray, float]] = []
         cursor = 0
@@ -955,84 +1104,213 @@ class BatchedTorchEngine:
         return outputs, pack_seconds, forward_seconds
 
 
+def _precision_metrics(dtype):
+    return dict(fp64_audit_requests=0, fp32_requests=0, fast_requests=0, fast_dtype=dtype,
+                shadow_requests=0, shadow_warnings=0, precision_degraded=False,
+                max_abs_residual_error=0.0, max_abs_value_error=0.0,
+                shadow_last_sample=None, shadow_last_warning=None,
+                audit_tier_events=dict(contract_fatal=0, numerical_rejected=0, precision_warning=0,
+                                       precision_degrade=0, precision_fatal=0))
+
+
+class _CpuReferenceEngine:
+    """Use the frozen model's NumPy weights directly for FP64 replay and shadowing."""
+
+    device = "cpu"
+    dtype = "float64"
+
+    def __init__(self, model):
+        self.model = model
+        architecture = getattr(model, "architecture", "ppo256")
+        self.has_context = architecture in deep.CONTEXT_ARCHITECTURES
+        self.has_visible = architecture in deep.VISIBLE_ARCHITECTURES
+
+    def infer_batch(self, requests):
+        packing = forward = 0.0
+        outputs = []
+        model = self.model
+        for req in requests:
+            started = perf_counter()
+            _check_contract(req, has_context=self.has_context, has_visible=self.has_visible)
+            fields = _dense_fields(req)
+            _require_finite(np.concatenate([field.ravel() for field in fields]), "packed inputs")
+            _require_finite(req.side, "decision_features")
+            _require_finite(req.visible_global, "visible_state globals")
+            _require_finite(req.visible_items, "visible_state items")
+            pack = tuple(np.asarray(field, dtype=np.float64) for field in fields)
+            if self.has_context:
+                side = (np.zeros((req.n_opts, deep.CONTEXT_DIM)) if req.side is None
+                        else np.asarray(req.side, dtype=np.float64))
+                pack += (side,)
+            if self.has_visible:
+                pack += (np.asarray(req.visible_global, dtype=np.float64),
+                         np.asarray(req.visible_items, dtype=np.float64),
+                         np.array([[len(req.visible_items)]], dtype=np.int64))
+            prepared = perf_counter()
+            packing += prepared - started
+            try:
+                if isinstance(model, deep.DeepModel):
+                    logits, cache = model._forward_room(model.params, req.phase, pack, card_indices=req.card_indices)
+                else:
+                    if req.card_indices is not None:
+                        pack = (pack[0], *(field[req.card_indices] for field in pack[1:]))
+                    logits, cache = v3._forward(model.params, req.phase, pack)
+            except ValueError as exc:
+                if str(exc).startswith("nonfinite "):
+                    raise _NumericalError(str(exc)) from exc
+                raise _RolloutContractError(str(exc)) from exc
+            if "critic_global_w" in model.params:
+                value = float(model.critic_values(model.params, cache)[0])
+            else:
+                value = float(cache[-1].mean(axis=0) @ model.params["value_w"] + model.params["value_bias"][0])
+            _require_finite(logits, "logits")
+            if not math.isfinite(value):
+                raise _NumericalError("nonfinite CPU reference value")
+            outputs.append((logits, value))
+            forward += perf_counter() - prepared
+        return outputs, packing, forward
+
+    def close(self):
+        self.model = None
+
+
+class _PrecisionDivergence(RuntimeError):
+    pass
+
+
 class AuditedRolloutEngine:
-    """Run the CPU-replayed episode in FP64 and other episodes in FP32."""
+    """Audit designated episodes and sampled fast requests against the CPU FP64 policy."""
 
     _SHADOW_LIMIT = 64
     _SHADOW_WARMUP = 8
     _SHADOW_STRIDE = 200
-    _MAX_ABS_TOL = 1e-3
 
     def __init__(self, model, config):
-        if config.backend != "cuda" or config.dtype != "float32" or config.audit_episode_id is None:
-            raise ValueError("Audited rollout needs a CUDA FP32 config and audit seed")
-        torch = _torch()
-        self._prev_allow_tf32 = bool(torch.backends.cuda.matmul.allow_tf32)
-        if self._prev_allow_tf32:
-            torch.backends.cuda.matmul.allow_tf32 = False
         self.audit_id = config.audit_episode_id
+        self._model = model
+        self._fast_config = config
+        self._next_shadow_at = 0
+        self.metrics = _precision_metrics(config.dtype)
+        self._set_thresholds(config.dtype)
         self.fast = BatchedTorchEngine(model, config)
-        try:
-            self.reference = BatchedTorchEngine(model, replace(config, dtype="float64"))
-        except BaseException:
+        self.reference = _CpuReferenceEngine(model)
+
+    @property
+    def max_batch_options(self):
+        return self.fast.max_batch_options
+
+    def _set_thresholds(self, dtype):
+        mixed = dtype in ("bfloat16", "float16")
+        self._warn_tol = _parse_float_env(os.environ, "ROOM256_SHADOW_WARN_TOL", 5e-3 if mixed else 1e-3, 0, math.inf)
+        self._degrade_tol = _parse_float_env(os.environ, "ROOM256_SHADOW_DEGRADE_TOL", 2e-2 if mixed else 1e-2, 0, math.inf)
+        self._fatal_tol = _parse_float_env(os.environ, "ROOM256_SHADOW_FATAL_TOL", 0.5, 0, math.inf)
+        if not self._warn_tol <= self._degrade_tol <= self._fatal_tol:
+            raise ValueError("rollout shadow tolerances must be ordered warn <= degrade <= fatal")
+
+    def _promote(self):
+        config = self._fast_config
+        if config.dtype == "float64" or (config.dtype == "float32" and not config.allow_tf32):
+            return False
+        if config.dtype == "float32":
+            self.fast.allow_tf32 = False
+            self._fast_config = replace(config, allow_tf32=False)
+        else:
+            config = replace(config, dtype="float32", allow_tf32=False)
+            # Release the old GPU weights before admitting the promoted engine.
             self.fast.close()
-            torch.backends.cuda.matmul.allow_tf32 = self._prev_allow_tf32
-            raise
-        self.metrics = dict(fp64_audit_requests=0, fp32_requests=0, shadow_requests=0,
-                            max_abs_residual_error=0.0, max_abs_value_error=0.0)
+            self.fast = BatchedTorchEngine(self._model, config)
+            self._fast_config = config
+        self.metrics["fast_dtype"] = "float32"
+        self.metrics["precision_degraded"] = True
+        self.metrics["audit_tier_events"]["precision_degrade"] += 1
+        self._set_thresholds("float32")
+        return True
 
     def infer_batch(self, requests):
-        fp64 = [i for i, req in enumerate(requests) if req.episode_id == self.audit_id]
-        fp32 = [i for i, req in enumerate(requests) if req.episode_id != self.audit_id]
-        fp32_start = self.metrics["fp32_requests"]
+        try:
+            return self._infer_batch(requests)
+        except _RolloutContractError:
+            self.metrics["audit_tier_events"]["contract_fatal"] += 1
+            raise
+        except _NumericalError:
+            self.metrics["audit_tier_events"]["numerical_rejected"] += 1
+            raise
+
+    def _infer_batch(self, requests):
+        audit_indices = [i for i, req in enumerate(requests) if req.episode_id == self.audit_id]
+        fast_indices = [i for i, req in enumerate(requests) if req.episode_id != self.audit_id]
         outputs = [None] * len(requests)
         packing = forward = 0.0
-        for indices, engine, counter in ((fp32, self.fast, "fp32_requests"),
-                                         (fp64, self.reference, "fp64_audit_requests")):
+
+        for indices, engine in ((fast_indices, self.fast), (audit_indices, self.reference)):
             if indices:
                 rows, pack_s, fwd_s = engine.infer_batch([requests[i] for i in indices])
                 for index, row in zip(indices, rows, strict=True):
                     outputs[index] = row
                 packing += pack_s
                 forward += fwd_s
-                self.metrics[counter] += len(indices)
-        remaining = self._SHADOW_LIMIT - self.metrics["shadow_requests"]
-        if remaining > 0 and fp32:
-            # Sample warmup requests + strided requests across the full round so
-            # early deck, mid turn/event, and late shop_final are all covered.
-            sample = []
-            for offset, req_idx in enumerate(fp32):
-                global_idx = fp32_start + offset
-                if global_idx < self._SHADOW_WARMUP or (global_idx % self._SHADOW_STRIDE == 0):
-                    sample.append(req_idx)
-                    if len(sample) >= remaining:
-                        break
-            if sample:
-                rows, pack_s, fwd_s = self.reference.infer_batch([requests[i] for i in sample])
-                packing += pack_s
-                forward += fwd_s
-                for i, (ref_logits, ref_value) in zip(sample, rows, strict=True):
-                    logits, value = outputs[i]
-                    logit_error = float(np.max(np.abs(logits - ref_logits)))
-                    value_error = abs(value - ref_value)
-                    if max(logit_error, value_error) > self._MAX_ABS_TOL:
-                        raise RuntimeError(
-                            f"FP32 shadow comparison diverged (tol={self._MAX_ABS_TOL}): "
-                            f"{logit_error=}, {value_error=}"
-                        )
-                    for key, error in (("max_abs_residual_error", logit_error), ("max_abs_value_error", value_error)):
-                        self.metrics[key] = max(self.metrics[key], error)
-                self.metrics["shadow_requests"] += len(sample)
+
+        sample = []
+        next_shadow = self._next_shadow_at
+        sample_count = self.metrics["shadow_requests"]
+        fast_start = self.metrics["fast_requests"]
+        for offset, index in enumerate(fast_indices):
+            fast_index = fast_start + offset
+            if sample_count >= self._SHADOW_LIMIT:
+                break
+            if fast_index == next_shadow:
+                sample.append((index, fast_index))
+                sample_count += 1
+                # Widen the stride in the tail so later decisions remain
+                # represented without exceeding the per-round replay budget.
+                if sample_count < self._SHADOW_WARMUP:
+                    next_shadow = fast_index + 1
+                else:
+                    stride = self._SHADOW_STRIDE << ((sample_count - self._SHADOW_WARMUP) // 8)
+                    next_shadow = stride if sample_count == self._SHADOW_WARMUP else fast_index + stride
+        promote = False
+        if sample:
+            rows, pack_s, fwd_s = self.reference.infer_batch([requests[i] for i, _ in sample])
+            packing += pack_s
+            forward += fwd_s
+            for (i, fast_index), (ref_logits, ref_value) in zip(sample, rows, strict=True):
+                logits, value = outputs[i]
+                logit_error = float(np.max(np.abs(logits - ref_logits)))
+                value_error = abs(value - ref_value)
+                req = requests[i]
+                metadata = dict(req_id=req.req_id, episode_id=req.episode_id, phase=v3.KINDS[req.phase],
+                                fast_index=fast_index, dtype=self.metrics["fast_dtype"],
+                                logit_error=logit_error, value_error=value_error)
+                self.metrics["shadow_last_sample"] = metadata
+                self.metrics["shadow_requests"] += 1
+                self.metrics["max_abs_residual_error"] = max(self.metrics["max_abs_residual_error"], logit_error)
+                self.metrics["max_abs_value_error"] = max(self.metrics["max_abs_value_error"], value_error)
+                error = max(logit_error, value_error)
+                if error > self._fatal_tol:
+                    self.metrics["audit_tier_events"]["precision_fatal"] += 1
+                    raise _PrecisionDivergence(f"catastrophic rollout shadow divergence (tol={self._fatal_tol}): {metadata}")
+                if error > self._warn_tol:
+                    self.metrics["shadow_warnings"] += 1
+                    self.metrics["audit_tier_events"]["precision_warning"] += 1
+                    self.metrics["shadow_last_warning"] = metadata
+                    _LOG.warning("Rollout precision shadow exceeded warning tolerance: %s", metadata,
+                                 extra={"rollout_shadow": metadata})
+                promote |= error > self._degrade_tol
+        self._next_shadow_at = next_shadow
+        self.metrics["fp64_audit_requests"] += len(audit_indices)
+        self.metrics["fast_requests"] += len(fast_indices)
+        # Existing consumers used this name for the whole fast lane.
+        self.metrics["fp32_requests"] = self.metrics["fast_requests"]
+        if promote and self._promote():
+            _LOG.warning("Rollout precision promoted to IEEE FP32 after shadow divergence")
         return outputs, packing, forward
 
     def close(self):
         try:
             self.reference.close()
         finally:
-            try:
-                self.fast.close()
-            finally:
-                _torch().backends.cuda.matmul.allow_tf32 = self._prev_allow_tf32
+            self.fast.close()
+            self._model = None
 
 
 class RolloutInferenceClient:
@@ -1046,6 +1324,9 @@ class RolloutInferenceClient:
         self._req_id = 0
         self._closed = False
         self._lock = threading.Lock()
+        self._version = PROTOCOL_VERSION_V1
+        self._dtype_code = 0
+        self._audit_episode_id = None
         self.requests = 0
         self.ipc_seconds = 0.0
 
@@ -1053,8 +1334,8 @@ class RolloutInferenceClient:
     def attach(cls, endpoint, *, close_others: bool = True) -> "RolloutInferenceClient":
         """Claim one worker pipe slot from the server endpoint in worker_init."""
         slot_counter, worker_conns, timeout_s, proto_ver, checkpoint_sha = endpoint
-        if proto_ver != PROTOCOL_VERSION:
-            raise RuntimeError(f"rollout inference protocol mismatch: {proto_ver} != {PROTOCOL_VERSION}")
+        if proto_ver not in (PROTOCOL_VERSION_V1, PROTOCOL_VERSION_V2):
+            raise RuntimeError(f"unsupported rollout inference protocol: {proto_ver}")
         with slot_counter.get_lock():
             slot = int(slot_counter.value)
             slot_counter.value = slot + 1
@@ -1076,19 +1357,32 @@ class RolloutInferenceClient:
                         conn.close()
                     except OSError:
                         pass
-        my_conn.send_bytes(_HELLO_STRUCT.pack(_MSG_HELLO, PROTOCOL_VERSION, slot, os.getpid()))
+        hello = _HELLO_STRUCT.pack(_MSG_HELLO, proto_ver, slot, os.getpid())
+        if proto_ver == PROTOCOL_VERSION_V2:
+            hello += _checkpoint_token(checkpoint_sha)
+        my_conn.send_bytes(hello)
         if not my_conn.poll(timeout_s):
             my_conn.close()
             raise TimeoutError(f"rollout inference server handshake timed out after {timeout_s:.1f}s")
         ack = my_conn.recv_bytes()
-        if len(ack) != _ACK_STRUCT.size:
+        dtype_code = 0
+        audit_episode_id = -1
+        if len(ack) == _ACK_STRUCT.size:
+            msg_type, version = _ACK_STRUCT.unpack(ack)
+        elif len(ack) == _ACK_STRUCT_V2.size:
+            msg_type, version, dtype_code, audit_episode_id = _ACK_STRUCT_V2.unpack(ack)
+        else:
             my_conn.close()
             raise RuntimeError("invalid rollout inference handshake response")
-        msg_type, version = _ACK_STRUCT.unpack(ack)
-        if msg_type != _MSG_ACK or version != PROTOCOL_VERSION:
+        ack_size = _ACK_STRUCT.size if version == PROTOCOL_VERSION_V1 else _ACK_STRUCT_V2.size
+        if (msg_type != _MSG_ACK or version not in (PROTOCOL_VERSION_V1, proto_ver)
+                or len(ack) != ack_size or dtype_code not in (0, 1) or not -1 <= audit_episode_id <= 0xFFFFFFFF):
             my_conn.close()
             raise RuntimeError("rollout inference server rejected handshake")
         client = cls(my_conn, slot=slot, timeout_s=timeout_s, checkpoint_sha=checkpoint_sha)
+        client._version = version
+        client._dtype_code = dtype_code
+        client._audit_episode_id = None if audit_episode_id < 0 else audit_episode_id
         atexit.register(client.close)
         return client
 
@@ -1100,7 +1394,7 @@ class RolloutInferenceClient:
             if self._closed:
                 return
             try:
-                self._conn.send_bytes(_STATE_STRUCT.pack(_MSG_STATE, PROTOCOL_VERSION, flag))
+                self._conn.send_bytes(_STATE_STRUCT.pack(_MSG_STATE, self._version, flag))
             except OSError:
                 pass
 
@@ -1114,13 +1408,15 @@ class RolloutInferenceClient:
     ) -> tuple[np.ndarray, float]:
         if self._closed:
             raise RuntimeError("rollout inference client is closed")
-        ep_id = _ACTIVE_EPISODE_ID.get() if episode_id is None else int(episode_id)
+        ep_id = _ACTIVE_EPISODE_ID.get() if episode_id is None else int(episode_id) & 0xFFFFFFFF
         with self._lock:
             if self._closed:
                 raise RuntimeError("rollout inference client is closed")
             self._req_id += 1
             req_id = self._req_id
-            payload = _encode_infer_request(req_id, ep_id, phase, pack, card_indices)
+            dtype_code = 0 if ep_id == self._audit_episode_id else self._dtype_code
+            payload = _encode_infer_request(req_id, ep_id, phase, pack, card_indices,
+                                            version=self._version, dtype_code=dtype_code)
             started = perf_counter()
             try:
                 self._conn.send_bytes(payload)
@@ -1144,12 +1440,16 @@ class RolloutInferenceClient:
             if len(reply) < _ERROR_STRUCT.size:
                 raise RuntimeError("malformed error reply from rollout inference server")
             _, err_req_id, msg_len = _ERROR_STRUCT.unpack_from(reply, 0)
+            if err_req_id not in (0, req_id & 0xFFFFFFFF) or len(reply) != _ERROR_STRUCT.size + msg_len:
+                raise RuntimeError("mismatched rollout inference error reply")
             detail = reply[_ERROR_STRUCT.size : _ERROR_STRUCT.size + msg_len].decode("utf-8", errors="replace")
+            if detail.startswith(_NUMERICAL_PREFIX):
+                raise _NumericalError(detail)
             raise RuntimeError(f"rollout inference server error (req {err_req_id}): {detail}")
         if msg_type != _MSG_RESULT or len(reply) < _RESULT_STRUCT.size:
             raise RuntimeError(f"unexpected reply type {msg_type} from rollout inference server")
         _, rep_req_id, value, n_opts = _RESULT_STRUCT.unpack_from(reply, 0)
-        if rep_req_id != (req_id & 0xFFFFFFFF):
+        if rep_req_id != (req_id & 0xFFFFFFFF) or n_opts != len(pack[0]):
             raise RuntimeError(f"rollout inference reply mismatch: got {rep_req_id}, expected {req_id}")
         expected_len = _RESULT_STRUCT.size + n_opts * 8
         if len(reply) != expected_len:
@@ -1167,7 +1467,7 @@ class RolloutInferenceClient:
                 return
             self._closed = True
             try:
-                self._conn.send_bytes(_STATE_STRUCT.pack(_MSG_STATE, PROTOCOL_VERSION, _STATE_BYE))
+                self._conn.send_bytes(_STATE_STRUCT.pack(_MSG_STATE, self._version, _STATE_BYE))
             except OSError:
                 pass
             try:
@@ -1198,9 +1498,15 @@ class BatchedRolloutServer:
         self.max_workers = max_workers
         self.checkpoint_sha = checkpoint_sha
         self._ctx = mp_context if mp_context is not None else multiprocessing.get_context("spawn")
+        audited = config.audit_episode_id is not None or (config.backend == "cuda" and config.dtype != "float64")
         self._engine_factory = _engine_factory or (
-            BatchedTorchEngine if config.audit_episode_id is None else AuditedRolloutEngine)
+            AuditedRolloutEngine if audited else BatchedTorchEngine)
         self._precision_metrics = {}
+        self._admitted_options = config.max_batch_options
+        self._dtype_code = int(config.mode == "cuda" and config.dtype != "float64")
+        architecture = getattr(model, "architecture", "ppo256")
+        self._has_context = architecture in deep.CONTEXT_ARCHITECTURES
+        self._has_visible = architecture in deep.VISIBLE_ARCHITECTURES
 
         pairs = [self._ctx.Pipe(duplex=True) for _ in range(max_workers)]
         self._parent_conns = [p for p, _ in pairs]
@@ -1232,6 +1538,7 @@ class BatchedRolloutServer:
         self._multi_worker_batches = 0
         self._multi_episode_batches = 0
         self._mixed_phase_batches = 0
+        self._same_phase_batches = 0
         self._max_batch_decisions = 0
         self._max_batch_options = 0
         self._requests_by_phase: Counter[str] = Counter()
@@ -1239,6 +1546,8 @@ class BatchedRolloutServer:
         self._server_forward_seconds = 0.0
         self._server_queue_wait_seconds = 0.0
         self._errors = 0
+        self._numerical_errors = 0
+        self._fatal_tier = None
 
     def worker_endpoint(self):
         return (
@@ -1289,8 +1598,22 @@ class BatchedRolloutServer:
             except (BrokenPipeError, EOFError, OSError):
                 pass
 
+    def _fail(self, detail, tier, in_flight=()):
+        with self._cond:
+            if self._fatal_error is None:
+                self._fatal_error = detail
+                self._fatal_tier = tier
+                self._errors += 1
+            fatal = self._fatal_error
+            pending = [*in_flight, *((req.slot, req.req_id) for req in self._queue)]
+            self._queue.clear()
+            self._cond.notify_all()
+        for slot, req_id in pending:
+            self._send_reply(slot, _encode_error(req_id, fatal))
+
     def _reader_loop(self, slot: int) -> None:
         conn = self._parent_conns[slot]
+        version = None
         try:
             while not self._stop_event.is_set():
                 try:
@@ -1299,64 +1622,79 @@ class BatchedRolloutServer:
                     raw = conn.recv_bytes()
                 except (EOFError, BrokenPipeError, OSError):
                     break
-                if not raw:
-                    continue
-                msg_type = raw[0]
-                if msg_type == _MSG_HELLO:
-                    if len(raw) != _HELLO_STRUCT.size:
-                        self._send_reply(slot, _encode_error(0, "malformed HELLO"))
-                        break
-                    _, ver, claimed_slot, _pid = _HELLO_STRUCT.unpack(raw)
-                    if ver != PROTOCOL_VERSION or claimed_slot != slot:
-                        self._send_reply(slot, _encode_error(0, "protocol or slot mismatch"))
-                        break
-                    with self._cond:
-                        self._connected_slots.add(slot)
-                        self._cond.notify_all()
-                    self._send_reply(slot, _ACK_STRUCT.pack(_MSG_ACK, PROTOCOL_VERSION))
-                elif msg_type == _MSG_STATE:
-                    if len(raw) != _STATE_STRUCT.size:
-                        continue
-                    _, ver, flag = _STATE_STRUCT.unpack(raw)
-                    if ver != PROTOCOL_VERSION:
-                        continue
-                    with self._cond:
-                        if flag == _STATE_ACTIVE:
-                            self._active_slots.add(slot)
-                        elif flag == _STATE_IDLE:
-                            self._active_slots.discard(slot)
-                        elif flag == _STATE_BYE:
-                            self._active_slots.discard(slot)
-                            self._cond.notify_all()
-                            break
-                        self._cond.notify_all()
-                elif msg_type == _MSG_INFER:
-                    with self._cond:
-                        fatal = self._fatal_error
-                    if fatal is not None:
-                        req_id = _INFER_STRUCT.unpack_from(raw, 0)[3] if len(raw) >= _INFER_STRUCT.size else 0
-                        self._send_reply(slot, _encode_error(req_id, fatal))
-                        continue
-                    try:
-                        req = _decode_infer_request(raw, slot)
-                    except Exception as exc:
-                        req_id = _INFER_STRUCT.unpack_from(raw, 0)[3] if len(raw) >= _INFER_STRUCT.size else 0
+                req_id = 0
+                try:
+                    if not raw:
+                        raise _RolloutContractError("empty rollout message")
+                    msg_type = raw[0]
+                    if msg_type == _MSG_HELLO:
+                        if version is not None or len(raw) < _HELLO_STRUCT.size:
+                            raise _RolloutContractError("malformed or repeated HELLO")
+                        _, ver, claimed_slot, _pid = _HELLO_STRUCT.unpack_from(raw)
+                        if ver not in (PROTOCOL_VERSION_V1, PROTOCOL_VERSION_V2) or claimed_slot != slot:
+                            raise _RolloutContractError("protocol or slot mismatch")
+                        if ver == PROTOCOL_VERSION_V1:
+                            if len(raw) != _HELLO_STRUCT.size:
+                                raise _RolloutContractError("malformed v1 HELLO")
+                            ack = _ACK_STRUCT.pack(_MSG_ACK, ver)
+                        else:
+                            if raw[_HELLO_STRUCT.size:] != _checkpoint_token(self.checkpoint_sha):
+                                raise _RolloutContractError("checkpoint mismatch in v2 HELLO")
+                            audit_id = self.config.audit_episode_id
+                            ack = _ACK_STRUCT_V2.pack(_MSG_ACK, ver, self._dtype_code,
+                                                      -1 if audit_id is None else audit_id)
+                        version = ver
                         with self._cond:
-                            self._errors += 1
-                        self._send_reply(slot, _encode_error(req_id, f"{type(exc).__name__}: {exc}"))
-                        continue
-                    with self._cond:
-                        if self._fatal_error is not None:
-                            self._send_reply(slot, _encode_error(req.req_id, self._fatal_error))
+                            fatal = self._fatal_error
+                            if fatal is None:
+                                self._connected_slots.add(slot)
+                                self._cond.notify_all()
+                        self._send_reply(slot, ack if fatal is None else _encode_error(0, fatal))
+                    elif msg_type == _MSG_STATE:
+                        if len(raw) != _STATE_STRUCT.size:
+                            raise _RolloutContractError("malformed rollout worker state")
+                        _, ver, flag = _STATE_STRUCT.unpack(raw)
+                        if ver != (version or PROTOCOL_VERSION_V1) or flag not in (
+                            _STATE_ACTIVE, _STATE_IDLE, _STATE_BYE
+                        ):
+                            raise _RolloutContractError("invalid protocol version or rollout worker state")
+                        with self._cond:
+                            if flag == _STATE_ACTIVE:
+                                self._active_slots.add(slot)
+                            else:
+                                self._active_slots.discard(slot)
+                            self._cond.notify_all()
+                        if flag == _STATE_BYE:
+                            break
+                    elif msg_type == _MSG_INFER:
+                        req_id = _request_id(raw)
+                        with self._cond:
+                            fatal = self._fatal_error
+                        if fatal is not None:
+                            self._send_reply(slot, _encode_error(req_id, fatal))
                             continue
-                        self._connected_slots.add(slot)
-                        self._active_slots.add(slot)
-                        self._queue.append(req)
-                        self._cond.notify()
-                else:
-                    with self._cond:
-                        self._errors += 1
-                    self._send_reply(slot, _encode_error(0, f"unknown message type {msg_type}"))
+                        if len(raw) < 2 or raw[1] != (version or PROTOCOL_VERSION_V1):
+                            raise _RolloutContractError("inference request protocol mismatch")
+                        req = _decode_infer_request(raw, slot)
+                        _check_contract(req, has_context=self._has_context, has_visible=self._has_visible)
+                        if version == PROTOCOL_VERSION_V2:
+                            dtype_code = 0 if req.episode_id == self.config.audit_episode_id else self._dtype_code
+                            if raw[2] != dtype_code:
+                                raise _RolloutContractError("inference request dtype conflicts with negotiated precision")
+                        with self._cond:
+                            fatal = self._fatal_error
+                            if fatal is None:
+                                self._connected_slots.add(slot)
+                                self._active_slots.add(slot)
+                                req.enqueued_at = perf_counter()
+                                self._queue.append(req)
+                                self._cond.notify_all()
+                        if fatal is not None:
+                            self._send_reply(slot, _encode_error(req_id, fatal))
+                    else:
+                        raise _RolloutContractError(f"unknown message type {msg_type}")
+                except _RolloutContractError as exc:
+                    self._fail(f"fatal rollout contract error: {exc}", "contract_fatal", [(slot, req_id)])
         finally:
             with self._cond:
                 self._active_slots.discard(slot)
@@ -1365,49 +1703,60 @@ class BatchedRolloutServer:
     def _next_batch(self) -> list[_InferRequest]:
         wait_s = self.config.batch_wait_ms / 1000.0
         max_decisions = self.config.max_batch_decisions
-        max_options = self.config.max_batch_options
         with self._cond:
-            while not self._queue and not self._stop_event.is_set():
-                self._cond.wait(timeout=0.02)
-            if not self._queue:
+            while not self._queue and not self._stop_event.is_set() and self._fatal_error is None:
+                self._cond.wait()
+            if self._fatal_error is not None or not self._queue:
                 return []
 
             first = self._queue.popleft()
             batch = [first]
-            total_opts = first.n_opts
-            deadline = perf_counter() + wait_s if wait_s > 0.0 else 0.0
-
-            while len(batch) < max_decisions and total_opts < max_options:
-                # Drain any already-queued requests first (respecting option cap)
-                while self._queue and len(batch) < max_decisions:
-                    nxt = self._queue[0]
-                    if total_opts + nxt.n_opts > max_options:
-                        break
-                    batch.append(self._queue.popleft())
-                    total_opts += nxt.n_opts
-
-                if len(batch) >= max_decisions or total_opts >= max_options:
+            total_opts = max(first.n_opts, first.m_cards)
+            deadline = first.enqueued_at + wait_s
+            while total_opts < self._admitted_options:
+                target = min(max_decisions, max(1, len(self._active_slots), len(batch) + len(self._queue)))
+                now = perf_counter()
+                if len(batch) >= target or (wait_s and now >= deadline) or self._fatal_error is not None:
                     break
                 if self._queue:
-                    # Next queued item would exceed max_options; dispatch current batch now.
+                    available = self._admitted_options - total_opts
+                    index = 0
+                    if self.config.prefer_phase and wait_s:
+                        for i, req in enumerate(self._queue):
+                            if req.phase == first.phase and max(req.n_opts, req.m_cards) <= available:
+                                index = i
+                                break
+                            if now - req.enqueued_at >= wait_s * 0.75:
+                                break
+                    nxt = self._queue[index]
+                    cost = max(nxt.n_opts, nxt.m_cards)
+                    if cost > available:
+                        break
+                    del self._queue[index]
+                    batch.append(nxt)
+                    total_opts += cost
+                elif wait_s and not self._stop_event.is_set():
+                    self._cond.wait(timeout=deadline - now)
+                else:
                     break
-
-                # Adaptive target: never wait for more workers than are actively deciding.
-                active_count = max(1, len(self._active_slots))
-                target = min(max_decisions, active_count)
-                if len(batch) >= target or wait_s <= 0.0 or self._stop_event.is_set():
-                    break
-
-                remaining = deadline - perf_counter()
-                if remaining <= 0.0:
-                    break
-                self._cond.wait(timeout=remaining)
             return batch
 
+    def _retry_numerical_batch(self, engine, batch):
+        """Retry individually to keep healthy requests moving after a numerical failure."""
+        rows = []
+        for req in batch:
+            try:
+                outputs, pack_s, fwd_s = engine.infer_batch([req])
+                rows.append((outputs[0], pack_s, fwd_s))
+            except _NumericalError as exc:
+                rows.append(exc)
+        return rows
+
     def _gpu_loop(self) -> None:
-        engine = None
         try:
             engine = self._engine_factory(self.model, self.config)
+            self._admitted_options = getattr(engine, "max_batch_options", self.config.max_batch_options)
+            self._precision_metrics = getattr(engine, "metrics", {})
         except BaseException as exc:
             self._init_error = exc
             self._ready_event.set()
@@ -1415,53 +1764,50 @@ class BatchedRolloutServer:
         self._ready_event.set()
 
         try:
-            while True:
-                batch = self._next_batch()
-                if not batch:
-                    if self._stop_event.is_set():
-                        break
-                    continue
-
+            while batch := self._next_batch():
                 dispatched_at = perf_counter()
-                queue_wait = sum(max(0.0, dispatched_at - r.enqueued_at) for r in batch)
+                queue_wait = sum(max(0.0, dispatched_at - req.enqueued_at) for req in batch)
                 try:
-                    outputs, pack_s, fwd_s = engine.infer_batch(batch)
-                except ValueError as exc:
-                    # Likely a single bad/nonfinite request: isolate per request so valid workers succeed.
-                    self._errors += 1
-                    for req in batch:
-                        try:
-                            single_out, single_pack, single_fwd = engine.infer_batch([req])
-                            residuals, value = single_out[0]
-                            self._record_batch_metrics([req], single_pack, single_fwd, 0.0)
-                            self._send_reply(req.slot, _encode_result(req.req_id, value, residuals))
-                        except Exception as single_exc:
-                            self._send_reply(
-                                req.slot, _encode_error(req.req_id, f"{type(single_exc).__name__}: {single_exc}")
-                            )
-                    continue
+                    try:
+                        outputs, pack_s, fwd_s = engine.infer_batch(batch)
+                        rows = None
+                    except _NumericalError as exc:
+                        rows = self._retry_numerical_batch(engine, batch) if len(batch) > 1 else [exc]
+                        if not any(isinstance(row, _NumericalError) for row in rows):
+                            # The unsafe output only occurs in the fused batch.
+                            rows = [exc] * len(batch)
+                    self._admitted_options = getattr(engine, "max_batch_options", self.config.max_batch_options)
                 except BaseException as exc:
-                    fatal = f"fatal rollout engine error: {type(exc).__name__}: {exc}"
-                    with self._cond:
-                        self._fatal_error = fatal
-                        self._errors += 1
-                        pending = list(batch)
-                        pending.extend(self._queue)
-                        self._queue.clear()
-                    for req in pending:
-                        self._send_reply(req.slot, _encode_error(req.req_id, fatal))
+                    tier = ("contract_fatal" if isinstance(exc, _RolloutContractError) else
+                            "precision_fatal" if isinstance(exc, _PrecisionDivergence) else "engine_fatal")
+                    self._fail(f"fatal rollout engine error: {type(exc).__name__}: {exc}", tier,
+                               [(req.slot, req.req_id) for req in batch])
                     break
 
-                self._record_batch_metrics(batch, pack_s, fwd_s, queue_wait)
-                for req, (residuals, value) in zip(batch, outputs):
-                    self._send_reply(req.slot, _encode_result(req.req_id, value, residuals))
+                with self._cond:
+                    fatal = self._fatal_error
+                if fatal is not None:
+                    for req in batch:
+                        self._send_reply(req.slot, _encode_error(req.req_id, fatal))
+                    break
+                if rows is None:
+                    self._record_batch_metrics(batch, pack_s, fwd_s, queue_wait)
+                    for req, (residuals, value) in zip(batch, outputs, strict=True):
+                        self._send_reply(req.slot, _encode_result(req.req_id, value, residuals))
+                else:
+                    for req, row in zip(batch, rows, strict=True):
+                        if isinstance(row, _NumericalError):
+                            with self._cond:
+                                self._errors += 1
+                                self._numerical_errors += 1
+                            self._send_reply(req.slot, _encode_error(req.req_id, _NUMERICAL_PREFIX + str(row)))
+                        else:
+                            (residuals, value), pack_s, fwd_s = row
+                            self._record_batch_metrics([req], pack_s, fwd_s, dispatched_at - req.enqueued_at)
+                            self._send_reply(req.slot, _encode_result(req.req_id, value, residuals))
         finally:
-            if engine is not None:
-                self._precision_metrics = dict(getattr(engine, "metrics", {}))
-                try:
-                    engine.close()
-                except Exception:
-                    pass
+            self._precision_metrics = dict(getattr(engine, "metrics", {}))
+            engine.close()
 
     def _record_batch_metrics(
         self,
@@ -1483,6 +1829,8 @@ class BatchedRolloutServer:
             self._multi_episode_batches += 1
         if len({r.phase for r in batch}) > 1:
             self._mixed_phase_batches += 1
+        else:
+            self._same_phase_batches += 1
         if n_dec > self._max_batch_decisions:
             self._max_batch_decisions = n_dec
         if n_opts > self._max_batch_options:
@@ -1531,9 +1879,18 @@ class BatchedRolloutServer:
     def telemetry(self) -> dict[str, Any]:
         wall = (self._finished_at or perf_counter()) - self._started_at if self._started_at else 0.0
         batches = self._total_batches
+        precision = _precision_metrics(self.config.dtype)
+        precision.update(self._precision_metrics)
+        if not self._precision_metrics:
+            precision.update(fast_requests=self._total_requests, fp32_requests=self._total_requests)
+        events = dict(precision["audit_tier_events"])
+        events["numerical_rejected"] = self._numerical_errors
+        if self._fatal_tier is not None:
+            events[self._fatal_tier] = max(1, events.get(self._fatal_tier, 0))
+        precision["audit_tier_events"] = events
         return {
             **self.config.info(),
-            **self._precision_metrics,
+            **precision,
             "max_workers": self.max_workers,
             "connected_workers": len(self._connected_slots),
             "total_requests": self._total_requests,
@@ -1543,6 +1900,8 @@ class BatchedRolloutServer:
             "multi_worker_batches": self._multi_worker_batches,
             "multi_episode_batches": self._multi_episode_batches,
             "mixed_phase_batches": self._mixed_phase_batches,
+            "same_phase_batches": self._same_phase_batches,
+            "admitted_batch_options": self._admitted_options,
             "max_batch_decisions": self._max_batch_decisions,
             "mean_batch_decisions": (self._total_requests / batches) if batches else 0.0,
             "max_batch_options": self._max_batch_options,
@@ -1553,6 +1912,8 @@ class BatchedRolloutServer:
             "server_queue_wait_seconds": self._server_queue_wait_seconds,
             "server_wall_seconds": wall,
             "errors": self._errors,
+            "numerical_errors": self._numerical_errors,
+            "fatal_error": self._fatal_error if self._fatal_tier is not None else None,
             "clean_shutdown": self._closed and (
                 self._gpu_thread is None or not self._gpu_thread.is_alive()
             ) and all(not t.is_alive() for t in self._reader_threads),

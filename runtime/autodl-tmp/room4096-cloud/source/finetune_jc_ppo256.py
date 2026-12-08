@@ -964,13 +964,16 @@ def collect(jobs, checkpoint, frozen, workers, output, *, head_to_head=False, ph
         train.require(rollout_telemetry['cpu_fallback'] is False
                       and rollout_telemetry['clean_shutdown'] is True,
                       'Batched rollout inference did not complete cleanly on its resolved device')
+        train.require(rollout_telemetry['errors'] == 0,
+                      'Batched rollout inference rejected one or more requests')
         if active_rollout.audit_episode_id is not None:
             t = rollout_telemetry
-            train.require(t['errors'] == 0 and t['fp64_audit_requests'] > 0 and t['fp32_requests'] > 0 and
-                          t['fp64_audit_requests'] + t['fp32_requests'] == t['total_requests'] and
-                          1 <= t['shadow_requests'] <= min(64, t['fp32_requests']), 'Incomplete mixed-precision rollout')
-            print('Rollout precision audit:', {k: t[k] for k in ('fp64_audit_requests', 'fp32_requests',
-                  'shadow_requests', 'max_abs_residual_error', 'max_abs_value_error')}, flush=True)
+            train.require(t['fp64_audit_requests'] > 0 and t['fast_requests'] > 0 and
+                          t['fp64_audit_requests'] + t['fast_requests'] == t['total_requests'] and
+                          1 <= t['shadow_requests'] <= min(64, t['fast_requests']), 'Incomplete mixed-precision rollout')
+            print('Rollout precision audit:', {k: t[k] for k in ('fp64_audit_requests', 'fast_requests', 'fast_dtype',
+                  'shadow_requests', 'shadow_warnings', 'precision_degraded',
+                  'max_abs_residual_error', 'max_abs_value_error')}, flush=True)
         print(f'{output.name} rollout inference ({rollout_telemetry["device"]} {rollout_telemetry["dtype"]}): '
               f'{rollout_telemetry["total_requests"]} reqs in {rollout_telemetry["total_batches"]} batches '
               f'(mean {rollout_telemetry["mean_batch_decisions"]:.2f}, '
@@ -1320,7 +1323,7 @@ def run(args, *, resident=None, score_resident_rollout=None):
                       and not args.new_card and args.training_head_to_head,
                       'Resident training needs GPU rollout, persisted Adam and one same-race Room batch')
     if resident is not None and architecture == 'deep8192_room8192_trial' and args.episodes_per_batch > 1:
-        rollout_config = replace(rollout_config, dtype='float32', audit_episode_id=args.seed & 0xffffffff)
+        rollout_config = replace(rollout_config, audit_episode_id=args.seed & 0xffffffff)
         rollout_info = rollout_config.info()
     original_parameter_sha = resident[2] if resident_input else parameter_sha(original, input_architecture)
     migration = dict(applied=False)
