@@ -22,7 +22,8 @@ from types import ModuleType
 import numpy as np
 
 from . import jc_joint_v3_model as v3
-from . import jc_pbrs
+from . import jc_pbrs, jc_popart
+from .jc_popart import PopArtState, denormalize_critic_value
 
 
 KINDS = v3.KINDS
@@ -137,31 +138,36 @@ def _draw_index(log_probs, draw):
     return int(np.searchsorted(cumulative, draw, side="right"))
 
 
-def decide(model, kind, options, reference_id, *, reference_probability, rng=None):
+def decide(model, kind, options, reference_id, *, reference_probability, rng=None,
+           blend_alpha=None, popart_state=None):
     """Choose from v3 options using prior-plus-residual logits.
 
     With an RNG (random.Random or NumPy Generator), the result is a rollout
     step. Use its selected choice in the environment and keep the dict intact.
     With rng=None, selected is the deterministic argmax.
     """
-    return _decide(model, kind, options, reference_id, reference_probability, rng, neural=False)
+    return _decide(model, kind, options, reference_id, reference_probability, rng, neural=False,
+                   blend_alpha=blend_alpha, popart_state=popart_state)
 
 
-def decide_neural(model, kind, options, *, rng):
+def decide_neural(model, kind, options, *, rng, blend_alpha=None, popart_state=None):
     """Sample the raw network softmax with the caller's dedicated policy RNG.
 
     Supply an RNG independent of the environment. A forced choice consumes no draw.
+    With a rollout client, configure the blend and PopArt state on its server.
     """
     if isinstance(rng, ModuleType) or not callable(getattr(rng, "random", None)):
         raise ValueError("decide_neural requires an independent policy rng with a random() method")
-    return _decide(model, kind, options, None, None, rng, neural=True)
+    return _decide(model, kind, options, None, None, rng, neural=True,
+                   blend_alpha=blend_alpha, popart_state=popart_state)
 
 
-def _decide_room(model, kind, options, *, rng):
+def _decide_room(model, kind, options, *, rng, blend_alpha=None, popart_state=None):
     """Consume the fresh candidate set built by the room policy for this stop."""
     if isinstance(rng, ModuleType) or not callable(getattr(rng, "random", None)):
         raise ValueError("decide_neural requires an independent policy rng with a random() method")
-    return _decide(model, kind, options, None, None, rng, neural=True, own_room_options=True)
+    return _decide(model, kind, options, None, None, rng, neural=True, own_room_options=True,
+                   blend_alpha=blend_alpha, popart_state=popart_state)
 
 
 def _rollout_client():
@@ -170,7 +176,7 @@ def _rollout_client():
 
 
 def _decide(model, kind, options, reference_id, reference_probability, rng, *, neural,
-            own_room_options=False):
+            own_room_options=False, blend_alpha=None, popart_state=None):
     phase = v3._phase(kind)
     client = _rollout_client()
     if own_room_options:
@@ -193,6 +199,12 @@ def _decide(model, kind, options, reference_id, reference_probability, rng, *, n
     logits, log_probs = _distribution(residual, prior)
     if client is not None:
         value = v3._number(raw_value, "critic value")
+    elif getattr(model, "has_bimodal_critic", False) or popart_state is not None:
+        alpha = _blend_alpha(blend_alpha)
+        _check_popart_blend(popart_state, alpha)
+        prediction = (model.critic_values(model.params, cache, blend_alpha=alpha) if popart_state is None
+                      else denormalize_critic_value(model, model.params, cache, popart_state))
+        value = v3._number(prediction[0], "critic value")
     elif "critic_global_w" in model.params:
         value = v3._number(model.critic_values(model.params, cache)[0], "critic value")
     else:
@@ -298,6 +310,7 @@ class _Step:
     collected: bool = False
     aux_target: np.ndarray | None = None
     critic_weight: float = 1.0
+    failed: bool = False
 
 
 @dataclass
@@ -317,7 +330,7 @@ class _Room256Trace(list):
         self.item_rows = item_rows
 
 
-def _recorded_step(model, record, old_value, advantage, target, *, room256_item_table=None):
+def _recorded_step(model, record, old_value, advantage, target, *, room256_item_table=None, failed=False):
     if record.get("sampled") is not True:
         raise ValueError("PPO requires an actual sampled decision")
     options = record["options"]
@@ -359,9 +372,9 @@ def _recorded_step(model, record, old_value, advantage, target, *, room256_item_
         item_table = None if phase == _DECK_PHASE else room256_item_table
         pack, card_indices = model._pack_room(options, kind, room256_item_table=item_table)
         return _Step(phase, pack, prior, selected, log_probs, network_logits, old_value, advantage,
-                     target, card_indices, item_table)
+                     target, card_indices, item_table, failed=failed)
     pack = _pack_options(model, options, kind)
-    return _Step(phase, pack, prior, selected, log_probs, network_logits, old_value, advantage, target)
+    return _Step(phase, pack, prior, selected, log_probs, network_logits, old_value, advantage, target, failed=failed)
 
 
 def _prepare(model, episodes, gamma, gae_lambda, *, pbrs_config=None):
@@ -379,7 +392,7 @@ def _prepare(model, episodes, gamma, gae_lambda, *, pbrs_config=None):
                 shop_final_sign_flip_rate=0.0, failure_rate=0.0, raw_terminal_reward_mean=0.0)
     for ep_index, episode in enumerate(episodes):
         reward = v3._number(episode["terminal_reward"], "terminal_reward")
-        failed = episode["failed"]
+        failed = episode.get("failed", False)
         if type(failed) is not bool or (failed and reward >= 0):
             raise ValueError("failed episodes require an explicit negative terminal_reward")
         rewards[failed].append(reward)
@@ -409,6 +422,7 @@ def _prepare(model, episodes, gamma, gae_lambda, *, pbrs_config=None):
             if not failed:
                 raise ValueError("a successful episode needs at least one decision")
             continue
+        # Rollout records and bootstrap values are always in raw reward units.
         old_values = ([step.old_value for step in trace] if collected
                       else [v3._number(step["value"], "old value") for step in trace])
         terminal_only = np.zeros(len(trace))
@@ -463,7 +477,8 @@ def _prepare(model, episodes, gamma, gae_lambda, *, pbrs_config=None):
                         advantage += learning_deck_delta[index]
                     advantage = v3._number(advantage, "deck advantage")
                     deck_credits += 1
-                steps.append(replace(record, advantage=advantage, target=float(target), aux_target=ep_aux))
+                steps.append(replace(record, advantage=advantage, target=float(target), aux_target=ep_aux,
+                                     failed=failed))
                 continue
             multi = len(record["options"]) > 1
             pbrs["shop_final_steps"] += not grpo_only and record["kind"] == "shop_final"
@@ -489,7 +504,7 @@ def _prepare(model, episodes, gamma, gae_lambda, *, pbrs_config=None):
                 advantage = v3._number(advantage, "deck advantage")
                 deck_credits += 1
             step_obj = _recorded_step(model, record, old_value, advantage, float(target),
-                                      room256_item_table=room256_item_table)
+                                      room256_item_table=room256_item_table, failed=failed)
             if grpo_only:
                 step_obj = replace(step_obj, critic_weight=0.0)
             elif ep_aux is not None:
@@ -648,6 +663,185 @@ def _value_objective(value, target, old_value, loss_type, delta, clip):
     return loss, slope
 
 
+@dataclass(frozen=True)
+class _BimodalConfig:
+    fail_head_coef: float
+    cond_value_coef: float
+    alpha: float
+    detach_trunk: bool
+
+    @property
+    def isolated(self):
+        return self.alpha == 0.0 and self.detach_trunk
+
+
+_BIMODAL_PREFIXES = ("fail", "v_ok", "v_fail")
+_BIMODAL_PARAMS = frozenset(prefix + suffix for prefix in _BIMODAL_PREFIXES for suffix in ("_w", "_b"))
+_VALUE_PARAMS = ("value_w", "value_bias")
+
+
+def _blend_alpha(value):
+    value = os.environ.get("UMA_PPO_BIMODAL_BLEND_ALPHA", 0.0) if value is None else value
+    return _unit_interval(float(value) if isinstance(value, str) else value, "bimodal_blend_alpha")
+
+
+def _critic_options(model, *, fail_head_coef, cond_value_coef, bimodal_blend_alpha,
+                    bimodal_detach_trunk, popart, popart_state):
+    def coef(value, name):
+        raw = os.environ.get("UMA_PPO_" + name.upper(), 0.0) if value is None else value
+        value = v3._number(float(raw) if isinstance(raw, str) else raw, name)
+        if value < 0.0:
+            raise ValueError(f"{name} must be nonnegative")
+        return value
+
+    fail_coef = coef(fail_head_coef, "fail_head_coef")
+    cond_coef = coef(cond_value_coef, "cond_value_coef")
+    alpha = _blend_alpha(bimodal_blend_alpha)
+    detach = jc_popart._flag(os.environ.get("UMA_PPO_BIMODAL_DETACH_TRUNK", True)
+                            if bimodal_detach_trunk is None else bimodal_detach_trunk,
+                            "UMA_PPO_BIMODAL_DETACH_TRUNK")
+    if popart_state is None:
+        config = jc_popart.resolve_popart_config(popart=popart)
+        if config.enabled:
+            popart_state = PopArtState(beta=config.beta, min_sigma=config.min_sigma, max_sigma=config.max_sigma)
+    else:
+        if not isinstance(popart_state, PopArtState):
+            raise ValueError("popart_state must be a PopArtState")
+        popart_state = PopArtState.from_dict(popart_state.to_dict())
+    _check_popart_blend(popart_state, alpha)
+    bimodal = None
+    if fail_coef or cond_coef or alpha:
+        if not getattr(model, "has_bimodal_critic", False):
+            raise ValueError("bimodal critic requires add_bimodal_critic_heads(model) before PPO")
+        bimodal = _BimodalConfig(fail_coef, cond_coef, alpha, detach)
+    return bimodal, popart_state
+
+
+def _check_popart_blend(state, alpha):
+    if state is not None and alpha > 0.0:
+        raise ValueError("PopArt cannot be combined with bimodal_blend_alpha > 0")
+
+
+def _rescale_popart(model, steps, state, adam_state):
+    """Rescale just the scalar readout and its moments, keeping caller buffers frozen."""
+    targets = [step.target for step in steps if step.critic_weight > 0 and math.isfinite(step.target)]
+    readout = {name: model.params[name].copy() for name in _VALUE_PARAMS}
+    moments = {}
+    if adam_state is not None and targets:
+        adam_state = dict(adam_state)
+        for moment in ("first", "second"):
+            for short, name in (("w", "value_w"), ("b", "value_bias")):
+                key = f"adam_{moment}_{name}"
+                adam_state[key] = moments[f"adam_{moment}_{short}"] = adam_state[key].copy()
+    rescale = state.update_and_rescale(targets, readout["value_w"], readout["value_bias"], **moments)
+    if targets:
+        model = _with_params(model, model.params | readout)
+    return model, adam_state, rescale
+
+
+def _critic_subset_counts(steps):
+    ok = fail = 0
+    for step in steps:
+        if step.critic_weight > 0:
+            fail += step.failed
+            ok += not step.failed
+    return ok, fail
+
+
+def _inactive_readouts(params, steps, settings):
+    """Keep resumed momentum from moving a head without a supervised row."""
+    skipped = set()
+    bimodal = settings.get("bimodal")
+    if "fail_w" in params:
+        if bimodal is None:
+            skipped.update(_BIMODAL_PARAMS)
+        else:
+            ok, fail = _critic_subset_counts(steps)
+            blend = bimodal.alpha and settings["value_coef"] and (ok or fail)
+            if not blend:
+                for prefix, active in zip(_BIMODAL_PREFIXES, (
+                        bimodal.fail_head_coef and (ok or fail),
+                        bimodal.cond_value_coef and ok, bimodal.cond_value_coef and fail)):
+                    if not active:
+                        skipped.update((prefix + "_w", prefix + "_b"))
+    if settings.get("popart_state") is not None and not any(step.critic_weight > 0 for step in steps):
+        skipped.update(_VALUE_PARAMS)
+    return skipped
+
+
+def _isolated_readouts(settings):
+    bimodal = settings.get("bimodal")
+    return _BIMODAL_PARAMS if bimodal is not None and bimodal.isolated else ()
+
+
+class _BimodalReport:
+    def __init__(self, config, steps, critic_count, value_loss_type, huber_delta):
+        self.config = config
+        self.critic_count = critic_count
+        self.ok_count, self.fail_count = _critic_subset_counts(steps)
+        self.loss_type, self.delta = value_loss_type, huber_delta
+        self.bce = self.brier = self.p_fail = self.actual_fail = 0.0
+        self.ok_abs = self.fail_abs = self.old_abs = self.old_ok_abs = self.mixture_abs = 0.0
+        self.aux_loss = 0.0
+
+    def add(self, parts, decision, step, derivative, raw_v_old):
+        i, y, target = decision, step.failed, step.target
+        p, logit = parts["p_fail"][i], parts["fail_logit"][i]
+        bce = float(np.logaddexp(0.0, logit if not y else -logit))
+        self.bce += step.critic_weight * bce
+        self.brier += step.critic_weight * (p - y) ** 2
+        self.p_fail += step.critic_weight * p
+        self.actual_fail += step.critic_weight * y
+        old_error = abs(raw_v_old - target)
+        self.old_abs += old_error
+        self.mixture_abs += abs(parts["v_mixture"][i] - target)
+        if y:
+            cond_value, cond_count, index = parts["v_fail"][i], self.fail_count, 2
+            self.fail_abs += abs(cond_value - target)
+        else:
+            cond_value, cond_count, index = parts["v_ok"][i], self.ok_count, 1
+            self.ok_abs += abs(cond_value - target)
+            self.old_ok_abs += old_error
+        if self.config.fail_head_coef:
+            weight = self.config.fail_head_coef * step.critic_weight / self.critic_count
+            self.aux_loss += weight * bce
+            if derivative is not None:
+                error = -np.exp(-np.logaddexp(0.0, logit)) if y else p
+                derivative[0, i] = weight * error
+        if self.config.cond_value_coef:
+            loss, slope = _value_objective(cond_value, target, target, self.loss_type, self.delta, None)
+            weight = self.config.cond_value_coef / max(cond_count, 1)
+            self.aux_loss += weight * loss
+            if derivative is not None:
+                derivative[index, i] = weight * slope
+
+    def metrics(self):
+        return dict(enabled=True, alpha=self.config.alpha, fail_head_coef=self.config.fail_head_coef,
+                    cond_value_coef=self.config.cond_value_coef, detach_trunk=self.config.detach_trunk,
+                    fail_bce=self.bce / self.critic_count, fail_brier=self.brier / self.critic_count,
+                    mean_p_fail=self.p_fail / self.critic_count, actual_fail_rate=self.actual_fail / self.critic_count,
+                    v_ok_mae=self.ok_abs / max(self.ok_count, 1),
+                    v_fail_mae=self.fail_abs / max(self.fail_count, 1),
+                    v_old_mae=self.old_abs / max(self.ok_count + self.fail_count, 1),
+                    v_old_ok_mae=self.old_ok_abs / max(self.ok_count, 1),
+                    v_mixture_mae=self.mixture_abs / max(self.ok_count + self.fail_count, 1))
+
+
+def _critic_metrics(before, after, metrics, popart_state, rescale):
+    before.pop("bimodal_critic", None)
+    before.pop("raw_value_mae", None)
+    if after is not metrics:
+        after.pop("bimodal_critic", None)
+        after.pop("raw_value_mae", None)
+    report = {}
+    if "bimodal_critic" in metrics:
+        report["bimodal_critic"] = metrics.pop("bimodal_critic")
+    if popart_state is not None:
+        report["popart"] = dict(enabled=True, state=popart_state.to_dict(), rescale=rescale,
+                                raw_value_mae=metrics.pop("raw_value_mae"))
+    return report
+
+
 class _StabilityReport:
     def __init__(self, max_grad_norm, target_kl):
         self.max_grad_norm = max_grad_norm
@@ -771,7 +965,7 @@ def _room_batch_pack(chunk, pooled_only):
 
 def _batch(model, steps, *, clip, entropy_coef, value_coef, grad=None, replay=False,
            replay_timing=None, value_loss_type="mse", huber_delta=1.0, value_clip=None, kl=None,
-           phase_ent=None, phase_entropy=False):
+           phase_ent=None, phase_entropy=False, bimodal=None, popart_state=None):
     params = model.params
     split_policy = "critic_global_w" in params
     stats = dict.fromkeys(("policy_loss", "value_loss", "entropy", "clip_fraction", "old_kl"), 0.0)
@@ -785,6 +979,12 @@ def _batch(model, steps, *, clip, entropy_coef, value_coef, grad=None, replay=Fa
 
     with_grad = grad is not None
     critic_count = _critic_count(steps)
+    alpha = 0.0 if bimodal is None else bimodal.alpha
+    bimodal_report = (_BimodalReport(bimodal, steps, critic_count, value_loss_type, huber_delta)
+                      if bimodal is not None else None)
+    raw_abs = 0.0
+    if popart_state is not None and value_clip is not None:
+        value_clip /= popart_state.sigma
     if with_grad:
         actor_total = max(sum(len(step.prior) > 1 for step in steps), 1)
         if not split_policy:
@@ -828,7 +1028,15 @@ def _batch(model, steps, *, clip, entropy_coef, value_coef, grad=None, replay=Fa
             if timed:
                 check_started = perf_counter_ns()
             hidden = cache[-1]
-            values = model.critic_values(params, cache) if split_policy else None
+            parts = model.bimodal_critic_components(params, cache) if bimodal_report is not None else None
+            if alpha:
+                values = (1.0 - alpha) * parts["v_old"] + alpha * parts["v_mixture"]
+            elif split_policy:
+                values = model.critic_values(params, cache) if parts is None else parts["v_old"]
+            else:
+                values = None
+            aux_derivative = np.zeros((3, len(chunk))) if with_grad and parts is not None else None
+            blend_derivative = np.zeros(len(chunk)) if with_grad and alpha else None
             if with_grad:
                 actor_derivative = np.zeros_like(residual)
                 critic_derivative = np.zeros(len(chunk)) if split_policy else np.zeros_like(residual)
@@ -837,20 +1045,32 @@ def _batch(model, steps, *, clip, entropy_coef, value_coef, grad=None, replay=Fa
                 end = start + len(step.prior)
                 span = slice(start, end)
                 logits, log_probs = _distribution(residual[span], step.prior)
-                value = (v3._number(values[decision], "critic value") if split_policy
+                value = (v3._number(values[decision], "critic value") if values is not None
                          else _value(params, hidden[span].mean(axis=0)))
+                raw_value = value if popart_state is None else popart_state.denormalize(value)
                 if replay and step.network_logits is not None and not np.allclose(
                         logits, step.network_logits, atol=_REPLAY_ATOL, rtol=0):
                     raise ValueError("recorded network logits do not replay under frozen model")
                 if replay and (not np.allclose(log_probs, step.old_log_probs, atol=_REPLAY_ATOL, rtol=0)
-                               or not math.isclose(value, step.old_value, abs_tol=_REPLAY_ATOL, rel_tol=0)):
+                               or not math.isclose(raw_value, step.old_value, abs_tol=_REPLAY_ATOL, rel_tol=0)):
                     raise ValueError("rollout log probabilities or value do not replay under frozen model")
                 if step.critic_weight:
-                    objective, slope = _value_objective(value, step.target, step.old_value,
+                    target, old_value = step.target, step.old_value
+                    if popart_state is not None:
+                        raw_abs += step.critic_weight * abs(raw_value - target)
+                        target = popart_state.normalize(target)
+                        old_value = popart_state.normalize(old_value)
+                    objective, slope = _value_objective(value, target, old_value,
                                                         value_loss_type, huber_delta, value_clip)
+                    if bimodal_report is not None:
+                        raw_old = parts["v_old"][decision] if alpha else raw_value
+                        bimodal_report.add(parts, decision, step, aux_derivative, raw_old)
                     stats["value_loss"] += step.critic_weight * objective
                     if with_grad:
                         error = slope * step.critic_weight
+                        if alpha:
+                            blend_derivative[decision] = alpha * value_coef * error / critic_count
+                            error *= 1.0 - alpha
                         if split_policy:
                             critic_derivative[decision] = value_coef * error / critic_count
                         else:
@@ -894,6 +1114,14 @@ def _batch(model, steps, *, clip, entropy_coef, value_coef, grad=None, replay=Fa
                     # The old critic reuses the actor cache with a synthetic head.
                     _backward(model, value_params, 0, cache, critic_derivative, value_grad)
                     grad["value_bias"][0] += critic_derivative.sum()
+            if aux_derivative is not None:
+                blend = None
+                if blend_derivative is not None:
+                    p_fail = parts["p_fail"]
+                    blend = (blend_derivative * (parts["v_fail"] - parts["v_ok"]) * p_fail * (1.0 - p_fail),
+                             blend_derivative * (1.0 - p_fail), blend_derivative * p_fail)
+                model.bimodal_critic_backward(params, phase, cache, aux_derivative, blend, grad,
+                                              detach_trunk=bimodal.detach_trunk)
 
     if timed:
         summary_started = perf_counter_ns()
@@ -903,6 +1131,11 @@ def _batch(model, steps, *, clip, entropy_coef, value_coef, grad=None, replay=Fa
         stats[name] /= actor_count
     entropy_bonus = entropy_coef * stats["entropy"] if phase_ent is None else weighted_entropy / actor_count
     stats["loss"] = stats["policy_loss"] - entropy_bonus + value_coef * stats["value_loss"]
+    if bimodal_report is not None:
+        stats["loss"] += bimodal_report.aux_loss
+        stats["bimodal_critic"] = bimodal_report.metrics()
+    if popart_state is not None:
+        stats["raw_value_mae"] = raw_abs / critic_count
     if entropy_report is not None:
         stats["phase_entropy"] = entropy_report.report(actor_counts, entropy_coef, phase_ent)
     if timed:
@@ -915,14 +1148,17 @@ def _batch(model, steps, *, clip, entropy_coef, value_coef, grad=None, replay=Fa
 
 
 def _collected_before(steps, *, entropy_coef, value_coef, value_loss_type="mse", huber_delta=1.0,
-                      value_clip=None, phase_ent=None, phase_entropy=False, **_):
+                      value_clip=None, phase_ent=None, phase_entropy=False, popart_state=None, **_):
     # With the behavior policy on both sides, the ratio is one and KL is zero.
     counts = np.zeros(len(KINDS), dtype=int)
     entropy_report = _PhaseEntropy() if phase_entropy else None
     policy_loss = entropy = value_loss = weighted_entropy = 0.0
     for step in steps:
         if step.critic_weight:
-            objective, _ = _value_objective(step.old_value, step.target, step.old_value,
+            value, target = step.old_value, step.target
+            if popart_state is not None:
+                value, target = popart_state.normalize(value), popart_state.normalize(target)
+            objective, _ = _value_objective(value, target, value,
                                             value_loss_type, huber_delta, value_clip)
             value_loss += step.critic_weight * objective
         if len(step.prior) > 1:
@@ -955,13 +1191,26 @@ def _integer(value, label):
     return int(value)
 
 
-def _adam(model, steps, rng, rate, epochs, batch_size, settings, stability):
-    first = {name: np.zeros_like(weight) for name, weight in model.params.items()}
-    second = {name: np.zeros_like(weight) for name, weight in model.params.items()}
-    head_times = np.zeros(len(KINDS), dtype=int)
-    branch_times = [0, 0]
-    obs_times = {}
-    iteration = 0
+def _adam(model, steps, rng, rate, epochs, batch_size, settings, stability, *,
+          persist_adam=False, adam_state=None):
+    if adam_state is None:
+        first = {name: np.zeros_like(weight) for name, weight in model.params.items()}
+        second = {name: np.zeros_like(weight) for name, weight in model.params.items()}
+        head_times = np.zeros(len(KINDS), dtype="<i8" if persist_adam else int)
+        branch_times = [0, 0]
+        obs_times = {}
+        iteration = 0
+    else:
+        from . import jc_ppo_deep as deep
+        first = {name: adam_state[f"adam_first_{name}"].astype(np.float64) for name in model.params}
+        second = {name: adam_state[f"adam_second_{name}"].astype(np.float64) for name in model.params}
+        head_times = adam_state["adam_head_times"].copy()
+        branch_times = adam_state["adam_branch_times"].tolist()
+        obs_times = dict(zip(deep._ROOM_ADAM_OBSERVATIONS, adam_state["adam_obs_times"].tolist()))
+        iteration = adam_state["adam_iteration"].item()
+    if persist_adam and iteration + epochs * ((len(steps) + batch_size - 1) // batch_size) > np.iinfo(np.int64).max:
+        raise ValueError("Room Adam clocks would overflow")
+    isolated = _isolated_readouts(settings)
     for _ in range(epochs):
         order = rng.permutation(len(steps))
         for start in range(0, len(steps), batch_size):
@@ -972,14 +1221,16 @@ def _adam(model, steps, rng, rate, epochs, batch_size, settings, stability):
             if kl is not None and stability.minibatch_kl(*kl):
                 break
             if stability.max_grad_norm is not None:
-                norm = math.sqrt(sum(float(np.dot(row, row)) for weight in grad.values()
+                norm = math.sqrt(sum(float(np.dot(row, row)) for name, weight in grad.items()
+                                     if name not in isolated
                                      for row in np.nditer(weight, flags=["external_loop", "buffered"],
                                                           op_dtypes=["float32"], casting="unsafe",
                                                           buffersize=1024 * 1024)))
                 scale = stability.gradient_scale(norm)
                 if scale < 1:
-                    for weight in grad.values():
-                        weight *= scale
+                    for name, weight in grad.items():
+                        if name not in isolated:
+                            weight *= scale
             params = {name: weight.copy() for name, weight in model.params.items()}
             iteration += 1
             head_times[active] += 1
@@ -989,9 +1240,12 @@ def _adam(model, steps, rng, rate, epochs, batch_size, settings, stability):
             observations = _observation_params(selection) if "obs_up" in params else ()
             for name in observations:
                 obs_times[name] = obs_times.get(name, 0) + 1
+            skipped = _inactive_readouts(params, selection, settings)
             for name in params:
                 if not np.isfinite(grad[name]).all():
                     raise ValueError(f"nonfinite gradient for {name}")
+                if name in skipped:
+                    continue
                 if name == "heads":
                     updates = [(active, head_times[active, None])]
                 elif "ctx_self" in params and name.startswith("ctx_"):
@@ -1011,7 +1265,14 @@ def _adam(model, steps, rng, rate, epochs, batch_size, settings, stability):
             stability.minibatches += 1
         if stability.finish_epoch():
             break
-    return model
+    if not persist_adam:
+        return model
+    from . import jc_ppo_deep as deep
+    state = deep._adam_clocks(iteration, head_times, branch_times, obs_times)
+    for moment, arrays in (("first", first), ("second", second)):
+        state.update((f"adam_{moment}_{name}", array.astype("<f4")) for name, array in arrays.items())
+    deep._validate_adam_state(state, **model._layout())
+    return model, state
 
 
 def update(model, episodes, *, gamma=1.0, gae_lambda=0.95, clip=0.2, entropy_coef=0.01,
@@ -1020,7 +1281,11 @@ def update(model, episodes, *, gamma=1.0, gae_lambda=0.95, clip=0.2, entropy_coe
            max_grad_norm: float | None = None, value_loss_type: str | None = None,
            huber_delta: float | None = None, value_clip: float | None = None, target_kl: float | None = None,
            pbrs_mode: str | None = None, pbrs_beta: float | None = None,
-           pbrs_phase_gate: bool | None = None, phase_entropy_coefs: dict[str, float] | None = None):
+           pbrs_phase_gate: bool | None = None, phase_entropy_coefs: dict[str, float] | None = None,
+           fail_head_coef: float | None = None, cond_value_coef: float | None = None,
+           bimodal_blend_alpha: float | None = None, bimodal_detach_trunk: bool | None = None,
+           popart: bool | None = None, popart_state: PopArtState | None = None,
+           persist_adam=False, adam_state=None):
     """Run mini-batch clipped PPO from one frozen rollout model.
 
     Episodes have steps, terminal_reward, failed and deck_mode (fixed/open).
@@ -1035,8 +1300,9 @@ def update(model, episodes, *, gamma=1.0, gae_lambda=0.95, clip=0.2, entropy_coe
     Actor-only GRPO episodes contribute their supplied final-shop advantages.
     PBRS is opt-in. Phase entropy coefficients weight raw entropy in the loss.
     The report normalizes entropy over decisions with multiple legal options.
-    Adam moments are local to this rollout update and used across its epochs.
-    Returns a new frozen model and a JSON-compatible report.
+    Record raw behavior values using the current blend or PopArt state before
+    calling update. Resume PopArt with PopArtState.from_dict(report["popart"]["state"]).
+    Returns a frozen model and report, plus Room Adam state if persist_adam=True.
     """
     gamma = _unit_interval(gamma, "gamma")
     gae_lambda = _unit_interval(gae_lambda, "gae_lambda")
@@ -1051,6 +1317,18 @@ def update(model, episodes, *, gamma=1.0, gae_lambda=0.95, clip=0.2, entropy_coe
     episodes = list(episodes)
     if not episodes:
         raise ValueError("PPO needs at least one episode")
+    if persist_adam:
+        from . import jc_ppo_deep as deep
+        if getattr(model, "architecture", None) not in deep.ROOM_ARCHITECTURES:
+            raise ValueError("persistent Adam requires a Room policy")
+        if adam_state is not None:
+            deep._validate_adam_state(adam_state, **model._layout())
+    elif adam_state is not None:
+        raise ValueError("adam_state requires persist_adam=True")
+    bimodal, popart_state = _critic_options(
+        model, fail_head_coef=fail_head_coef, cond_value_coef=cond_value_coef,
+        bimodal_blend_alpha=bimodal_blend_alpha, bimodal_detach_trunk=bimodal_detach_trunk,
+        popart=popart, popart_state=popart_state)
     config = jc_pbrs.resolve_pbrs_config(pbrs_mode=pbrs_mode, pbrs_beta=pbrs_beta, pbrs_phase_gate=pbrs_phase_gate)
     phase_ent = _phase_entropy_vector(entropy_coef, phase_entropy_coefs)
     steps, forks, deck_credits, failures, openings, pbrs = _prepare(
@@ -1062,14 +1340,28 @@ def update(model, episodes, *, gamma=1.0, gae_lambda=0.95, clip=0.2, entropy_coe
     stability = _StabilityReport(options["max_grad_norm"], options["target_kl"])
     settings = dict(clip=clip, entropy_coef=entropy_coef, phase_ent=phase_ent, value_coef=value_coef,
                     **{k: options[k] for k in ("value_loss_type", "huber_delta", "value_clip")})
-    before, counts, _ = _batch(model, steps, replay=True, phase_entropy=True, **settings)
-    trained = _adam(model, steps, np.random.default_rng(seed), learning_rate, epochs, batch_size, settings, stability)
-    if replay_after:
-        after, _, _ = _batch(trained, steps, phase_entropy=True, **settings)
+    training_model, rescale = model, None
+    if bimodal is not None:
+        settings["bimodal"] = bimodal
+    if popart_state is not None:
+        training_model, adam_state, rescale = _rescale_popart(model, steps, popart_state, adam_state)
+        settings["popart_state"] = popart_state
+    before, counts, _ = _batch(training_model, steps, replay=True, phase_entropy=True, **settings)
+    adam_options = dict(persist_adam=True, adam_state=adam_state) if persist_adam else {}
+    result = _adam(training_model, steps, np.random.default_rng(seed), learning_rate, epochs, batch_size,
+                   settings, stability, **adam_options)
+    if persist_adam:
+        trained, adam_state = result
     else:
-        after = {"replayed": False}
+        trained = result
+    metrics, after = {}, {"replayed": False}
+    if replay_after or bimodal is not None or popart_state is not None:
+        metrics, _, _ = _batch(trained, steps, phase_entropy=replay_after, **settings)
+        if replay_after:
+            after = metrics
     delta = trained.params["heads"] - model.params["heads"]
-    return trained, {
+    critic_report = _critic_metrics(before, after, metrics, popart_state, rescale)
+    report = {
         "episodes": len(episodes), "failed_episodes": failures, "steps": len(steps),
         "actor_samples": dict(zip(KINDS, counts.tolist())),
         "actor_head_delta": dict(zip(KINDS, np.linalg.norm(delta, axis=1).tolist())),
@@ -1079,8 +1371,9 @@ def update(model, episodes, *, gamma=1.0, gae_lambda=0.95, clip=0.2, entropy_coe
         "fork_baseline_count": len(forks), "fork_override_count": sum(row["applied"] for row in forks),
         "fork_overrides": forks, "before": before, "after": after,
         "pbrs": pbrs, "phase_entropy": {"before": before.pop("phase_entropy"), "after": after.pop("phase_entropy", None)},
-        "advantage_stats": advantage_stats, **stability.metrics(),
+        "advantage_stats": advantage_stats, **stability.metrics(), **critic_report,
     }
+    return (trained, report, adam_state) if persist_adam else (trained, report)
 
 
 def serialize(model):

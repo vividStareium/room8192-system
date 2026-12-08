@@ -61,6 +61,7 @@ _WIDE_TOKEN = {ROOM512_ARCHITECTURE: 128, ROOM1024_ARCHITECTURE: 256, ROOM4096_A
 _ROOM_BY_TOKEN = {width: arch for arch, width in _WIDE_TOKEN.items()}
 _AUX_DIM = 8
 _AUX_NAMES = ("aux_w", "aux_b", "critic_aux_w", "critic_aux_b")
+_BIMODAL_NAMES = ("fail_w", "fail_b", "v_ok_w", "v_ok_b", "v_fail_w", "v_fail_b")
 ROOM_ARCHITECTURES = frozenset((ROOM_ARCHITECTURE, *_WIDE_TOKEN))
 ROOM_ACTION_SCHEMA = "jc-room-action/v1"
 ROOM_COMPACT_TOKEN_DIM = 32
@@ -162,12 +163,19 @@ def _aux_shapes(hidden, critic):
                 critic_aux_w=(critic, _AUX_DIM), critic_aux_b=(_AUX_DIM,))
 
 
+def _bimodal_shapes(critic_dim):
+    return {name: (critic_dim if name.endswith("_w") else 1,) for name in _BIMODAL_NAMES}
+
+
 def _shapes(architecture=ARCHITECTURE, token_dim=None, visible_dim=None, split_policy=False,
-            residual_rank=None, candidate_dim=None, critic_depth=1, has_aux=None):
+            residual_rank=None, candidate_dim=None, critic_depth=1, has_aux=None,
+            has_bimodal_critic: bool = False):
     hidden, depth, token, _ = _config(architecture, token_dim)
     has_aux = architecture == ROOM8192_ARCHITECTURE if has_aux is None else has_aux
     if has_aux and architecture not in ROOM_ARCHITECTURES:
         raise ValueError("auxiliary heads require a Room policy")
+    if has_bimodal_critic and architecture not in ROOM_ARCHITECTURES:
+        raise ValueError("bimodal critic heads require a Room policy")
     visible = _visible_width(architecture, token, visible_dim)
     if architecture in _WIDE_TOKEN:
         if (split_policy, residual_rank, candidate_dim, critic_depth) != (True, token, token, 2):
@@ -191,6 +199,8 @@ def _shapes(architecture=ARCHITECTURE, token_dim=None, visible_dim=None, split_p
             shapes[f"residual_{index}_b"] = (hidden,)
         if has_aux:
             shapes.update(_aux_shapes(hidden, token))
+        if has_bimodal_critic:
+            shapes.update(_bimodal_shapes(token))
         return shapes
     if split_policy and (architecture != ROOM_ARCHITECTURE or token not in ROOM_COMPACT_TOKEN_DIMS):
         raise ValueError("shared turn and independent critic require compact Room256")
@@ -233,10 +243,15 @@ def _shapes(architecture=ARCHITECTURE, token_dim=None, visible_dim=None, split_p
                 shapes["candidate_up"] = (candidate_dim, hidden)
             if has_aux:
                 shapes.update(_aux_shapes(hidden, shapes["value_w"][0]))
+            if has_bimodal_critic:
+                shapes.update(_bimodal_shapes(shapes["value_w"][0]))
             return shapes
+        shapes = _ROOM_LEGACY_SHAPES
         if has_aux:
-            return _ROOM_LEGACY_SHAPES | _aux_shapes(hidden, hidden)
-        return _ROOM_LEGACY_SHAPES
+            shapes = shapes | _aux_shapes(hidden, hidden)
+        if has_bimodal_critic:
+            shapes = shapes | _bimodal_shapes(hidden)
+        return shapes
     if architecture in VISIBLE_ARCHITECTURES:
         return _SHAPES_VISIBLE
     if architecture == CONTEXT_ARCHITECTURE:
@@ -247,7 +262,7 @@ def _shapes(architecture=ARCHITECTURE, token_dim=None, visible_dim=None, split_p
 
 
 def _metadata(architecture=ARCHITECTURE, token_dim=None, visible_dim=None, split_policy=False,
-              residual_rank=None, candidate_dim=None, critic_depth=1):
+              residual_rank=None, candidate_dim=None, critic_depth=1, has_bimodal_critic=False):
     hidden, depth, token, _ = _config(architecture, token_dim)
     compact = architecture == ROOM_ARCHITECTURE and token in ROOM_COMPACT_TOKEN_DIMS
     context_dim = (ROOM_QUARTER_WIDTH if residual_rank == ROOM_QUARTER_WIDTH else _ROOM_COMPACT_CONTEXT_DIM
@@ -266,6 +281,7 @@ def _metadata(architecture=ARCHITECTURE, token_dim=None, visible_dim=None, split
         **({"room_policy_layout": ROOM_FACTORED_POLICY if residual_rank is not None else ROOM_SPLIT_POLICY,
             "critic_hidden_dim": _room_critic_width(token)} if split_policy else {}),
         **({"critic_depth": critic_depth} if critic_depth == 2 else {}),
+        **({"has_bimodal_critic": True} if has_bimodal_critic else {}),
         **({"residual_rank": residual_rank} if residual_rank is not None else {}),
         **({"candidate_hidden_dim": candidate_dim} if candidate_dim is not None else {}),
         "hidden_size": hidden, "depth": depth, "token_dim": token,
@@ -277,9 +293,9 @@ def _metadata(architecture=ARCHITECTURE, token_dim=None, visible_dim=None, split
 
 
 def _metadata_bytes(architecture=ARCHITECTURE, token_dim=None, visible_dim=None, split_policy=False,
-                    residual_rank=None, candidate_dim=None, critic_depth=1):
+                    residual_rank=None, candidate_dim=None, critic_depth=1, has_bimodal_critic=False):
     return json.dumps(_metadata(architecture, token_dim, visible_dim, split_policy, residual_rank,
-                                candidate_dim, critic_depth),
+                                candidate_dim, critic_depth, has_bimodal_critic),
                       sort_keys=True, separators=(",", ":")).encode("utf-8")
 
 
@@ -408,6 +424,10 @@ class DeepModel(RoomInputEncoder):
         return "aux_w" in self.params
 
     @property
+    def has_bimodal_critic(self) -> bool:
+        return "fail_w" in self.params
+
+    @property
     def critic_depth(self):
         return 2 if "critic_residual_w" in self.params else 1
 
@@ -433,26 +453,78 @@ class DeepModel(RoomInputEncoder):
     def backward(self, params, phase, cache, score_grad, grad):
         _backward(params, phase, cache, score_grad, grad, architecture=self.architecture)
 
-    def critic_values(self, params, cache):
-        critic_hidden = cache[10][1][0]
-        return critic_hidden @ params["value_w"] + params["value_bias"][0]
+    def _critic_features(self, cache):
+        if self.split_policy:
+            return cache[10][1][0]
+        starts, sizes = cache[10]
+        hidden = cache[-1]
+        return np.stack([hidden[start:start + size].mean(axis=0) for start, size in zip(starts, sizes)])
+
+    def bimodal_critic_components(self, params, cache) -> dict:
+        if not self.has_bimodal_critic:
+            raise ValueError("model has no bimodal critic heads")
+        feat = self._critic_features(cache)
+        fail_logit = feat @ params["fail_w"] + params["fail_b"][0]
+        p_fail = np.exp(-np.logaddexp(0.0, -fail_logit))
+        v_ok = feat @ params["v_ok_w"] + params["v_ok_b"][0]
+        v_fail = feat @ params["v_fail_w"] + params["v_fail_b"][0]
+        return dict(v_old=self.critic_values(params, cache), fail_logit=fail_logit, p_fail=p_fail,
+                    v_ok=v_ok, v_fail=v_fail, v_mixture=(1.0 - p_fail) * v_ok + p_fail * v_fail)
+
+    def critic_values(self, params, cache, *, blend_alpha: float = 0.0):
+        if blend_alpha != 0.0 and self.has_bimodal_critic:
+            blend_alpha = ppo._unit_interval(blend_alpha, "blend_alpha")
+            parts = self.bimodal_critic_components(params, cache)
+            return (1.0 - blend_alpha) * parts["v_old"] + blend_alpha * parts["v_mixture"]
+        if self.split_policy:
+            critic_hidden = cache[10][1][0]
+            return critic_hidden @ params["value_w"] + params["value_bias"][0]
+        if self.has_bimodal_critic:
+            return np.array([row @ params["value_w"] + params["value_bias"][0]
+                             for row in self._critic_features(cache)])
+        hidden = cache[-1].mean(axis=0)
+        return np.array([hidden @ params["value_w"] + params["value_bias"][0]])
 
     def critic_backward(self, params, phase, cache, derivative, grad):
         _critic_backward(params, phase, cache[10][1], derivative, grad)
 
+    def bimodal_critic_backward(self, params, phase, cache, aux, blend, grad, *, detach_trunk):
+        feat = self._critic_features(cache)
+        dh = None
+        for index, prefix in enumerate(("fail", "v_ok", "v_fail")):
+            weight, bias = prefix + "_w", prefix + "_b"
+            combined = aux[index] if blend is None else aux[index] + blend[index]
+            if np.any(combined):
+                grad[weight] += combined @ feat
+                grad[bias][0] += combined.sum()
+            live = (None if detach_trunk else aux[index]) if blend is None else (
+                blend[index] if detach_trunk else combined)
+            if live is not None and np.any(live):
+                incoming = live[:, None] * params[weight]
+                dh = incoming if dh is None else dh + incoming
+        if dh is not None:
+            if self.split_policy:
+                _critic_trunk_backward(params, phase, cache[10][1], dh, grad)
+            else:
+                sizes = cache[10][1]
+                _policy_trunk_backward(params, cache, np.repeat(dh / sizes[:, None], sizes, axis=0),
+                                       grad, architecture=self.architecture)
+
     def _layout(self):
         return dict(token_dim=self.token_dim, visible_dim=self.visible_dim, split_policy=self.split_policy,
                     residual_rank=self.residual_rank, candidate_dim=self.candidate_dim, critic_depth=self.critic_depth,
-                    has_aux=self.has_aux)
+                    has_aux=self.has_aux, has_bimodal_critic=self.has_bimodal_critic)
 
     def with_params(self, params):
         return _model(params, architecture=self.architecture, **self._layout())
 
 
 def _model(params, *, architecture=ARCHITECTURE, token_dim=None, visible_dim=None,
-           split_policy=False, residual_rank=None, candidate_dim=None, critic_depth=1, has_aux=None):
+           split_policy=False, residual_rank=None, candidate_dim=None, critic_depth=1, has_aux=None,
+           has_bimodal_critic: bool = False):
     hidden, depth, token, _ = _config(architecture, token_dim)
-    shapes = _shapes(architecture, token, visible_dim, split_policy, residual_rank, candidate_dim, critic_depth, has_aux)
+    shapes = _shapes(architecture, token, visible_dim, split_policy, residual_rank, candidate_dim,
+                     critic_depth, has_aux, has_bimodal_critic)
     if not isinstance(params, Mapping) or params.keys() != shapes.keys():
         raise ValueError("unexpected deep parameter keys")
     frozen = {}
@@ -487,6 +559,29 @@ def add_aux_heads(parent, adam_state=None):
         return model
     moments = dict(adam_state)
     for name, array in aux.items():
+        for moment in ("first", "second"):
+            moments[f"adam_{moment}_{name}"] = np.zeros(array.shape, dtype="<f4")
+    return model, moments
+
+
+def add_bimodal_critic_heads(parent, adam_state=None):
+    """Install zeroed readouts while retaining the frozen weights and Adam buffers."""
+    _validate_model(parent)
+    if parent.architecture not in ROOM_ARCHITECTURES:
+        raise ValueError("bimodal critic heads require a Room policy")
+    layout = parent._layout()
+    if adam_state is not None:
+        _validate_adam_state(adam_state, **layout)
+    if parent.has_bimodal_critic:
+        return parent if adam_state is None else (parent, adam_state)
+    readouts = {name: np.zeros(shape, dtype=np.float64)
+                for name, shape in _bimodal_shapes(parent.params["value_w"].size).items()}
+    layout["has_bimodal_critic"] = True
+    model = _model(dict(parent.params) | readouts, architecture=parent.architecture, **layout)
+    if adam_state is None:
+        return model
+    moments = dict(adam_state)
+    for name, array in readouts.items():
         for moment in ("first", "second"):
             moments[f"adam_{moment}_{name}"] = np.zeros(array.shape, dtype="<f4")
     return model, moments
@@ -541,7 +636,8 @@ def compact_room_model(parent):
                   obs_query=p["obs_query"][:, visible], obs_up=p["obs_up"][visible])
     # Advanced indexing can produce Fortran-order arrays. The codec accepts C order only.
     params = {name: np.ascontiguousarray(weight) for name, weight in params.items()}
-    return _model(params, architecture=ROOM_ARCHITECTURE, token_dim=ROOM_COMPACT_TOKEN_DIM, has_aux=parent.has_aux)
+    return _model(params, architecture=ROOM_ARCHITECTURE, token_dim=ROOM_COMPACT_TOKEN_DIM, has_aux=parent.has_aux,
+                  has_bimodal_critic=parent.has_bimodal_critic)
 
 
 def split_room_policy(parent):
@@ -556,8 +652,12 @@ def split_room_policy(parent):
                   value_w=p["obs_up"] @ p["value_w"])
     if parent.has_aux:
         params["critic_aux_w"] = p["obs_up"] @ p["critic_aux_w"]
+    if parent.has_bimodal_critic:
+        for name in ("fail_w", "v_ok_w", "v_fail_w"):
+            params[name] = p["obs_up"] @ p[name]
     return _model(params, architecture=ROOM_ARCHITECTURE, token_dim=parent.token_dim,
-                  visible_dim=parent.visible_dim, split_policy=True, has_aux=parent.has_aux)
+                  visible_dim=parent.visible_dim, split_policy=True, has_aux=parent.has_aux,
+                  has_bimodal_critic=parent.has_bimodal_critic)
 
 
 def factor_room_policy(parent):
@@ -574,7 +674,7 @@ def factor_room_policy(parent):
         params[f"residual_{index}_right"] = np.ascontiguousarray(scale[:, None] * right[:ROOM_RESIDUAL_RANK])
     return _model(params, architecture=ROOM_ARCHITECTURE, token_dim=parent.token_dim,
                   visible_dim=parent.visible_dim, split_policy=True, residual_rank=ROOM_RESIDUAL_RANK,
-                  has_aux=parent.has_aux)
+                  has_aux=parent.has_aux, has_bimodal_critic=parent.has_bimodal_critic)
 
 
 def compact_room_candidates(parent):
@@ -590,7 +690,7 @@ def compact_room_candidates(parent):
                   candidate_up=np.ascontiguousarray(scale[:, None] * right[:width]))
     return _model(params, architecture=ROOM_ARCHITECTURE, token_dim=parent.token_dim,
                   visible_dim=parent.visible_dim, split_policy=True, residual_rank=parent.residual_rank,
-                  candidate_dim=width, has_aux=parent.has_aux)
+                  candidate_dim=width, has_aux=parent.has_aux, has_bimodal_critic=parent.has_bimodal_critic)
 
 
 def _expand_weight(array, shape):
@@ -610,7 +710,7 @@ def widen_room_bottlenecks(parent, adam_state=None, *, seed=0):
 
     width = ROOM_QUARTER_WIDTH
     layout = dict(token_dim=parent.token_dim, visible_dim=width, split_policy=True,
-                  residual_rank=width, candidate_dim=width, has_aux=parent.has_aux)
+                  residual_rank=width, candidate_dim=width, has_aux=parent.has_aux, has_bimodal_critic=parent.has_bimodal_critic)
     shapes = _shapes(ROOM_ARCHITECTURE, **layout)
 
     params = {name: _expand_weight(array, shapes[name]) for name, array in parent.params.items()}
@@ -645,7 +745,7 @@ def widen_room_cards_and_critic(parent, adam_state=None, *, seed=0):
 
     old_token = parent.token_dim
     layout = dict(token_dim=width, visible_dim=width, split_policy=True, residual_rank=width, candidate_dim=width,
-                  has_aux=parent.has_aux)
+                  has_aux=parent.has_aux, has_bimodal_critic=parent.has_bimodal_critic)
     shapes = _shapes(ROOM_ARCHITECTURE, **layout)
     first_pool = v3.FEATURE_DIM
     new_pool_end = first_pool + v3.POOL_COUNT * width
@@ -689,7 +789,7 @@ def deepen_room_critic(parent, adam_state=None):
         raise ValueError("expected quarter-width Room256 with one 64-wide critic layer")
 
     layout = dict(token_dim=width, visible_dim=width, split_policy=True, residual_rank=width, candidate_dim=width,
-                  has_aux=parent.has_aux)
+                  has_aux=parent.has_aux, has_bimodal_critic=parent.has_bimodal_critic)
     params = dict(parent.params, critic_residual_w=np.zeros((width, width)), critic_residual_b=np.zeros(width))
     model = _model(params, architecture=ROOM_ARCHITECTURE, **layout, critic_depth=2)
     if adam_state is None:
@@ -722,7 +822,7 @@ def _widen_room(parent, adam_state, seed, source, destination):
             (parent.token_dim, parent.visible_dim, parent.residual_rank, parent.candidate_dim) != (_WIDE_TOKEN.get(source, ROOM_QUARTER_WIDTH),) * 4):
         raise ValueError("Expected the preceding fully factored Room checkpoint")
     layout = dict(token_dim=width, visible_dim=width, split_policy=True,
-                  residual_rank=width, candidate_dim=width, critic_depth=2, has_aux=parent.has_aux)
+                  residual_rank=width, candidate_dim=width, critic_depth=2, has_aux=parent.has_aux, has_bimodal_critic=parent.has_bimodal_critic)
     shapes = _shapes(destination, **layout)
     start = v3.FEATURE_DIM
     end = start + v3.POOL_COUNT * layout["token_dim"]
@@ -1026,10 +1126,15 @@ def _critic_forward(params, phase, cards, card_indices, observations, groups, it
 
 
 def _critic_backward(params, phase, cache, derivative, grad):
-    hidden, g, items, counts, encoded, scale, card_state, first_hidden, correction = cache
+    hidden = cache[0]
     grad["value_w"] += derivative @ hidden
     grad["value_bias"][0] += derivative.sum()
     dh = derivative[:, None] * params["value_w"]
+    _critic_trunk_backward(params, phase, cache, dh, grad)
+
+
+def _critic_trunk_backward(params, phase, cache, dh, grad):
+    _, g, items, counts, encoded, scale, card_state, first_hidden, correction = cache
     if correction is not None:
         dc = dh * (1 - correction ** 2)
         grad["critic_residual_w"] += first_hidden.T @ dc
@@ -1130,6 +1235,8 @@ def _forward(params, phase, pack, *, architecture=ARCHITECTURE, decision_sizes=N
     if split_policy:
         cache += ((groups if shared_state else None, critic, action_hidden,
                    projection if candidate_up is not None else None),)
+    elif "fail_w" in params:
+        cache += (groups,)
     if architecture in VISIBLE_ARCHITECTURES:
         cache += ((phase, visible_cache),)
     if architecture in CONTEXT_ARCHITECTURES:
@@ -1141,12 +1248,15 @@ def _forward(params, phase, pack, *, architecture=ARCHITECTURE, decision_sizes=N
 
 
 def _backward(params, phase, cache, score_grad, grad, *, architecture=ARCHITECTURE):
+    grad["heads"][phase] += score_grad @ cache[-1]
+    hidden_grad = score_grad[:, None] * params["heads"][phase]
+    _policy_trunk_backward(params, cache, hidden_grad, grad, architecture=architecture)
+
+
+def _policy_trunk_backward(params, cache, hidden_grad, grad, *, architecture):
     _, depth, token, _ = _config(architecture, params["token_w"].shape[1])
     (cards, peer_weights, pool_weights, encoded, peers, interaction,
      trunk_in, first_hidden, residuals) = cache[:9]
-    hidden = cache[-1]
-    grad["heads"][phase] += score_grad @ hidden
-    hidden_grad = score_grad[:, None] * params["heads"][phase]
     shared_groups = cache[10][0] if "critic_global_w" in params else None
     # Core's critic substitutes its value weights as head 0. The forward cache
     # still identifies the actual decision branch whose representation it used.
@@ -1218,7 +1328,8 @@ def parameter_sha(model) -> str:
     """Hash canonical metadata and named C-order little-endian float64 arrays."""
     _validate_model(model)
     metadata = _metadata_bytes(model.architecture, model.token_dim, model.visible_dim,
-                               model.split_policy, model.residual_rank, model.candidate_dim, model.critic_depth)
+                               model.split_policy, model.residual_rank, model.candidate_dim, model.critic_depth,
+                               model.has_bimodal_critic)
     digest = hashlib.sha256(metadata)
     for name in sorted(model.params):
         digest.update(b"\0" + name.encode("ascii") + b"\0")
@@ -1252,10 +1363,10 @@ _ROOM_ADAM_OBSERVATIONS = tuple(sorted(_OBS_SHAPES))
 
 
 def _room_adam_layout(token_dim=None, visible_dim=None, split_policy=False, residual_rank=None,
-                      candidate_dim=None, critic_depth=1, has_aux=None):
+                      candidate_dim=None, critic_depth=1, has_aux=None, has_bimodal_critic=False):
     architecture = _ROOM_BY_TOKEN.get(token_dim, ROOM_ARCHITECTURE)
     shapes = _shapes(architecture, token_dim, visible_dim, split_policy, residual_rank, candidate_dim,
-                     critic_depth, has_aux)
+                     critic_depth, has_aux, has_bimodal_critic)
     return {
         "adam_version": ((), "|u1"),
         "adam_iteration": ((), "<i8"),
@@ -1272,10 +1383,20 @@ def _validate_adam_version(version):
         raise ValueError("unsupported Room256 Adam checkpoint version")
 
 
+def _adam_clocks(iteration, head_times, branch_times, obs_times):
+    return {
+        "adam_version": np.array(_ROOM_ADAM_VERSION, dtype="u1"),
+        "adam_iteration": np.array(iteration, dtype="<i8"),
+        "adam_head_times": head_times.astype("<i8", copy=False),
+        "adam_branch_times": np.array(branch_times, dtype="<i8"),
+        "adam_obs_times": np.array([obs_times.get(name, 0) for name in _ROOM_ADAM_OBSERVATIONS], dtype="<i8"),
+    }
+
+
 def _validate_adam_state(state, token_dim=None, visible_dim=None, split_policy=False, residual_rank=None,
-                         candidate_dim=None, critic_depth=1, has_aux=None):
+                         candidate_dim=None, critic_depth=1, has_aux=None, has_bimodal_critic=False):
     layout = _room_adam_layout(token_dim, visible_dim, split_policy, residual_rank, candidate_dim, critic_depth,
-                              has_aux)
+                              has_aux, has_bimodal_critic)
     if not isinstance(state, Mapping) or state.keys() != layout.keys():
         raise ValueError("unexpected Room256 Adam keys")
     for name, (shape, dtype) in layout.items():
@@ -1407,16 +1528,17 @@ def _inspect_stream(source, *, build, with_adam):
     length = source.tell()
     if not 22 <= length <= max(layout[3] for layout in _CONFIGS.values()):
         raise ValueError("checkpoint exceeds bounded request size or is truncated")
-    contracts = {(arch, False, None, None, None, 1, False): _shapes(arch)
+    contracts = {(arch, False, None, None, None, 1, False, False): _shapes(arch)
                  for arch in DEEP_ARCHITECTURES if arch not in ROOM_ARCHITECTURES}
     room_adam = {}
 
     def room_contract(arch, token, visible, split=False, rank=None, candidate=None, depth=1):
         for has_aux in (False, True):
-            key = (arch, split, rank, candidate, token, depth, has_aux)
-            layout = (token, visible, split, rank, candidate, depth, has_aux)
-            contracts[key] = _shapes(arch, *layout)
-            room_adam[key] = _room_adam_layout(*layout)
+            for has_bimodal in (False, True):
+                key = (arch, split, rank, candidate, token, depth, has_aux, has_bimodal)
+                layout = (token, visible, split, rank, candidate, depth, has_aux, has_bimodal)
+                contracts[key] = _shapes(arch, *layout)
+                room_adam[key] = _room_adam_layout(*layout)
 
     room_contract(ROOM_ARCHITECTURE, _CONFIGS[ROOM_ARCHITECTURE][2], None)
     room_contract(ROOM_ARCHITECTURE, ROOM_COMPACT_TOKEN_DIM, None)
@@ -1497,17 +1619,18 @@ def _inspect_stream(source, *, build, with_adam):
         # The complete parameter key set already identifies auxiliary layouts.
         # Keep canonical metadata and legacy parameter hashes byte-identical.
         has_aux = "aux_w" in member_keys
+        has_bimodal = "fail_w" in member_keys
         key = (architecture, split_policy, residual_rank, candidate_dim,
-               token_dim if architecture in ROOM_ARCHITECTURES else None, critic_depth, has_aux)
+               token_dim if architecture in ROOM_ARCHITECTURES else None, critic_depth, has_aux, has_bimodal)
         if key not in candidates:
             raise ValueError("deep checkpoint metadata mismatch")
         visible_dim = actual.get("visible_hidden_dim")
         canonical = _metadata_bytes(architecture, token_dim, visible_dim, split_policy, residual_rank, candidate_dim,
-                                    critic_depth)
+                                    critic_depth, has_bimodal)
         if json.dumps(actual, sort_keys=True, separators=(",", ":"), allow_nan=False).encode() != canonical:
             raise ValueError("deep checkpoint metadata mismatch")
         shapes = _shapes(architecture, token_dim, visible_dim, split_policy, residual_rank, candidate_dim,
-                         critic_depth, has_aux)
+                         critic_depth, has_aux, has_bimodal)
         limit = _config(architecture)[3]
         if length > limit or total > limit:
             raise ValueError("checkpoint exceeds metadata-selected architecture limit")
@@ -1515,7 +1638,7 @@ def _inspect_stream(source, *, build, with_adam):
         layout = {name: (shape, "<f8") for name, shape in shapes.items()}
         if has_adam:
             adam_layout = _room_adam_layout(token_dim, visible_dim, split_policy, residual_rank, candidate_dim,
-                                            critic_depth, has_aux)
+                                            critic_depth, has_aux, has_bimodal)
             layout.update(adam_layout)
         for name, (shape, dtype) in layout.items():
             info = archive.getinfo(name + ".npy")
@@ -1529,7 +1652,7 @@ def _inspect_stream(source, *, build, with_adam):
                     for name, (shape, dtype) in adam_layout.items()
                 }
                 _validate_adam_state(adam_state, token_dim, visible_dim, split_policy, residual_rank, candidate_dim,
-                                     critic_depth, has_aux)
+                                     critic_depth, has_aux, has_bimodal)
             else:
                 # Weights-only readers check the extension structure and
                 # version without decoding optimizer arrays.
@@ -1540,7 +1663,8 @@ def _inspect_stream(source, *, build, with_adam):
                       for name, shape in shapes.items()}
             model = _model(params, architecture=architecture, token_dim=token_dim,
                            visible_dim=visible_dim, split_policy=split_policy, residual_rank=residual_rank,
-                           candidate_dim=candidate_dim, critic_depth=critic_depth, has_aux=has_aux)
+                           candidate_dim=candidate_dim, critic_depth=critic_depth, has_aux=has_aux,
+                           has_bimodal_critic=has_bimodal)
             return (model, adam_state) if with_adam else model
         digest = hashlib.sha256(canonical)
         for name in sorted(shapes):
@@ -1778,7 +1902,8 @@ def save_model(model, path, *, adam_state=None) -> str:
                                          suffix=".tmp", delete=False) as output:
             temporary = Path(output.name)
             metadata = _metadata_bytes(model.architecture, model.token_dim, model.visible_dim,
-                                       model.split_policy, model.residual_rank, model.candidate_dim, model.critic_depth)
+                                       model.split_policy, model.residual_rank, model.candidate_dim, model.critic_depth,
+                                       model.has_bimodal_critic)
             np.savez(output, metadata=np.frombuffer(metadata, dtype=np.uint8),
                      **model.params, **(adam_state if adam_state is not None else {}))
             output.flush()

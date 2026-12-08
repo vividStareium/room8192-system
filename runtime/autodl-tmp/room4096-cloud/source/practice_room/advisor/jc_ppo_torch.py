@@ -25,6 +25,7 @@ import numpy as np
 from . import jc_ppo256 as core
 from . import jc_ppo_deep as deep
 from . import jc_cuda_budget as cuda_budget
+from .jc_popart import PopArtState
 
 
 _CONTEXT_BRANCH = core._CONTEXT_BRANCH
@@ -880,6 +881,9 @@ def _gradient_attempt(torch, params, steps, tensor, settings, depth, option_batc
                       kl_rows=None, compiler=None):
     actor_total = max(sum(len(step.prior) > 1 for step in steps), 1)
     critic_count = core._critic_count(steps)
+    bimodal = settings.get("bimodal")
+    if bimodal is not None and bimodal.cond_value_coef:
+        settings = dict(settings, critic_subset_counts=core._critic_subset_counts(steps))
     activity = [[] for _ in core.KINDS]
     finite = []
     directml = next(iter(params.values())).device.type == "privateuseone"
@@ -1071,9 +1075,56 @@ def _critic_values(torch, params, group, width, hidden, mask, sizes, value_state
     return (value_state @ params["value_w"][:, None]).squeeze(1) + params["value_bias"][0], value_state
 
 
-def _value_losses(torch, values, targets, loss_type, delta):
+def _critic_readout(params, features, prefix):
+    return (features @ params[prefix + "_w"][:, None]).squeeze(1) + params[prefix + "_b"][0]
+
+
+def _blend_critic(params, features, v_old, bimodal):
+    # The caller disables autocast/TF32 for readouts. CUDA uses FP32 features
+    # and weights here. The CPU adapter keeps the full FP64 path.
+    if bimodal is None or not bimodal.alpha:
+        return v_old
+    if features.device.type == "cuda":
+        features = features.float()
+    p_fail = _critic_readout(params, features, "fail").sigmoid()
+    v_ok = _critic_readout(params, features, "v_ok")
+    v_fail = _critic_readout(params, features, "v_fail")
+    return (1.0 - bimodal.alpha) * v_old + bimodal.alpha * ((1.0 - p_fail) * v_ok + p_fail * v_fail)
+
+
+def _bimodal_aux_loss(torch, params, features, group, targets, tensor, settings, critic_count):
+    bimodal = settings["bimodal"]
+    features = features.detach() if bimodal.detach_trunk else features
+    if features.device.type == "cuda":
+        features = features.float()
+    weights = tensor([step.critic_weight for step in group])
+    failed = tensor([step.failed for step in group]) > 0
+    supervised = weights > 0
+    loss = 0.0
+    if bimodal.fail_head_coef:
+        logits = _critic_readout(params, features, "fail")
+        signed = torch.where(failed, -logits, logits)
+        signed = torch.where(supervised, signed, 0.0)
+        errors = torch.nn.functional.softplus(signed, threshold=40.0)
+        loss = bimodal.fail_head_coef * (errors * weights).sum() / critic_count
+    if bimodal.cond_value_coef:
+        counts = settings.get("critic_subset_counts")
+        if counts is None:
+            counts = core._critic_subset_counts(group)
+        for prefix, mask, count in zip(("v_ok", "v_fail"), (~failed, failed), counts):
+            readout = _critic_readout(params, features, prefix)
+            mask = mask & supervised
+            label = torch.where(mask, targets, readout.detach())
+            errors = _value_losses(torch, readout, label, settings["value_loss_type"],
+                                   settings["huber_delta"], full_precision=True)
+            loss = loss + bimodal.cond_value_coef * errors.sum() / max(count, 1)
+    return loss
+
+
+def _value_losses(torch, values, targets, loss_type, delta, *, full_precision=False):
     if loss_type == "huber":
-        values, targets = values.float(), targets.float()
+        if not full_precision:
+            values, targets = values.float(), targets.float()
         if values.device.type != "privateuseone":
             return torch.nn.functional.huber_loss(values, targets, reduction="none", delta=delta)
         # DirectML uses the same objective through elementary operators.
@@ -1096,6 +1147,8 @@ def _group_loss(torch, params, group, width, phase, hidden, residual, tensor,
     if timing is not None:
         _record_phase(timing, "minibatch_pack_upload_host_ns", pack_start)
     values, value_state = _critic_values(torch, params, group, width, hidden, mask, sizes, value_state)
+    bimodal = settings.get("bimodal")
+    values = _blend_critic(params, value_state, values, bimodal)
     if timing is not None:
         pack_start = perf_counter_ns()
     if fixed is None:
@@ -1107,33 +1160,45 @@ def _group_loss(torch, params, group, width, phase, hidden, residual, tensor,
         _record_phase(timing, "minibatch_pack_upload_host_ns", pack_start)
     if critic_count is None:
         critic_count = core._critic_count(group) if len(group) == step_count else step_count
+    aux_targets = targets
     critic_weights = None
+    popart_state = settings.get("popart_state")
+    if popart_state is not None:
+        targets = popart_state.normalize(targets)
     if any(s.critic_weight != 1.0 for s in group):
         critic_weights = (tensor([s.critic_weight for s in group]) if fixed is None else fixed_loss[:, 4])
         # Mask supervised rows before evaluating either value objective.
         targets = torch.where(critic_weights != 0, targets, values.detach())
     value_type = settings.get("value_loss_type", "mse")
     value_clip = settings.get("value_clip")
+    full_precision = popart_state is not None or (bimodal is not None and bimodal.alpha > 0.0)
     if value_type == "mse" and value_clip is None and critic_weights is None:
         loss = settings["value_coef"] * 0.5 * ((values - targets) ** 2).sum() / critic_count
     else:
         old_values = None
         if value_clip is not None:
             old_values = (tensor([s.old_value for s in group]) if fixed is None else fixed_loss[:, 3])
+            if popart_state is not None:
+                old_values = popart_state.normalize(old_values)
+                value_clip /= popart_state.sigma
             if critic_weights is not None:
                 old_values = torch.where(critic_weights != 0, old_values, values.detach())
-        if value_type == "huber":
+        if value_type == "huber" and not full_precision:
             values, targets = values.float(), targets.float()
             if old_values is not None:
                 old_values = old_values.float()
         delta = settings.get("huber_delta", 1.0)
-        value_losses = _value_losses(torch, values, targets, value_type, delta)
+        value_losses = _value_losses(torch, values, targets, value_type, delta, full_precision=full_precision)
         if old_values is not None:
             clipped_values = old_values + (values - old_values).clamp(-value_clip, value_clip)
-            value_losses = torch.maximum(value_losses, _value_losses(torch, clipped_values, targets, value_type, delta))
+            clipped_losses = _value_losses(torch, clipped_values, targets, value_type, delta,
+                                           full_precision=full_precision)
+            value_losses = torch.maximum(value_losses, clipped_losses)
         if critic_weights is not None:
             value_losses = value_losses * critic_weights.to(value_losses.dtype)
         loss = settings["value_coef"] * value_losses.sum() / critic_count
+    if bimodal is not None and (bimodal.fail_head_coef or bimodal.cond_value_coef):
+        loss = loss + _bimodal_aux_loss(torch, params, value_state, group, aux_targets, tensor, settings, critic_count)
     if "aux_w" in params and "critic_aux_w" in params:
         if any(s.aux_target is not None for s in group):
             if fixed is None:
@@ -1266,7 +1331,7 @@ def _audit_mode(device, reused_steps):
 
 
 def _gpu_audit(torch, params, steps, tensor, depth, option_batch, fixed, budget, gemm, trunk,
-               readout, amp, padding_waste):
+               readout, amp, padding_waste, *, bimodal=None, popart_state=None):
     # Use the same forward as training. Compare only legal options.
     maxima = dict(log_probs=0.0, value=0.0, logits=0.0)
     nonfinite = 0
@@ -1280,7 +1345,10 @@ def _gpu_audit(torch, params, steps, tensor, depth, option_batch, fixed, budget,
                     residual = (states @ params["heads"][phase][:, None]).squeeze(1)
                     logits, logs, _, _ = _policy_predictions(
                         torch, group, width, residual, tensor, fixed, ids, mask, widths)
-                    values, _ = _critic_values(torch, params, group, width, states, mask, sizes, value_state)
+                    values, value_state = _critic_values(torch, params, group, width, states, mask, sizes, value_state)
+                    values = _blend_critic(params, value_state, values, bimodal)
+                    if popart_state is not None:
+                        values = popart_state.denormalize(values)
                 outputs.append((group, width, torch.cat((values[:, None], logits, logs), dim=1).flatten()))
             predictions = torch.cat([v for _, _, v in outputs]).cpu().numpy()
             offset = 0
@@ -1378,18 +1446,18 @@ def _adam_scratch_elements(params):
     return min(max(p.numel() for p in params.values()), cap * cuda_budget.MIB // weight.element_size())
 
 
-def _clip_grad_norm(torch, params, stability):
+def _clip_grad_norm(torch, params, stability, isolated=()):
     """Reduce bounded FP32 blocks, then scale the existing gradient buffers."""
     with torch.no_grad():
         squared = next(iter(params.values())).new_zeros((), dtype=torch.float32)
-        for weight in params.values():
-            if weight.grad is not None:
+        for name, weight in params.items():
+            if name not in isolated and weight.grad is not None:
                 for block in weight.grad.detach().view(-1).split(1024 * 1024):
                     squared.add_(block.float().square().sum())
         scale = stability.gradient_scale(math.sqrt(squared.item()))
         if scale < 1:
-            for weight in params.values():
-                if weight.grad is not None:
+            for name, weight in params.items():
+                if name not in isolated and weight.grad is not None:
                     weight.grad.mul_(scale)
 
 
@@ -1432,6 +1500,7 @@ def _adam(torch, params, steps, tensor, *, seed, rate, epochs, batch_size, setti
     foreach_adam = (sample.device.type != "privateuseone" and
                     os.environ.get("UMA_PPO_FOREACH_ADAM", "0").strip().lower() in ("1", "true", "on"))
     items = []
+    isolated = core._isolated_readouts(settings)
 
     def change(name, row, time):
         views = (params[name][row], params[name].grad[row], first[name][row], second[name][row])
@@ -1458,7 +1527,10 @@ def _adam(torch, params, steps, tensor, *, seed, rate, epochs, batch_size, setti
                     timing["minibatches"] -= 1
                 break
             if stability is not None and stability.max_grad_norm is not None:
-                _clip_grad_norm(torch, params, stability)
+                if isolated:
+                    _clip_grad_norm(torch, params, stability, isolated)
+                else:
+                    _clip_grad_norm(torch, params, stability)
             if timing is not None:
                 adam_start = perf_counter_ns()
             iteration += 1
@@ -1470,7 +1542,10 @@ def _adam(torch, params, steps, tensor, *, seed, rate, epochs, batch_size, setti
             for name in observations:
                 obs_times[name] = obs_times.get(name, 0) + 1
             with torch.no_grad():
+                skipped = core._inactive_readouts(params, selection, settings)
                 for name in params:
+                    if name in skipped:
+                        continue
                     if name == "heads":
                         for phase in np.flatnonzero(active):
                             change(name, int(phase), int(times[phase]))
@@ -1495,13 +1570,7 @@ def _adam(torch, params, steps, tensor, *, seed, rate, epochs, batch_size, setti
     updated_heads = times > starting_head_times
     if not persist_adam:
         return updated_heads
-    clocks = {
-        "adam_version": np.array(deep._ROOM_ADAM_VERSION, dtype="u1"),
-        "adam_iteration": np.array(iteration, dtype="<i8"),
-        "adam_head_times": times.astype("<i8", copy=False),
-        "adam_branch_times": np.array(branch_times, dtype="<i8"),
-        "adam_obs_times": np.array([obs_times.get(name, 0) for name in deep._ROOM_ADAM_OBSERVATIONS], dtype="<i8"),
-    }
+    clocks = deep._adam_clocks(iteration, times, branch_times, obs_times)
     return updated_heads, first, second, clocks
 
 
@@ -1539,11 +1608,15 @@ def update(model, episodes, *, device, gamma=1.0, gae_lambda=0.95, clip=0.2,
            max_grad_norm: float | None = None, value_loss_type: str | None = None,
            huber_delta: float | None = None, value_clip: float | None = None, target_kl: float | None = None,
            aux_coef: float | None = None, pbrs_mode: str | None = None, pbrs_beta: float | None = None,
-           pbrs_phase_gate: bool | None = None, phase_entropy_coefs: dict[str, float] | None = None):
+           pbrs_phase_gate: bool | None = None, phase_entropy_coefs: dict[str, float] | None = None,
+           fail_head_coef: float | None = None, cond_value_coef: float | None = None,
+           bimodal_blend_alpha: float | None = None, bimodal_detach_trunk: bool | None = None,
+           popart: bool | None = None, popart_state: PopArtState | None = None):
     """Return (new frozen DeepModel, core-compatible PPO report).
 
-    Room256 float32 GPU callers can opt into a third result, the updated Adam
-    state. Pass the previous state with adam_state, or omit it to start at zero.
+    Room callers can opt into a third result, the updated Adam state. Pass
+    the previous state with adam_state, or omit it to start at zero.
+    Record raw behavior values with the current blend or PopArt state.
 
     All arguments and rollout contracts have core.update semantics. Devices are
     explicit; CUDA/DirectML optimize float32 and return the original float64
@@ -1616,6 +1689,10 @@ def update(model, episodes, *, device, gamma=1.0, gae_lambda=0.95, clip=0.2,
             deep._validate_adam_state(adam_state, **model._layout())
     elif adam_state is not None:
         raise ValueError("adam_state requires persist_adam=True")
+    bimodal, popart_state = core._critic_options(
+        model, fail_head_coef=fail_head_coef, cond_value_coef=cond_value_coef,
+        bimodal_blend_alpha=bimodal_blend_alpha, bimodal_detach_trunk=bimodal_detach_trunk,
+        popart=popart, popart_state=popart_state)
     gamma = core._unit_interval(gamma, "gamma")
     gae_lambda = core._unit_interval(gae_lambda, "gae_lambda")
     clip = core._unit_interval(clip, "clip")
@@ -1657,6 +1734,12 @@ def update(model, episodes, *, device, gamma=1.0, gae_lambda=0.95, clip=0.2,
         raise ValueError("PPO action_index is outside the legal options")
     settings = dict(clip=clip, entropy_coef=entropy_coef, phase_ent=phase_ent, value_coef=value_coef,
                     **{k: options[k] for k in ("value_loss_type", "huber_delta", "value_clip")})
+    rescale = None
+    if bimodal is not None:
+        settings["bimodal"] = bimodal
+    if popart_state is not None:
+        model, adam_state, rescale = core._rescale_popart(model, steps, popart_state, adam_state)
+        settings["popart_state"] = popart_state
     if timing is not None:
         finish_phase("preparation_cpu_ns", "ppo_prepare")
     reused_steps = sum(step.collected for step in steps)
@@ -1682,8 +1765,6 @@ def update(model, episodes, *, device, gamma=1.0, gae_lambda=0.95, clip=0.2,
     resolved = _resolved(device)
     if reused_steps and resolved.dtype != "float32":
         raise ValueError("Live Room256 inputs are packed for the float32 accelerator")
-    if persist_adam and (resolved.backend not in ("dml", "cuda") or resolved.dtype != "float32"):
-        raise ValueError("persistent Room256 Adam requires a float32 GPU updater")
     compile_config = cuda_budget.resolve_compile_config()
     torch = _torch()
     with _strict_backend(torch, resolved), torch.enable_grad(), ExitStack() as resources:
@@ -1729,8 +1810,11 @@ def update(model, episodes, *, device, gamma=1.0, gae_lambda=0.95, clip=0.2,
                     _record_phase(timing, "minibatch_pack_upload_host_ns", pack_start)
             audit_call = None
             if audit_mode in ("hybrid", "gpu"):
+                critic_audit_settings = {name: settings[name] for name in ("bimodal", "popart_state")
+                                         if name in settings}
                 gpu_audit = _gpu_audit(torch, params, audit, tensor, model.depth, option_batch,
-                                       fixed, budget, gemm, _residual_trunk, readout, amp, padding_waste)
+                                       fixed, budget, gemm, _residual_trunk, readout, amp, padding_waste,
+                                       **critic_audit_settings)
                 if audit_mode == "gpu":
                     if not gpu_audit["passed"]:
                         raise ValueError(f"CUDA PPO audit drift: {gpu_audit}")
@@ -1785,6 +1869,9 @@ def update(model, episodes, *, device, gamma=1.0, gae_lambda=0.95, clip=0.2,
     # No actor update means no change to that head, including float32 upload
     # rounding. Empty failed rollouts likewise preserve every original byte.
     output["heads"][~updated_heads] = model.params["heads"][~updated_heads]
+    if resolved.dtype == "float32":
+        for name in core._inactive_readouts(output, steps, settings):
+            output[name] = model.params[name]
     if "obs_up" in output and resolved.dtype == "float32":
         observations = core._observation_params(steps)
         for name in output:
@@ -1809,12 +1896,13 @@ def update(model, episodes, *, device, gamma=1.0, gae_lambda=0.95, clip=0.2,
     trained = model.with_params(output) if steps else model
     if timing is not None:
         finish_phase("readback_export_host_ns", "readback_export")
-    if replay_after:
-        after, _, _ = core._batch(trained, steps, phase_entropy=True, **settings)
-    else:
-        # The gradient does not use this second float64 pass. Training skips it.
-        after = {"replayed": False}
+    metrics, after = {}, {"replayed": False}
+    if replay_after or bimodal is not None or popart_state is not None:
+        metrics, _, _ = core._batch(trained, steps, phase_entropy=replay_after, **settings)
+        if replay_after:
+            after = metrics
     delta = trained.params["heads"] - model.params["heads"]
+    critic_report = core._critic_metrics(before, after, metrics, popart_state, rescale)
     report = {
         "episodes": len(episodes), "failed_episodes": failures, "steps": len(steps),
         "actor_samples": dict(zip(core.KINDS, counts.tolist())),
@@ -1833,6 +1921,7 @@ def update(model, episodes, *, device, gamma=1.0, gae_lambda=0.95, clip=0.2,
         "advantage_stats": advantage_stats, **stability.metrics(),
         "value_loss_type": options["value_loss_type"], "huber_delta": options["huber_delta"],
         "value_clip": options["value_clip"], "aux_coef": resolved_aux,
+        **critic_report,
     }
     if timing is not None:
         finish_phase("cpu64_post_metrics_ns", "new_cpu64")

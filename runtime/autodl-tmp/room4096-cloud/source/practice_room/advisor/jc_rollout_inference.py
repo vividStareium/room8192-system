@@ -41,6 +41,7 @@ import numpy as np
 from . import jc_joint_v3_model as v3
 from . import jc_ppo_deep as deep
 from . import jc_cuda_budget as cuda_budget
+from .jc_popart import PopArtState, denormalize_critic_value
 from .jc_ppo_torch import _cuda_precision
 
 
@@ -125,11 +126,21 @@ class RolloutConfig:
     allow_tf32: bool = False
     max_in_flight: int = 64
     deterministic: bool = False
+    blend_alpha: float = 0.0
+    popart_state: PopArtState | None = None
 
     def __post_init__(self):
         object.__setattr__(self, "max_in_flight", min(128, max(1, self.max_in_flight)))
         if self.deterministic:
             object.__setattr__(self, "max_batch_decisions", 1)
+        if not math.isfinite(self.blend_alpha) or not 0.0 <= self.blend_alpha <= 1.0:
+            raise ValueError("rollout blend_alpha must be in [0, 1]")
+        if self.popart_state is not None:
+            if self.blend_alpha:
+                raise ValueError("PopArt cannot be combined with blend_alpha > 0")
+            if not isinstance(self.popart_state, PopArtState):
+                raise ValueError("popart_state must be a PopArtState")
+            object.__setattr__(self, "popart_state", PopArtState.from_dict(self.popart_state.to_dict()))
 
     def info(self) -> dict[str, Any]:
         source = Path(__file__).resolve()
@@ -158,6 +169,10 @@ class RolloutConfig:
             data.update(audit_episode_id=self.audit_episode_id, audit_dtype="float64")
         if self.torch_version is not None:
             data["torch_version"] = self.torch_version
+        if self.blend_alpha:
+            data["blend_alpha"] = self.blend_alpha
+        if self.popart_state is not None:
+            data["popart_state"] = self.popart_state.to_dict()
         return data
 
     def collection_device_label(self) -> str:
@@ -230,7 +245,7 @@ def _resolve_dtype(environ, device, torch):
     return _DTYPE_ALIASES[amp.mode], amp.tf32
 
 
-def resolve_config(environ=None, *, update_device: str | None = None) -> RolloutConfig:
+def resolve_config(environ=None, *, update_device: str | None = None, popart_state=None) -> RolloutConfig:
     """Resolve and strictly validate ROOM256_GPU_ROLLOUT configuration.
 
     Never falls back to CPU if CUDA rollout was requested.
@@ -248,6 +263,8 @@ def resolve_config(environ=None, *, update_device: str | None = None) -> Rollout
     limits = {
         "max_in_flight": _parse_int_env(env, ENV_MAX_IN_FLIGHT, 64, 1, 128, clamp=True),
         "deterministic": bool(_parse_int_env(env, ENV_DETERMINISTIC, 0, 0, 1)),
+        "blend_alpha": _parse_float_env(env, "UMA_PPO_BIMODAL_BLEND_ALPHA", 0.0, 0.0, 1.0),
+        "popart_state": popart_state,
     }
 
     if normalized in _DISABLED_VALUES:
@@ -656,13 +673,15 @@ class BatchedTorchEngine:
         self.has_context = self.architecture in deep.CONTEXT_ARCHITECTURES
         self.has_visible = self.architecture in deep.VISIBLE_ARCHITECTURES
         self.split_policy = "critic_global_w" in model.params
+        self.blend_alpha = config.blend_alpha if getattr(model, "has_bimodal_critic", False) else 0.0
+        self.popart_state = config.popart_state
         self.shared_phases = frozenset(deep._shared_phases(model.params)) if self.is_deep else frozenset()
         self.has_ctx_self = "ctx_self" in model.params
         self.has_critic_residual = "critic_residual_w" in model.params
         self.max_batch_options = config.max_batch_options
         self._budget = None
         # Preserve independent FP32 biases and readout weights in reduced precision.
-        readouts = {"heads", "value_w", "value_bias"}
+        readouts = {"heads", "value_w", "value_bias", *deep._BIMODAL_NAMES}
         sensitive = readouts | {name for name in model.params if "_b" in name or name.endswith("_bias")}
         if self.device.type == "cuda":
             self._budget = cuda_budget.CudaMemoryBudget(self.device, torch=self.torch)
@@ -1107,6 +1126,16 @@ class BatchedTorchEngine:
             if values_t is None:
                 val_h = self._decision_mean(opt_hidden, opt_decision_idx_t, sizes_t, batch_size)
                 values_t = (val_h * params["value_w"]).sum(dim=1) + params["value_bias"][0]
+            if self.blend_alpha:
+                critic_features = critic_h if self.split_policy else val_h
+                fail_logit = (critic_features * params["fail_w"]).sum(dim=1) + params["fail_b"][0]
+                p_fail = fail_logit.sigmoid()
+                v_ok = (critic_features * params["v_ok_w"]).sum(dim=1) + params["v_ok_b"][0]
+                v_fail = (critic_features * params["v_fail_w"]).sum(dim=1) + params["v_fail_b"][0]
+                values_t = ((1.0 - self.blend_alpha) * values_t
+                            + self.blend_alpha * ((1.0 - p_fail) * v_ok + p_fail * v_fail))
+            if self.popart_state is not None:
+                values_t = self.popart_state.denormalize(values_t)
 
             # Single device-to-host readback for the entire batch
             combined = torch.cat((residuals_t, values_t), dim=0).cpu().numpy()
@@ -1140,8 +1169,10 @@ class _CpuReferenceEngine:
     device = "cpu"
     dtype = "float64"
 
-    def __init__(self, model):
+    def __init__(self, model, config=None):
         self.model = model
+        self.blend_alpha = 0.0 if config is None else config.blend_alpha
+        self.popart_state = None if config is None else config.popart_state
         architecture = getattr(model, "architecture", "ppo256")
         self.has_context = architecture in deep.CONTEXT_ARCHITECTURES
         self.has_visible = architecture in deep.VISIBLE_ARCHITECTURES
@@ -1180,7 +1211,11 @@ class _CpuReferenceEngine:
                 if str(exc).startswith("nonfinite "):
                     raise _NumericalError(str(exc)) from exc
                 raise _RolloutContractError(str(exc)) from exc
-            if "critic_global_w" in model.params:
+            if self.popart_state is not None:
+                value = float(denormalize_critic_value(model, model.params, cache, self.popart_state)[0])
+            elif getattr(model, "has_bimodal_critic", False):
+                value = float(model.critic_values(model.params, cache, blend_alpha=self.blend_alpha)[0])
+            elif "critic_global_w" in model.params:
                 value = float(model.critic_values(model.params, cache)[0])
             else:
                 value = float(cache[-1].mean(axis=0) @ model.params["value_w"] + model.params["value_bias"][0])
@@ -1214,7 +1249,7 @@ class AuditedRolloutEngine:
         self.metrics = _precision_metrics(config.dtype)
         self._set_thresholds(config.dtype)
         self.fast = BatchedTorchEngine(model, config)
-        self.reference = _CpuReferenceEngine(model)
+        self.reference = _CpuReferenceEngine(model, config)
 
     @property
     def max_batch_options(self):
