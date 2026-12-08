@@ -3,16 +3,18 @@
 Rollout validation/GAE/fork and report semantics belong to jc_ppo256. Archived
 inputs run a complete NumPy CPU float64 replay. Live Room256 inputs reuse the
 sampled CPU64 policy outputs and retain a full replay on an audit episode.
-Only optimization runs on the requested device. No installation or CPU retry is
-performed. DirectML warnings (including operator CPU fallback) abort the update.
+CUDA can also audit live rollouts, with periodic CPU64 reference replay.
+DirectML warnings (including operator CPU fallback) abort the update.
 """
 
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
 import importlib
 from itertools import groupby
 import math
+import os
 import re
+from threading import RLock
 from time import perf_counter_ns
 import warnings
 
@@ -20,9 +22,66 @@ import numpy as np
 
 from . import jc_ppo256 as core
 from . import jc_ppo_deep as deep
+from . import jc_cuda_budget as cuda_budget
 
 
 _CONTEXT_BRANCH = core._CONTEXT_BRANCH
+_CUDA_POLICY_LOCK = RLock()
+_CUDA_AUDIT_CALLS = {}
+
+
+def _matmul(left, right):
+    return left @ right
+
+
+@contextmanager
+def _tf32(torch, enabled):
+    matmul = torch.backends.cuda.matmul
+    if hasattr(matmul, "fp32_precision"):
+        previous = matmul.fp32_precision
+        matmul.fp32_precision = "tf32" if enabled else "ieee"
+        try:
+            yield
+        finally:
+            matmul.fp32_precision = previous
+    else:
+        previous = matmul.allow_tf32
+        matmul.allow_tf32 = enabled
+        try:
+            yield
+        finally:
+            matmul.allow_tf32 = previous
+
+
+@contextmanager
+def _cuda_precision(torch, device, amp, budget):
+    if device.type != "cuda":
+        yield _matmul, nullcontext
+        return
+    with _CUDA_POLICY_LOCK, _tf32(torch, amp.tf32), torch.amp.autocast("cuda", enabled=False):
+        # Bound PyTorch allocator reservations, including allocations the peak
+        # estimate misses. Respect an existing, smaller process limit.
+        memory = budget.snapshot()
+        previous = torch.cuda.get_per_process_memory_fraction(device)
+        external = max(0, memory.total - memory.free - memory.reserved)
+        limit = min(previous, (budget.absolute - external) / memory.total)
+        budget.require_capacity(0)
+        if limit <= 0:
+            raise MemoryError("CUDA PPO has no allocator capacity")
+        if memory.reserved > limit * memory.total:
+            torch.cuda.empty_cache()
+        torch.cuda.set_per_process_memory_fraction(limit, device)
+        try:
+            dtype = {"bf16": torch.bfloat16, "fp16": torch.float16}.get(amp.mode)
+
+            def gemm(left, right):
+                with torch.amp.autocast("cuda", dtype=dtype, enabled=dtype is not None, cache_enabled=False):
+                    result = left @ right
+                return result.float()  # The caller's autocast is disabled.
+
+            yield gemm, lambda: _tf32(torch, False)
+        finally:
+            torch.cuda.set_per_process_memory_fraction(previous, device)
 
 
 def _record_phase(timing, key, start):
@@ -125,11 +184,11 @@ def device_info(resolved):
             "output_dtype": "float64", "cpu_fallback": False}
 
 
-def _first_projection(torch, params, pack, card_route):
+def _first_projection(torch, params, pack, card_route=None, *, card_idx=None, gemm=_matmul):
     features, cards, peer_weights, pool_weights, occupancy = pack
-    encoded = torch.tanh(cards @ params["token_w"] + params["token_b"])
-    peers = peer_weights @ encoded
-    interaction = torch.tanh(encoded @ params["self_w"] + peers @ params["peer_w"]
+    encoded = torch.tanh(gemm(cards, params["token_w"]) + params["token_b"])
+    peers = gemm(peer_weights, encoded)
+    interaction = torch.tanh(gemm(encoded, params["self_w"]) + gemm(peers, params["peer_w"])
                              + params["interaction_b"])
     pooled = pool_weights @ (encoded + interaction)
     pooled = pooled.reshape(len(cards), -1)
@@ -138,34 +197,40 @@ def _first_projection(torch, params, pack, card_route):
     card_width, hidden_width = pooled.shape[1] + occupancy.shape[1], weight.shape[1]
     # DirectML index_select backward needs index_add. Keep the existing dense
     # route and share the projection only when it saves more work than routing adds.
-    if (card_route is not None and params["token_w"].shape[1] in deep.ROOM_COMPACT_TOKEN_DIMS
+    if (card_idx is not None and card_count < candidate_count) or (
+            card_route is not None and params["token_w"].shape[1] in deep.ROOM_COMPACT_TOKEN_DIMS
             and (candidate_count - card_count) * card_width * hidden_width
             > candidate_count * card_count * (hidden_width - card_width)):
         candidate_w, card_w = torch.split(weight, (features.shape[1], card_width), dim=0)
-        card_projection = torch.cat((pooled, occupancy), dim=1) @ card_w
-        projection = features @ candidate_w + card_route @ card_projection
+        card_projection = gemm(torch.cat((pooled, occupancy), dim=1), card_w)
+        routed = (card_projection.index_select(0, card_idx) if card_idx is not None
+                  else card_route @ card_projection)
+        projection = gemm(features, candidate_w) + routed
     else:
-        if card_route is not None:
+        if card_idx is not None:
+            pooled, occupancy = pooled.index_select(0, card_idx), occupancy.index_select(0, card_idx)
+        elif card_route is not None:
             pooled, occupancy = card_route @ pooled, card_route @ occupancy
-        projection = torch.cat((features, pooled, occupancy), dim=1) @ weight
+        projection = gemm(torch.cat((features, pooled, occupancy), dim=1), weight)
     return projection
 
 
-def _residual_trunk(torch, params, depth, hidden):
+def _residual_trunk(torch, params, depth, hidden, gemm=_matmul):
     for index in range(1, depth):
-        projected = hidden @ params[f"residual_{index}_w"]
+        projected = gemm(hidden, params[f"residual_{index}_w"])
         right = params.get(f"residual_{index}_right")
         if right is not None:
-            projected = projected @ right
+            projected = gemm(projected, right)
         hidden = hidden + torch.tanh(projected + params[f"residual_{index}_b"])
     return hidden
 
 
-def _forward(torch, params, depth, pack, card_route=None):
-    projection = _first_projection(torch, params, pack, card_route)
+def _forward(torch, params, depth, pack, card_route=None, *, card_idx=None, gemm=_matmul,
+             trunk=_residual_trunk):
+    projection = _first_projection(torch, params, pack, card_route, card_idx=card_idx, gemm=gemm)
     if "candidate_up" in params:
-        projection = projection @ params["candidate_up"]
-    return _residual_trunk(torch, params, depth, torch.tanh(projection + params["trunk_b"]))
+        projection = gemm(projection, params["candidate_up"])
+    return trunk(torch, params, depth, torch.tanh(projection + params["trunk_b"]), gemm)
 
 
 def _share_state_projections(torch, projection, chunk, shared_phases):
@@ -228,14 +293,20 @@ def _packed_field(steps, index, tensor, timing=None):
 class _RoomInputs:
     """One typed copy of the rollout fields, reused by each shuffled epoch."""
 
-    # Keep the resident copy bounded independently of round size.
-    _DEVICE_BUDGET = 64 * 1024 * 1024
-
-    def __init__(self, torch, steps, tensor, device, dtype):
+    def __init__(self, torch, steps, tensor, device, dtype, *, cuda_cache_bytes=None):
         self.torch, self.tensor, self.device = torch, tensor, device
         self.dtype = np.dtype(dtype)
         self.rows = {id(step): i for i, step in enumerate(steps)}
-        self.remaining = self._DEVICE_BUDGET if device.type != "cpu" else 0
+        if device.type == "cuda" and cuda_cache_bytes is None:
+            cuda_cache_bytes = cuda_budget.CudaMemoryBudget(device, torch=torch).input_cache_budget_bytes()
+        self.remaining = (cuda_cache_bytes if device.type == "cuda"
+                          else 64 * 1024 ** 2 if device.type == "privateuseone" else 0)
+        self.compact = np.array([step.card_indices is not None for step in steps])
+        self.card_indices = None
+        if self.compact.any():
+            cards = [step.card_indices if step.card_indices is not None else
+                     np.arange(len(step.pack[1]), dtype=np.int64) for step in steps]
+            self.card_indices = np.concatenate(cards, dtype=np.int64)
 
         # Keep episode row tables compact. Dense old archives use the same
         # index layout, with their rows appended once instead of per epoch.
@@ -251,16 +322,17 @@ class _RoomInputs:
                     row_tables.append(items)
                     item_count += len(items)
             else:
+                if np.any(items < 0) or np.any(items >= len(step.item_table)):
+                    raise ValueError("Room256 visible item index is outside the episode table")
                 offset = table_offsets.get(id(step.item_table))
                 if offset is None:
                     offset = table_offsets[id(step.item_table)] = item_count
                     row_tables.append(step.item_table)
                     item_count += len(step.item_table)
                 item_indices.append(items + offset)
-        rows = (np.concatenate(row_tables, axis=0, dtype=self.dtype) if row_tables else
-                np.empty((0, deep._ITEM_DIM), dtype=self.dtype))
-        self.padding_item = len(rows)
-        rows = np.concatenate((rows, np.zeros((1, rows.shape[1]), dtype=self.dtype)), axis=0)
+        self.padding_item = item_count
+        row_tables.append(np.zeros((1, deep._ITEM_DIM), dtype=self.dtype))
+        rows = np.concatenate(row_tables, axis=0, dtype=self.dtype)
         self.item_rows = self._store(rows)
         self.item_offsets = self._offsets(item_indices)
         self.item_indices = np.concatenate(item_indices)
@@ -302,9 +374,22 @@ class _RoomInputs:
 
     def _take(self, data, indices):
         if isinstance(data, np.ndarray):
+            if self.device.type == "cuda":
+                # Gather directly into a pinned chunk. The pageable round
+                # buffer can be much larger than the pinned working set.
+                host = self.torch.empty((len(indices), *data.shape[1:]),
+                                        dtype=self.torch.from_numpy(data).dtype, pin_memory=True)
+                np.take(data, indices, axis=0, out=host.numpy(), mode="clip")
+                return host.to(self.device, non_blocking=True)
             return self.tensor(data[indices])
-        device_indices = self.torch.tensor(indices, dtype=self.torch.int64, device=self.device)
+        device_indices = self.device_indices(indices) if isinstance(indices, np.ndarray) else indices
         return data.index_select(0, device_indices)
+
+    def device_indices(self, indices):
+        host = self.torch.from_numpy(np.ascontiguousarray(indices, dtype=np.int64))
+        if self.device.type == "cuda":
+            return host.pin_memory().to(self.device, non_blocking=True)
+        return host.to(self.device)
 
     @staticmethod
     def _indices(offsets, ids):
@@ -320,6 +405,38 @@ class _RoomInputs:
         data, offsets = field
         return self._take(data, self._indices(offsets, ids))
 
+    def trunk_inputs(self, ids):
+        option_offsets = self.fields[0][1]
+        card_offsets = self.fields[1][1]
+        options = self._indices(option_offsets, ids)
+        cards = self._indices(card_offsets, ids)
+        selections = [options, cards, cards, cards, cards]
+        compact = None
+        if self.card_indices is not None and self.compact[ids].any():
+            counts = card_offsets[ids + 1] - card_offsets[ids]
+            widths = option_offsets[ids + 1] - option_offsets[ids]
+            compact = self.card_indices[options] + np.repeat(np.cumsum(counts) - counts, widths)
+        fields = [data for data, _ in self.fields[:5]]
+        card_idx = None
+        if self.device.type == "cuda":
+            # One transfer covers every resident field's gather and routing.
+            resident = [not isinstance(data, np.ndarray) for data in fields]
+            index_arrays = [indices for indices, used in ((options, resident[0]), (cards, any(resident[1:])))
+                            if used]
+            if compact is not None:
+                index_arrays.append(compact)
+            if index_arrays:
+                uploaded = self.device_indices(np.concatenate(index_arrays)).split(
+                    [len(indices) for indices in index_arrays])
+                index_map = {id(indices): device_idx for indices, device_idx in zip(index_arrays, uploaded)}
+                selections = [indices if isinstance(data, np.ndarray) else index_map[id(indices)]
+                              for data, indices in zip(fields, selections)]
+                if compact is not None:
+                    card_idx = index_map[id(compact)]
+        elif compact is not None and self.device.type != "privateuseone":
+            card_idx = self.device_indices(compact)
+        return tuple(self._take(data, index) for data, index in zip(fields, selections)), compact, card_idx
+
     def items(self, ids, *, pad_to=0):
         indices = self.item_indices[self._indices(self.item_offsets, ids)]
         if pad_to:
@@ -330,7 +447,7 @@ class _RoomInputs:
         return self._take(self.item_rows, indices)
 
 
-def _visible_contexts(torch, params, group, tensor, timing=None, *, fixed=None, ids=None):
+def _visible_contexts(torch, params, group, tensor, timing=None, *, fixed=None, ids=None, gemm=_matmul):
     # Each decision supplies one global row and zero or more item rows. The
     # counts stay on CPU; only the pooled context broadcasts to candidates.
     if fixed is None:
@@ -348,7 +465,7 @@ def _visible_contexts(torch, params, group, tensor, timing=None, *, fixed=None, 
     global_weight = params["obs_global_w"]
     if has_critic:
         global_weight = torch.cat((global_weight, params["critic_global_w"]), dim=1)
-    context = globals_ @ global_weight
+    context = gemm(globals_, global_weight)
     if any(counts):
         same_size = all(n == counts[0] for n in counts)
         pad_to = 0
@@ -369,7 +486,7 @@ def _visible_contexts(torch, params, group, tensor, timing=None, *, fixed=None, 
         item_weight = params["obs_item_w"]
         if has_critic:
             item_weight = torch.cat((item_weight, params["critic_item_w"]), dim=1)
-        encoded = torch.tanh(items @ item_weight)
+        encoded = torch.tanh(gemm(items, item_weight))
         if same_size:
             pooled = encoded.reshape(len(group), counts[0], -1).sum(dim=1) / math.sqrt(counts[0])
         elif pad_to:
@@ -397,47 +514,81 @@ def _visible_contexts(torch, params, group, tensor, timing=None, *, fixed=None, 
     return context, None
 
 
-def _visible_hidden(torch, params, hidden, context, width):
-    query = (hidden @ params["obs_query"]).reshape(len(context), width, -1)
+def _visible_hidden(torch, params, hidden, context, width, gemm=_matmul):
+    query = gemm(hidden, params["obs_query"]).reshape(len(context), width, -1)
     branch = torch.tanh(query + context[:, None, :]).reshape(len(hidden), -1)
-    return hidden + branch @ params["obs_up"]
+    return hidden + gemm(branch, params["obs_up"])
 
 
-def _candidate_mean(rows, mask, sizes):
+def _candidate_mean(torch, rows, mask, sizes):
     if mask is None:
         return rows.mean(dim=1)
-    return (rows * mask[:, :, None]).sum(dim=1) / sizes[:, None]
+    return torch.where(mask[:, :, None] != 0, rows, 0.0).sum(dim=1) / sizes[:, None]
 
 
-def _context_hidden(torch, params, hidden, side, branch, decisions, width, *, mask=None, sizes=None):
+def _context_hidden(torch, params, hidden, side, branch, decisions, width, *, mask=None, sizes=None,
+                    gemm=_matmul):
     if "ctx_self" in params:
-        encoded = torch.tanh(hidden @ params["ctx_down"][branch] + side @ params["ctx_side"][branch]
+        encoded = torch.tanh(gemm(hidden, params["ctx_down"][branch]) + gemm(side, params["ctx_side"][branch])
                              + params["ctx_b1"][branch])
-        mean = _candidate_mean(encoded.reshape(decisions, width, -1), mask, sizes)
-        peers = mean @ params["ctx_peer"][branch]
-        own = (encoded @ params["ctx_self"][branch]).reshape(decisions, width, -1)
+        mean = _candidate_mean(torch, encoded.reshape(decisions, width, -1), mask, sizes)
+        peers = gemm(mean, params["ctx_peer"][branch])
+        own = gemm(encoded, params["ctx_self"][branch]).reshape(decisions, width, -1)
         fused = torch.tanh(own + peers[:, None, :] + params["ctx_b2"][branch])
-        return hidden + fused.reshape_as(encoded) @ params["ctx_up"][branch]
-    encoded = torch.tanh(hidden @ params["ctx_down"] + side @ params["ctx_side"])
+        return hidden + gemm(fused.reshape_as(encoded), params["ctx_up"][branch])
+    encoded = torch.tanh(gemm(hidden, params["ctx_down"]) + gemm(side, params["ctx_side"]))
     candidates = encoded.reshape(decisions, width, -1)
-    peers = _candidate_mean(candidates, mask, sizes) @ params["ctx_peer"]
+    peers = gemm(_candidate_mean(torch, candidates, mask, sizes), params["ctx_peer"])
     fused = torch.tanh(candidates + peers[:, None, :]).reshape_as(encoded)
-    return hidden + fused @ params["ctx_up"][branch]
+    return hidden + gemm(fused, params["ctx_up"][branch])
 
 
-def _loss_groups(chunk, batched):
+def _loss_groups(chunk, batched, option_cap=None, padding_waste=0.35, *, directml=False):
     if not batched:
         for phase, width, group in chunk:
             yield phase, width, ((width, group),)
         return
-    # A forced decision stays separate from the actor loss. Chunk boundaries and
-    # shuffled minibatch membership still count only real candidates.
-    def bucket(row):
-        return row[0], (row[1] - 1).bit_length()
+    if directml:
+        def bucket(row):
+            return row[0], (row[1] - 1).bit_length()
 
-    for (phase, band), rows in groupby(chunk, key=bucket):
-        groups = tuple((width, group) for _, width, group in rows)
-        yield phase, groups[0][0] if len(groups) == 1 else 1 << band, groups
+        for (phase, band), rows in groupby(chunk, key=bucket):
+            groups = tuple((width, group) for _, width, group in rows)
+            yield phase, groups[0][0] if len(groups) == 1 else 1 << band, groups
+        return
+    # Process adjacent widths in order and isolate forced decisions.
+    for (phase, _), rows in groupby(chunk, key=lambda row: (row[0], row[1] == 1)):
+        groups = []
+        decisions = valid = width = 0
+        for _, actual, group in rows:
+            padded = actual * (decisions + len(group))
+            real = valid + actual * len(group)
+            if groups and ((padded - real) / padded > padding_waste
+                           or (option_cap is not None and padded > option_cap)):
+                yield phase, width, tuple(groups)
+                groups = []
+                decisions = valid = 0
+            groups.append((actual, group))
+            decisions += len(group)
+            valid += actual * len(group)
+            width = actual
+        yield phase, width, tuple(groups)
+
+
+def _microbatches(steps, option_cap, batched, padding_waste, directml):
+    for chunk in _groups(steps, option_cap):
+        groups = _loss_groups(chunk, batched, option_cap, padding_waste, directml=directml)
+        packed, losses, padded_rows = [], [], 0
+        for phase, width, buckets in groups:
+            rows = width * sum(len(group) for _, group in buckets)
+            if packed and option_cap is not None and not directml and padded_rows + rows > option_cap:
+                yield packed, losses
+                packed, losses, padded_rows = [], [], 0
+            packed.extend((phase, actual, group) for actual, group in buckets)
+            losses.append((phase, width, buckets))
+            padded_rows += rows
+        if packed:
+            yield packed, losses
 
 
 def _padded_candidates(torch, rows, widths, width):
@@ -456,138 +607,229 @@ def _padded_candidates(torch, rows, widths, width):
     return torch.cat(blocks, dim=0)
 
 
-def _gradients(torch, params, steps, tensor, settings, depth, option_batch, timing=None, *, fixed=None):
-    """Autograd loss, with one device-to-host activity/finite check per minibatch."""
-    for weight in params.values():
-        weight.grad = None
-    actor_total = max(sum(len(step.prior) > 1 for step in steps), 1)
-    activity = [[] for _ in core.KINDS]
-    finite = []
-    if timing is not None:
-        timing["minibatches"] += 1
-    batched_loss = fixed is not None and fixed.device.type == "privateuseone"
+def _chunk_predictions(torch, params, chunk, loss_groups, tensor, depth, timing, fixed, gemm, trunk):
     split_policy = "critic_global_w" in params
     shared_phases = deep._shared_phases(params)
     candidate_up = params.get("candidate_up")
     critic_residual = params.get("critic_residual_w")
-    # Room8192 activation working set on 12 GiB CUDA adapters. Preserve the
-    # PPO minibatch and accumulate every subset before the same Adam step.
-    working_options = option_batch
-    if (fixed is not None and fixed.device.type == "cuda"
-            and params["trunk_b"].numel() >= 8192
-            and torch.cuda.get_device_properties(fixed.device).total_memory <= 13 * 1024**3
-            and option_batch is not None):
-        largest_decision = max(len(step.prior) for step in steps)
-        working_options = min(option_batch, max(128, largest_decision))
-    for chunk in _groups(steps, working_options):
-        if timing is not None:
-            forward_start = perf_counter_ns()
-        all_steps = [step for _, _, group in chunk for step in group]
-        card_route = None
-        if fixed is None:
-            pack = tuple(_packed_field(all_steps, i, tensor) for i in range(5))
-        else:
-            ids = fixed.ids(all_steps)
-            pack = tuple(fixed.gather(field, ids) for field in fixed.fields[:5])
-            compact = core._joined_card_indices(all_steps)
-            if compact is not None:
-                route = np.zeros((len(compact), len(pack[1])), dtype=fixed.dtype)
-                route[np.arange(len(compact)), compact] = 1
-                card_route = tensor(route)
-        if timing is not None:
-            _record_phase(timing, "minibatch_pack_upload_host_ns", forward_start)
-        if split_policy:
-            projection = _first_projection(torch, params, pack, card_route)
-            shared_projection = _share_state_projections(torch, projection, chunk, shared_phases)
+    if timing is not None:
+        forward_start = perf_counter_ns()
+    all_steps = [step for _, _, group in chunk for step in group]
+    card_route = card_idx = None
+    if fixed is None:
+        pack = tuple(_packed_field(all_steps, i, tensor) for i in range(5))
+    else:
+        ids = fixed.ids(all_steps)
+        pack, compact, card_idx = fixed.trunk_inputs(ids)
+        if compact is not None and card_idx is None:
+            route = np.zeros((len(compact), len(pack[1])), dtype=fixed.dtype)
+            route[np.arange(len(compact)), compact] = 1
+            card_route = tensor(route)
+    if timing is not None:
+        _record_phase(timing, "minibatch_pack_upload_host_ns", forward_start)
+    if split_policy:
+        projection = _first_projection(torch, params, pack, card_route, card_idx=card_idx, gemm=gemm)
+        shared_projection = _share_state_projections(torch, projection, chunk, shared_phases)
+        if candidate_up is not None:
+            shared_projection = gemm(shared_projection, candidate_up)
+        first_hidden = torch.tanh(shared_projection + params["trunk_b"])
+        hidden = trunk(torch, params, depth, first_hidden, gemm)
+        critic_cards = pack[1].mean(dim=1)
+        if card_idx is not None:
+            critic_cards = critic_cards.index_select(0, card_idx)
+        elif card_route is not None:
+            critic_cards = card_route @ critic_cards
+    else:
+        hidden = _forward(torch, params, depth, pack, card_route, card_idx=card_idx, gemm=gemm, trunk=trunk)
+    # One side-input transfer per chunk, containing only rows that use it.
+    side = None
+    if "ctx_up" in params:
+        specialized = [step for phase, _, group in chunk if phase in _CONTEXT_BRANCH
+                       for step in group]
+        if specialized:
+            if fixed is None:
+                side = _packed_field(specialized, 5, tensor, timing)
+            else:
+                pack_start = perf_counter_ns() if timing is not None else 0
+                side = fixed.gather(fixed.fields[5], fixed.ids(specialized))
+                if timing is not None:
+                    _record_phase(timing, "minibatch_pack_upload_host_ns", pack_start)
+    offset = state_offset = side_offset = 0
+    for phase, width, groups in loss_groups:
+        widths = tuple((actual, len(bucket)) for actual, bucket in groups)
+        rows = sum(actual * count for actual, count in widths)
+        group = groups[0][1] if len(groups) == 1 else [
+            step for _, bucket in groups for step in bucket]
+        shared_state = phase in shared_phases
+        state_count = len(group) if shared_state else rows
+        states = hidden[state_offset:state_offset + state_count]
+        if not shared_state:
+            states = _padded_candidates(torch, states, widths, width)
+        ids = None if fixed is None else fixed.ids(group)
+        mask = sizes = None
+        if len(groups) > 1:
+            lengths = np.repeat([actual for actual, _ in widths], [count for _, count in widths])
+            mask = tensor(np.arange(width) < lengths[:, None])
+            sizes = tensor(lengths)
+        critic_context = None
+        if "obs_up" in params and phase != core._DECK_PHASE:
+            visible_context, critic_context = _visible_contexts(
+                torch, params, group, tensor, timing, fixed=fixed, ids=ids, gemm=gemm)
+            states = _visible_hidden(torch, params, states, visible_context, 1 if shared_state else width, gemm)
+        if shared_state:
+            correction = states - first_hidden[state_offset:state_offset + state_count]
+            actions = _padded_candidates(torch, projection[offset:offset + rows], widths, width)
             if candidate_up is not None:
-                shared_projection = shared_projection @ candidate_up
-            first_hidden = torch.tanh(shared_projection + params["trunk_b"])
-            hidden = _residual_trunk(torch, params, depth, first_hidden)
-            critic_cards = pack[1].mean(dim=1)
-            if card_route is not None:
-                critic_cards = card_route @ critic_cards
-        else:
-            hidden = _forward(torch, params, depth, pack, card_route)
-        # One side-input transfer per chunk, containing only rows that use it.
-        side = None
-        if "ctx_up" in params:
-            specialized = [step for phase, _, group in chunk if phase in _CONTEXT_BRANCH
-                           for step in group]
-            if specialized:
-                if fixed is None:
-                    side = _packed_field(specialized, 5, tensor, timing)
-                else:
-                    pack_start = perf_counter_ns() if timing is not None else 0
-                    side = fixed.gather(fixed.fields[5], fixed.ids(specialized))
-                    if timing is not None:
-                        _record_phase(timing, "minibatch_pack_upload_host_ns", pack_start)
-        loss = None
-        offset = state_offset = side_offset = 0
-        loss_groups = tuple(_loss_groups(chunk, batched_loss))
-        for phase, width, groups in loss_groups:
-            widths = tuple((actual, len(bucket)) for actual, bucket in groups)
-            rows = sum(actual * count for actual, count in widths)
-            group = groups[0][1] if len(groups) == 1 else [
-                step for _, bucket in groups for step in bucket]
-            shared_state = phase in shared_phases
-            state_count = len(group) if shared_state else rows
-            states = hidden[state_offset:state_offset + state_count]
-            if not shared_state:
-                states = _padded_candidates(torch, states, widths, width)
-            ids = None if fixed is None else fixed.ids(group)
-            mask = sizes = None
-            if len(groups) > 1:
-                lengths = np.repeat([actual for actual, _ in widths], [count for _, count in widths])
-                mask = tensor(np.arange(width) < lengths[:, None])
-                sizes = tensor(lengths)
-            critic_context = None
-            if "obs_up" in params and phase != core._DECK_PHASE:
-                visible_context, critic_context = _visible_contexts(
-                    torch, params, group, tensor, timing, fixed=fixed, ids=ids)
-                states = _visible_hidden(torch, params, states, visible_context, 1 if shared_state else width)
-            if shared_state:
-                correction = states - first_hidden[state_offset:state_offset + state_count]
-                actions = _padded_candidates(torch, projection[offset:offset + rows], widths, width)
-                if candidate_up is not None:
-                    actions = actions @ candidate_up
-                actions = (actions + params["trunk_b"]).reshape(len(group), width, -1)
-                states = torch.tanh(actions + correction[:, None, :]).reshape(len(group) * width, -1)
-            value_state = None
-            if split_policy:
-                cards = _padded_candidates(torch, critic_cards[offset:offset + rows], widths, width)
-                cards = _candidate_mean(cards.reshape(len(group), width, -1), mask, sizes)
-                critic_input = cards @ params["critic_card_w"] + params["critic_phase_b"][phase]
-                if critic_context is not None:
-                    critic_input = critic_input + critic_context
-                value_state = torch.tanh(critic_input)
-                if critic_residual is not None:
-                    value_state = value_state + torch.tanh(value_state @ critic_residual + params["critic_residual_b"])
-            if side is not None and phase in _CONTEXT_BRANCH:
-                side_rows = _padded_candidates(torch, side[side_offset:side_offset + rows], widths, width)
-                states = _context_hidden(torch, params, states, side_rows, _CONTEXT_BRANCH[phase],
-                                         len(group), width, mask=mask, sizes=sizes)
-                side_offset += rows
+                actions = gemm(actions, candidate_up)
+            actions = (actions + params["trunk_b"]).reshape(len(group), width, -1)
+            states = torch.tanh(actions + correction[:, None, :]).reshape(len(group) * width, -1)
+        value_state = None
+        if split_policy:
+            cards = _padded_candidates(torch, critic_cards[offset:offset + rows], widths, width)
+            cards = _candidate_mean(torch, cards.reshape(len(group), width, -1), mask, sizes)
+            critic_input = gemm(cards, params["critic_card_w"]) + params["critic_phase_b"][phase]
+            if critic_context is not None:
+                critic_input = critic_input + critic_context
+            value_state = torch.tanh(critic_input)
+            if critic_residual is not None:
+                value_state = value_state + torch.tanh(
+                    gemm(value_state, critic_residual) + params["critic_residual_b"])
+        if side is not None and phase in _CONTEXT_BRANCH:
+            side_rows = _padded_candidates(torch, side[side_offset:side_offset + rows], widths, width)
+            states = _context_hidden(torch, params, states, side_rows, _CONTEXT_BRANCH[phase],
+                                     len(group), width, mask=mask, sizes=sizes, gemm=gemm)
+            side_offset += rows
+        yield phase, width, group, states, ids, mask, sizes, value_state, widths
+        offset += rows
+        state_offset += state_count
+
+
+def _chunk_loss(torch, params, chunk, loss_groups, tensor, settings, depth, timing, fixed, gemm,
+                trunk, readout, step_count, actor_total, activity, ratios, loss_parts):
+    loss = None
+    for phase, width, group, states, ids, mask, sizes, value_state, widths in _chunk_predictions(
+            torch, params, chunk, loss_groups, tensor, depth, timing, fixed, gemm, trunk):
+        with readout():
             # DML supports matrix-matrix multiplication; avoid addmv.
             residual = (states @ params["heads"][phase][:, None]).squeeze(1)
             part = _group_loss(torch, params, group, width, phase, states, residual,
-                               tensor, settings, len(steps), actor_total, activity, timing,
-                               fixed=fixed, ids=ids, mask=mask, sizes=sizes, value_state=value_state)
-            loss = part if loss is None else loss + part
-            offset += rows
-            state_offset += state_count
+                               tensor, settings, step_count, actor_total, activity, timing,
+                               fixed=fixed, ids=ids, mask=mask, sizes=sizes, value_state=value_state,
+                               widths=widths, ratios=ratios)
+        loss = part if loss is None else loss + part
+    if loss_parts is not None:
+        loss_parts.append(loss.detach())
+    return loss
+
+
+def _gradient_attempt(torch, params, steps, tensor, settings, depth, option_batch, timing, fixed,
+                      gemm, trunk, readout, batched_loss, padding_waste, ratios, scaler, loss_parts):
+    actor_total = max(sum(len(step.prior) > 1 for step in steps), 1)
+    activity = [[] for _ in core.KINDS]
+    finite = []
+    directml = next(iter(params.values())).device.type == "privateuseone"
+    for chunk, loss_groups in _microbatches(steps, option_batch, batched_loss, padding_waste, directml):
+        forward_start = perf_counter_ns() if timing is not None else 0
+        loss = _chunk_loss(torch, params, chunk, loss_groups, tensor, settings, depth, timing, fixed,
+                           gemm, trunk, readout, len(steps), actor_total, activity, ratios, loss_parts)
         finite.append(torch.isfinite(loss.detach()).to(dtype=loss.dtype))
         if timing is not None:
             backward_start = _record_phase(timing, "forward_loss_host_ns", forward_start)
-        loss.backward()
+        # Backprop uses saved AMP operands for wide GEMMs. Keep FP32 readout
+        # derivatives on IEEE math as well.
+        with readout():
+            (loss if scaler is None else scaler.scale(loss)).backward()
+        del loss
         if timing is not None:
             _record_phase(timing, "backward_host_ns", backward_start)
             timing["candidate_chunks"] += 1
             timing["candidate_groups"] += len(loss_groups)
-            timing["candidate_rows"] += offset
-    for name, weight in params.items():
+            timing["candidate_rows"] += sum(width * len(group) for _, width, group in chunk)
+    return activity, finite
+
+
+def _option_budget(budget, params, steps, depth, option_batch, extra_bytes):
+    hidden = params["trunk_b"].numel()
+    token = params["token_w"].shape[1]
+    card_tokens = max(step.pack[1].shape[1] for step in steps)
+    card_factor = 12 * card_tokens * token / hidden
+    item_factor = 0
+    if "obs_item_w" in params:
+        item_width = params["obs_item_w"].shape[1]
+        item_width += params["critic_item_w"].shape[1] if "critic_item_w" in params else 0
+        item_factor = max(4 * len(step.pack[7]) * item_width / hidden / len(step.prior) for step in steps)
+    return budget.admit_option_budget(
+        min(option_batch or budget.default_options, sum(len(step.prior) for step in steps)),
+        max(len(step.prior) for step in steps), hidden_size=hidden, decision_rows=len(steps),
+        dtype_bytes=4, width_factor=12 + 8 * depth + card_factor + item_factor, extra_bytes=extra_bytes)
+
+
+def _gradients(torch, params, steps, tensor, settings, depth, option_batch, timing=None, *,
+               fixed=None, budget=None, extra_bytes=0, gemm=_matmul, trunk=_residual_trunk,
+               readout=nullcontext, batched_loss=None, padding_waste=0.35, ratio_report=None,
+               scaler=None, loss_parts=None):
+    """Accumulate the entire logical minibatch before advancing any Adam clock."""
+    device = next(iter(params.values())).device
+    if batched_loss is None:
+        batched_loss = (device.type == "cuda" or (fixed is not None and device.type == "privateuseone")
+                        or os.environ.get("UMA_PPO_BATCHED_LOSS") == "1")
+    for weight in params.values():
+        weight.grad = None
+    working_options = option_batch
+    if budget is not None:
+        working_options = _option_budget(budget, params, steps, depth, option_batch, extra_bytes)
+    while True:
+        ratios = [] if ratio_report is not None else None
+        attempt_losses = [] if loss_parts is not None else None
+        attempt_timing = timing.copy() if timing is not None else None
+        try:
+            activity, finite = _gradient_attempt(
+                torch, params, steps, tensor, settings, depth, working_options, attempt_timing, fixed,
+                gemm, trunk, readout, batched_loss, padding_waste, ratios, scaler, attempt_losses)
+        except torch.OutOfMemoryError:
+            if budget is None:
+                raise
+            smaller = budget.shrink_on_oom(working_options, max(len(step.prior) for step in steps))
+            if smaller == working_options:
+                raise
+        else:
+            if ratio_report is not None:
+                ratio_report.update(_ratio_metrics(torch, ratios))
+            active, finite_gradients = _gradient_flags(torch, params, tensor, activity, finite, attempt_timing, scaler)
+            if finite_gradients:
+                break
+            if scaler is None or scaler.get_scale() <= 1:
+                raise ValueError("nonfinite Torch PPO gradient")
+            scaler.update(new_scale=max(1, scaler.get_scale() * scaler.get_backoff_factor()))
+            smaller = working_options
+        # The failed attempt's traceback and graph have left scope.
+        for weight in params.values():
+            weight.grad = None
+        del ratios, attempt_losses
+        if budget is not None:
+            torch.cuda.empty_cache()
+        working_options = smaller
+    if scaler is not None:
+        # Custom Adam consumes the unscaled gradients directly.
+        scaler.update(new_scale=scaler.get_scale())
+    if timing is not None:
+        timing.update(attempt_timing)
+        timing["minibatches"] += 1
+    if loss_parts is not None:
+        loss_parts.extend(attempt_losses)
+    return active
+
+
+def _gradient_flags(torch, params, tensor, activity, finite, timing, scaler):
+    loss_count = len(finite)
+    scale = scaler.get_scale() if scaler is not None else None
+    for weight in params.values():
         if weight.grad is None:
             weight.grad = torch.zeros_like(weight)
-        finite.append(torch.isfinite(weight.grad).all().to(dtype=weight.dtype))
+        elif scale is not None:
+            weight.grad.div_(scale)
+        for block in weight.grad.view(-1).split(4 * 1024 ** 2):
+            finite.append(torch.isfinite(block).all().to(dtype=weight.dtype))
     zero = tensor(0.0)
     flags = [sum(rows, zero) for rows in activity]
     if timing is not None:
@@ -595,45 +837,60 @@ def _gradients(torch, params, steps, tensor, settings, depth, option_batch, timi
     check = torch.stack(flags + finite).detach().cpu().numpy()
     if timing is not None:
         _record_phase(timing, "finite_activity_sync_host_ns", sync_start)
-    if not np.all(check[len(core.KINDS):] == 1):
-        raise ValueError("nonfinite Torch PPO loss or gradient")
-    return check[:len(core.KINDS)] > 0
+    split = len(core.KINDS) + loss_count
+    if not np.all(check[len(core.KINDS):split] == 1):
+        raise ValueError("nonfinite Torch PPO loss")
+    return check[:len(core.KINDS)] > 0, bool(np.all(check[split:] == 1))
+
+
+def _policy_predictions(torch, group, width, residual, tensor, fixed, ids, mask, widths):
+    logits = residual.reshape(len(group), width)
+    if fixed is None:
+        prior = tensor(np.concatenate([s.prior for s in group]))[:, None]
+        prior = _padded_candidates(torch, prior, widths, width).reshape(len(group), width)
+        policy_rows = None
+    else:
+        policy_rows = _padded_candidates(
+            torch, fixed.gather(fixed.policy, ids), widths, width).reshape(len(group), width, 2)
+        prior = policy_rows[:, :, 0]
+    logits = logits + prior
+    valid = None if mask is None else mask != 0
+    if valid is not None:
+        logits = torch.where(valid, logits, torch.full_like(logits, -1e30))
+        # Exclude invalid slots even if a legal score is smaller than the
+        # archived sentinel. Keep the sentinel on returned logits and logs.
+        normalized_logits = torch.where(valid, logits, torch.full_like(logits, -math.inf))
+    else:
+        normalized_logits = logits
+    if logits.device.type == "privateuseone":
+        # DirectML does not require a fused log-softmax backward operator.
+        shifted = normalized_logits - normalized_logits.detach().max(dim=1, keepdim=True).values
+        log_probs = shifted - shifted.exp().sum(dim=1, keepdim=True).log()
+    else:
+        log_probs = torch.nn.functional.log_softmax(normalized_logits, dim=1)
+    if valid is not None:
+        log_probs = torch.where(valid, log_probs, logits)
+    return logits, log_probs, policy_rows, valid
+
+
+def _critic_values(torch, params, group, width, hidden, mask, sizes, value_state):
+    if value_state is None:
+        value_state = _candidate_mean(torch, hidden.reshape(len(group), width, -1), mask, sizes)
+    return (value_state @ params["value_w"][:, None]).squeeze(1) + params["value_bias"][0], value_state
 
 
 def _group_loss(torch, params, group, width, phase, hidden, residual, tensor,
                 settings, step_count, actor_total, activity, timing=None, *, fixed=None, ids=None,
-                mask=None, sizes=None, value_state=None):
-    logits = residual.reshape(len(group), width)
+                mask=None, sizes=None, value_state=None, widths=None, ratios=None):
+    if widths is None:
+        widths = ((width, len(group)),)
     if timing is not None:
         pack_start = perf_counter_ns()
-    valid = None
-    if mask is not None:
-        policy = np.zeros((len(group), width, 2), dtype=fixed.dtype)
-        for row, step in enumerate(group):
-            policy[row, :len(step.prior), 0] = step.prior
-            policy[row, step.selected, 1] = 1
-        policy_rows = tensor(policy)
-        prior = policy_rows[:, :, 0]
-        valid = mask != 0
-    elif fixed is None:
-        prior = tensor(np.stack([s.prior for s in group]))
-    else:
-        policy_rows = fixed.gather(fixed.policy, ids).reshape(len(group), width, 2)
-        prior = policy_rows[:, :, 0]
+    logits, log_probs, policy_rows, valid = _policy_predictions(
+        torch, group, width, residual, tensor, fixed, ids, mask, widths)
     if timing is not None:
         _record_phase(timing, "minibatch_pack_upload_host_ns", pack_start)
-    logits = logits + prior
-    if valid is not None:
-        logits = torch.where(valid, logits, torch.full_like(logits, -1e30))
-    del prior
-    # Elementary operators avoid fused log_softmax/gather backward coverage
-    # requirements on DirectML. The detached shift has zero net derivative.
-    shifted = logits - logits.detach().max(dim=1, keepdim=True).values
-    log_probs = shifted - shifted.exp().sum(dim=1, keepdim=True).log()
-    if value_state is None:
-        value_state = _candidate_mean(hidden.reshape(len(group), width, -1), mask, sizes)
-    values = (value_state @ params["value_w"][:, None]).squeeze(1)
-    values = values + params["value_bias"][0]
+    values, value_state = _critic_values(torch, params, group, width, hidden, mask, sizes, value_state)
     if timing is not None:
         pack_start = perf_counter_ns()
     if fixed is None:
@@ -655,12 +912,12 @@ def _group_loss(torch, params, group, width, phase, hidden, residual, tensor,
                 aux_y = tensor(np.stack([row if row is not None else np.zeros(aux_dim) for row in aux_rows]))
             else:
                 aux_mask, aux_y = fixed_loss[:, 3:4], fixed_loss[:, 4:]
-            actor_state = _candidate_mean(hidden.reshape(len(group), width, -1), mask, sizes)
+            actor_state = _candidate_mean(torch, hidden.reshape(len(group), width, -1), mask, sizes)
             actor_aux_err = (actor_state @ params["aux_w"] + params["aux_b"] - aux_y) * aux_mask
             critic_aux_err = (value_state @ params["critic_aux_w"] + params["critic_aux_b"] - aux_y) * aux_mask
             aux_coef = float(settings.get("aux_coef", 0.1))
             loss = loss + aux_coef * 0.5 * ((actor_aux_err ** 2).mean(dim=1).sum() + (critic_aux_err ** 2).mean(dim=1).sum()) / step_count
-    if width > 1:
+    if width > 1 or ratios is not None:
         probs = log_probs.exp()
         if valid is not None:
             probs = torch.where(valid, probs, torch.zeros_like(probs))
@@ -680,6 +937,20 @@ def _group_loss(torch, params, group, width, phase, hidden, residual, tensor,
         if timing is not None:
             _record_phase(timing, "minibatch_pack_upload_host_ns", pack_start)
         log_ratio = (log_probs * selected).sum(dim=1) - old_logp
+        if ratios is not None:
+            with torch.no_grad():
+                action = tensor([step.selected for step in group])
+                expected = tensor(np.arange(width)) == action[:, None]
+                invalid = ((selected != expected).any(dim=1) | (selected.sum(dim=1) != 1))
+                if valid is not None:
+                    lengths = tensor([len(step.prior) for step in group])
+                    invalid = invalid | (valid != (tensor(np.arange(width)) < lengths[:, None])).any(dim=1)
+                    invalid = invalid | (expected & ~valid).any(dim=1)
+                nonfinite = ~torch.isfinite(values) | ~torch.isfinite(logits).all(dim=1)
+                nonfinite = nonfinite | ~torch.isfinite(log_probs).all(dim=1)
+                ratios.append(torch.stack((log_ratio.detach(), invalid.to(values.dtype),
+                                           nonfinite.to(values.dtype)), dim=1))
+    if width > 1:
         clip = settings["clip"]
         clipped = ((advantages > 0) & (log_ratio > math.log1p(clip))) | (
             (advantages < 0) & (log_ratio < math.log1p(-clip)))
@@ -699,11 +970,114 @@ def _group_loss(torch, params, group, width, phase, hidden, residual, tensor,
     return loss
 
 
+def _ratio_metrics(torch, rows):
+    if not rows:
+        return dict(nonfinite_count=0, mean_ratio=1.0, p99_abs_log_ratio=0.0, approx_kl=0.0, samples=0)
+    log_ratio, invalid, nonfinite = torch.cat(rows).detach().cpu().numpy().T
+    if invalid.any():
+        raise ValueError("PPO action_index does not match the valid-option mask")
+    with np.errstate(over="ignore", invalid="ignore"):
+        ratio = np.exp(log_ratio)
+        kl = np.expm1(log_ratio) - log_ratio
+    count = int(np.count_nonzero(~np.isfinite(ratio) | ~np.isfinite(kl) | (nonfinite != 0)))
+    if count:
+        raise ValueError(f"nonfinite Torch PPO pre-update ratio check: {count} decisions")
+    return dict(nonfinite_count=count, mean_ratio=float((ratio.astype(np.float64) / len(ratio)).sum()),
+                p99_abs_log_ratio=float(np.quantile(np.abs(log_ratio), 0.99)),
+                approx_kl=float((kl.astype(np.float64) / len(kl)).sum()), samples=len(log_ratio))
+
+
+def _audit_mode(device, reused_steps):
+    mode = os.environ.get("UMA_PPO_AUDIT_MODE")
+    if mode is not None and mode not in {"strict_cpu64", "legacy", "gpu", "hybrid"}:
+        raise ValueError("UMA_PPO_AUDIT_MODE must be strict_cpu64, legacy, gpu, or hybrid")
+    if mode in {"strict_cpu64", "legacy"}:
+        return mode
+    if device != "cuda" or not reused_steps:
+        return "strict_cpu64"
+    return mode or "hybrid"
+
+
+def _gpu_audit(torch, params, steps, tensor, depth, option_batch, fixed, budget, gemm, trunk,
+               readout, amp, padding_waste):
+    # Use the same forward as training. Compare only legal options.
+    maxima = dict(log_probs=0.0, value=0.0, logits=0.0)
+    nonfinite = 0
+    with torch.no_grad():
+        options = _option_budget(budget, params, steps, depth, option_batch, 0)
+        for chunk, groups in _microbatches(steps, options, True, padding_waste, False):
+            outputs = []
+            for phase, width, group, states, ids, mask, sizes, value_state, widths in _chunk_predictions(
+                    torch, params, chunk, groups, tensor, depth, None, fixed, gemm, trunk):
+                with readout():
+                    residual = (states @ params["heads"][phase][:, None]).squeeze(1)
+                    logits, logs, _, _ = _policy_predictions(
+                        torch, group, width, residual, tensor, fixed, ids, mask, widths)
+                    values, _ = _critic_values(torch, params, group, width, states, mask, sizes, value_state)
+                outputs.append((group, width, torch.cat((values[:, None], logits, logs), dim=1).flatten()))
+            predictions = torch.cat([v for _, _, v in outputs]).cpu().numpy()
+            offset = 0
+            for group, width, packed in outputs:
+                rows = predictions[offset:offset + packed.numel()].reshape(len(group), 1 + 2 * width)
+                offset += packed.numel()
+                for step, row in zip(group, rows):
+                    size = len(step.prior)
+                    logits = row[1:1 + size]
+                    logs = row[1 + width:1 + width + size]
+                    if not np.isfinite(row[0]) or not np.isfinite(logits).all() or not np.isfinite(logs).all():
+                        nonfinite += 1
+                        continue
+                    maxima["value"] = max(maxima["value"], abs(float(row[0]) - step.old_value))
+                    maxima["log_probs"] = max(maxima["log_probs"], float(
+                        np.max(np.abs(logs - step.old_log_probs))))
+                    if step.network_logits is not None:
+                        maxima["logits"] = max(maxima["logits"], float(
+                            np.max(np.abs(logits - step.network_logits))))
+    tolerance = float(os.environ.get("UMA_PPO_GPU_AUDIT_ATOL",
+                                     {"bf16": 0.02, "fp16": 0.005}.get(amp.mode, 0.001)))
+    if not math.isfinite(tolerance) or tolerance <= 0:
+        raise ValueError("UMA_PPO_GPU_AUDIT_ATOL must be finite and positive")
+    return dict(max_abs_error=maxima, tolerance=tolerance, nonfinite_count=nonfinite,
+                passed=not nonfinite and max(maxima.values()) <= tolerance)
+
+
+def _adam_change(weight, grad, first, second, scratch, rate, time, chunk_size):
+    bc1, bc2 = 1 - 0.9 ** time, 1 - 0.999 ** time
+    directml = weight.device.type == "privateuseone"
+    blocks = zip(*(array.view(-1).split(chunk_size) for array in (weight, grad, first, second)))
+    for param, g, m, v in blocks:
+        if directml:
+            # Preserve the DirectML arithmetic and supported operator set.
+            m.copy_(0.9 * m + 0.1 * g)
+            v.copy_(0.999 * v + 0.001 * g ** 2)
+            param.sub_(rate * (m / bc1) / ((v / bc2).sqrt() + 1e-8))
+        else:
+            m.mul_(0.9).add_(g, alpha=0.1)
+            v.mul_(0.999).addcmul_(g, g, value=0.001)
+            denom = scratch[:v.numel()]
+            denom.copy_(v).div_(bc2).sqrt_().add_(1e-8)
+            param.addcdiv_(m, denom, value=-rate / bc1)
+
+
+def _adam_scratch_elements(params):
+    weight = next(iter(params.values()))
+    cap = min(cuda_budget.ADAM_SCRATCH_MAX_MIB, cuda_budget._env_int(
+        "UMA_CUDA_ADAM_SCRATCH_MAX_MIB", cuda_budget.ADAM_SCRATCH_MAX_MIB))
+    return min(max(p.numel() for p in params.values()), cap * cuda_budget.MIB // weight.element_size())
+
+
 def _adam(torch, params, steps, tensor, *, seed, rate, epochs, batch_size, settings, depth,
-          option_batch, timing=None, persist_adam=False, adam_state=None, fixed=None):
+          option_batch, timing=None, persist_adam=False, adam_state=None, fixed=None,
+          budget=None, gemm=_matmul, trunk=_residual_trunk, readout=nullcontext, scaler=None,
+          amp_active=False, padding_waste=0.35, ratio_report=None):
     # Explicit Torch Adam keeps core's 0.1/0.001 arithmetic, epsilon outside
     # sqrt(bias-corrected variance), and independent *active* head clocks.
     # A shared torch.optim.Adam head parameter would advance inactive rows.
+    sample = next(iter(params.values()))
+    scratch_elements = _adam_scratch_elements(params)
+    weight_bytes = sum(p.numel() * p.element_size() for p in params.values())
+    if budget is not None:
+        budget.require_capacity(3 * weight_bytes + scratch_elements * sample.element_size())
     if adam_state is None:
         first = {name: torch.zeros_like(weight) for name, weight in params.items()}
         second = {name: torch.zeros_like(weight) for name, weight in params.items()}
@@ -724,21 +1098,22 @@ def _adam(torch, params, steps, tensor, *, seed, rate, epochs, batch_size, setti
             raise ValueError("Room256 Adam clocks would overflow")
     starting_head_times = times.copy()
     rng = np.random.default_rng(seed)
+    scratch = (sample.new_empty(scratch_elements)
+               if steps and sample.device.type != "privateuseone" else None)
 
     def change(name, row, time):
-        grad = params[name].grad[row]
-        first[name][row] = 0.9 * first[name][row] + 0.1 * grad
-        second[name][row] = 0.999 * second[name][row] + 0.001 * grad ** 2
-        mean = first[name][row] / (1 - 0.9 ** time)
-        variance = second[name][row] / (1 - 0.999 ** time)
-        params[name][row] -= rate * mean / (variance.sqrt() + 1e-8)
+        _adam_change(params[name][row], params[name].grad[row], first[name][row], second[name][row],
+                     scratch, rate, time, scratch_elements)
 
     for _ in range(epochs):
         order = rng.permutation(len(steps))
         for start in range(0, len(steps), batch_size):
             selection = [steps[index] for index in order[start:start + batch_size]]
-            active = _gradients(torch, params, selection, tensor, settings, depth, option_batch, timing,
-                                fixed=fixed)
+            active = _gradients(
+                torch, params, selection, tensor, settings, depth, option_batch, timing, fixed=fixed,
+                budget=budget, extra_bytes=weight_bytes * (1 + amp_active), gemm=gemm, trunk=trunk,
+                readout=readout, padding_waste=padding_waste, scaler=scaler, ratio_report=ratio_report)
+            ratio_report = None
             if timing is not None:
                 adam_start = perf_counter_ns()
             iteration += 1
@@ -778,6 +1153,15 @@ def _adam(torch, params, steps, tensor, *, seed, rate, epochs, batch_size, setti
     return updated_heads, first, second, clocks
 
 
+def _readback(tensors, dtype, *, copy=False):
+    for name in tuple(tensors):
+        weight = tensors.pop(name)
+        host = weight.detach().to("cpu", non_blocking=False)
+        del weight
+        array = host.numpy()
+        yield name, array.astype(dtype, copy=copy or array.dtype != dtype)
+
+
 def update(model, episodes, *, device, gamma=1.0, gae_lambda=0.95, clip=0.2,
            entropy_coef=0.01, value_coef=0.5, learning_rate=3e-4, epochs=4,
            batch_size=32, seed=0, option_batch=None, phase_timing=None, phase_progress=None,
@@ -791,9 +1175,15 @@ def update(model, episodes, *, device, gamma=1.0, gae_lambda=0.95, clip=0.2,
     explicit; CUDA/DirectML optimize float32 and return the original float64
     schema. That conversion does not recover lost float32 precision. Reporting
     uses core's CPU64 metrics; device_info is separate from the PPO report.
-    option_batch=None preserves the original per-phase/width grouping. A
-    positive option_batch limits total candidates in a shared trunk forward;
-    it must accommodate every decision's complete set of candidates.
+    CUDA admits an option cap against the memory budget and can reduce it after
+    a forward/backward OOM. With no explicit cap, CUDA requests 2048 options
+    by default and other backends retain the per-phase/width grouping. An
+    explicit cap must accommodate every decision's complete set of candidates.
+
+    The report includes a pre-update parity sample from the first logical
+    minibatch. Live CUDA hybrid audit runs CPU64 replay on the first call per
+    device in this process, at the configured interval, and when GPU drift
+    exceeds tolerance. A fresh persistent Adam state also triggers replay.
 
     On success, phase_timing (an optional dict) receives per-update integer
     nanoseconds from the host's perf_counter_ns and integer optimizer counts.
@@ -819,6 +1209,7 @@ def update(model, episodes, *, device, gamma=1.0, gae_lambda=0.95, clip=0.2,
     if phase_timing is not None or phase_progress is not None:
         timing = dict.fromkeys((
             "update_total_host_ns", "preparation_cpu_ns", "old_cpu64_replay_ns",
+            "old_cpu64_pack_ns", "old_cpu64_forward_ns", "old_cpu64_check_ns",
             "device_setup_host_ns", "parameter_upload_host_ns", "optimizer_total_host_ns",
             "minibatch_pack_upload_host_ns", "forward_loss_host_ns", "backward_host_ns",
             "finite_activity_sync_host_ns", "adam_host_dispatch_ns", "readback_export_host_ns",
@@ -866,15 +1257,24 @@ def update(model, episodes, *, device, gamma=1.0, gae_lambda=0.95, clip=0.2,
     steps, forks, deck_credits, failures, openings = core._prepare(model, episodes, gamma, gae_lambda)
     if option_batch is not None and any(len(step.prior) > option_batch for step in steps):
         raise ValueError("option_batch must fit every decision's candidate count")
+    if any(isinstance(step.selected, (bool, np.bool_))
+           or not isinstance(step.selected, (int, np.integer))
+           or not 0 <= step.selected < len(step.prior) for step in steps):
+        raise ValueError("PPO action_index is outside the legal options")
     settings = dict(clip=clip, entropy_coef=entropy_coef, value_coef=value_coef)
     if timing is not None:
         finish_phase("preparation_cpu_ns", "ppo_prepare")
     reused_steps = sum(step.collected for step in steps)
+    device_spec = device if isinstance(device, str) else getattr(device, "spec", "")
+    audit_mode = _audit_mode(device_spec.split(":")[0], reused_steps)
+    gpu_audit = None
+    cpu64_audit = audit_mode in ("strict_cpu64", "legacy")
     if reused_steps:
         audit = [step for step in steps if not step.collected]
         if not audit:
             raise ValueError("Live Room256 inputs require an independent CPU64 replay sample")
-        core._batch(model, audit, replay=True, replay_timing=timing, **settings)
+        if cpu64_audit:
+            core._batch(model, audit, replay=True, replay_timing=timing, **settings)
         before, counts = core._collected_before(steps, **settings)
     else:
         before, counts, _ = core._batch(model, steps, replay=True, replay_timing=timing, **settings)
@@ -893,25 +1293,73 @@ def update(model, episodes, *, device, gamma=1.0, gae_lambda=0.95, clip=0.2,
     with _strict_backend(torch, resolved), torch.enable_grad():
         native = _native_device(torch, resolved)
         dtype = getattr(torch, resolved.dtype)
+        budget = cuda_budget.CudaMemoryBudget(native, torch=torch) if native.type == "cuda" else None
+        amp = cuda_budget.resolve_amp_mode(native, os.environ.get("UMA_PPO_AMP", "auto"), torch=torch)
+        amp_active = amp.mode in ("bf16", "fp16")
+        padding_waste = float(os.environ.get("UMA_PPO_PADDING_WASTE", "0.35"))
+        if not 0 <= padding_waste < 1:
+            raise ValueError("UMA_PPO_PADDING_WASTE must be in [0, 1)")
 
         def tensor(array):
             return torch.tensor(np.asarray(array), dtype=dtype, device=native)
 
         if timing is not None:
             finish_phase("device_setup_host_ns", "device_setup")
-        params = {name: tensor(weight).requires_grad_() for name, weight in model.params.items()}
-        if timing is not None:
-            finish_phase("parameter_upload_host_ns", "parameter_upload")
-        fixed = None
-        if steps and model.architecture in deep.ROOM_ARCHITECTURES:
-            pack_start = perf_counter_ns() if timing is not None else 0
-            fixed = _RoomInputs(torch, steps, tensor, native, resolved.dtype)
+        ratio_report = {}
+        with _cuda_precision(torch, native, amp, budget) as (gemm, readout):
+            weight_bytes = sum(weight.size * np.dtype(resolved.dtype).itemsize for weight in model.params.values())
+            if budget is not None:
+                budget.require_capacity(4 * weight_bytes)
+            params = {name: tensor(weight).requires_grad_() for name, weight in model.params.items()}
             if timing is not None:
-                _record_phase(timing, "minibatch_pack_upload_host_ns", pack_start)
-        adam_result = _adam(torch, params, steps, tensor, seed=seed, rate=learning_rate, epochs=epochs,
-                            batch_size=batch_size, settings=settings, depth=model.depth,
-                            option_batch=option_batch, timing=timing,
-                            persist_adam=persist_adam, adam_state=adam_state, fixed=fixed)
+                finish_phase("parameter_upload_host_ns", "parameter_upload")
+            fixed = None
+            if steps and model.architecture in deep.ROOM_ARCHITECTURES:
+                pack_start = perf_counter_ns() if timing is not None else 0
+                cache_bytes = 0
+                if budget is not None:
+                    scratch_bytes = _adam_scratch_elements(params) * 4
+                    cache_bytes = budget.input_cache_budget_bytes(
+                        reserved_for_training=(3 + amp_active) * weight_bytes + scratch_bytes)
+                fixed = _RoomInputs(torch, steps, tensor, native, resolved.dtype, cuda_cache_bytes=cache_bytes)
+                if timing is not None:
+                    _record_phase(timing, "minibatch_pack_upload_host_ns", pack_start)
+            trunk = _residual_trunk
+            if budget is not None and os.environ.get("UMA_TORCH_COMPILE") == "1":
+                trunk = torch.compile(trunk, dynamic=True)
+            audit_call = None
+            if audit_mode in ("hybrid", "gpu"):
+                gpu_audit = _gpu_audit(torch, params, audit, tensor, model.depth, option_batch,
+                                       fixed, budget, gemm, trunk, readout, amp, padding_waste)
+                if audit_mode == "gpu":
+                    if not gpu_audit["passed"]:
+                        raise ValueError(f"CUDA PPO audit drift: {gpu_audit}")
+                else:
+                    interval = cuda_budget._env_int("UMA_PPO_CPU64_AUDIT_INTERVAL", 20)
+                    audit_call = _CUDA_AUDIT_CALLS.get(native, 0) + 1
+                    fresh_adam = adam_state is None or adam_state["adam_iteration"].item() == 0
+                    cpu64_audit = (audit_call == 1 or audit_call % interval == 0
+                                   or (persist_adam and fresh_adam) or not gpu_audit["passed"])
+                    if cpu64_audit:
+                        audit_start = perf_counter_ns() if timing is not None else 0
+                        core._batch(model, audit, replay=True, replay_timing=timing, **settings)
+                        if timing is not None:
+                            audit_end = _record_phase(timing, "old_cpu64_replay_ns", audit_start)
+                            phase_start += audit_end - audit_start
+                    if gpu_audit["nonfinite_count"]:
+                        raise ValueError(f"CUDA PPO audit has nonfinite predictions: {gpu_audit}")
+            scaler = torch.amp.GradScaler("cuda") if amp.mode == "fp16" else None
+            adam_result = _adam(
+                torch, params, steps, tensor, seed=seed, rate=learning_rate, epochs=epochs,
+                batch_size=batch_size, settings=settings, depth=model.depth, option_batch=option_batch,
+                timing=timing, persist_adam=persist_adam, adam_state=adam_state, fixed=fixed, budget=budget,
+                gemm=gemm, trunk=trunk, readout=readout, scaler=scaler, amp_active=amp_active,
+                padding_waste=padding_waste, ratio_report=ratio_report)
+            if audit_call is not None:
+                _CUDA_AUDIT_CALLS[native] = audit_call
+            del fixed
+            for name in params:
+                params[name].grad = None
         if timing is not None:
             finish_phase("optimizer_total_host_ns", "dml_optimize", (
                 ("pack_upload", "minibatch_pack_upload_host_ns"),
@@ -922,16 +1370,15 @@ def update(model, episodes, *, device, gamma=1.0, gae_lambda=0.95, clip=0.2,
             ))
         if persist_adam:
             updated_heads, first, second, adam_state = adam_result
-            adam_state.update({f"adam_{moment}_{name}": moment_tensor.detach().cpu().numpy()
-                               for moment, tensors in (("first", first), ("second", second))
-                               for name, moment_tensor in tensors.items()})
+            for moment, tensors in (("first", first), ("second", second)):
+                adam_state.update((f"adam_{moment}_{name}", array)
+                                  for name, array in _readback(tensors, np.dtype("<f4")))
             del first, second, adam_result
             deep._validate_adam_state(adam_state, model.token_dim, model.visible_dim,
                                       model.split_policy, model.residual_rank, model.candidate_dim, model.critic_depth)
         else:
             updated_heads = adam_result
-        output = {name: weight.detach().cpu().numpy().astype(np.float64, copy=True)
-                  for name, weight in params.items()}
+        output = dict(_readback(params, np.dtype(np.float64), copy=True))
     # No actor update means no change to that head, including float32 upload
     # rounding. Empty failed rollouts likewise preserve every original byte.
     output["heads"][~updated_heads] = model.params["heads"][~updated_heads]
@@ -976,6 +1423,8 @@ def update(model, episodes, *, device, gamma=1.0, gae_lambda=0.95, clip=0.2,
         "fork_overrides": forks, "before": before, "after": after,
         "old_policy_replay_steps": len(steps) - reused_steps,
         "old_policy_reused_steps": reused_steps,
+        "audit_mode": audit_mode, "audit_cpu64_replayed": cpu64_audit, "audit_gpu": gpu_audit,
+        "pre_update_ratio_check": ratio_report or _ratio_metrics(torch, []),
     }
     if timing is not None:
         finish_phase("cpu64_post_metrics_ns", "new_cpu64")
