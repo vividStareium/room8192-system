@@ -78,6 +78,7 @@ os.environ.update(dict.fromkeys(BLAS_ENV, str(UPDATE_BLAS_THREADS)))
 import numpy as np
 import train_jc_ppo256 as train
 from practice_room.advisor import jc_expanded_pool as pool, jc_ppo256 as core
+from practice_room.advisor import jc_bimodal_schedule
 from practice_room.advisor.jc_joint_actions import LOCKED_CARD
 
 os.environ.update(dict.fromkeys(BLAS_ENV, str(UPDATE_BLAS_THREADS)))
@@ -1042,19 +1043,22 @@ class AsyncArchiveWriter:
             return dict(sorted(self._results.items()))
 
 
-def worker_play(job, *, archive_timing=False, prepare_ppo=False, archive_raw=False):
-    if not prepare_ppo:
-        return _worker_play(job, archive_timing=archive_timing, archive_raw=archive_raw)
-    inputs = []
+def worker_play(job, *, archive_timing=False, prepare_ppo=False, archive_raw=False, rollout_blend_alpha=None):
+    inputs = [] if prepare_ppo else None
     token = core._room256_input_capture.set(inputs)
+    blend_token = core._rollout_blend_alpha.set(rollout_blend_alpha)
     try:
         return _worker_play(job, archive_timing=archive_timing, inputs=inputs, archive_raw=archive_raw)
     finally:
+        core._rollout_blend_alpha.reset(blend_token)
         core._room256_input_capture.reset(token)
 
 
 def _worker_play(job, *, archive_timing, inputs=None, archive_raw=False):
     current, old, model, checksum = WORKER
+    alpha = core._rollout_blend_alpha.get()
+    if alpha and core._rollout_client() is None:
+        train.require(getattr(model, 'has_bimodal_critic', False), 'blend_alpha > 0 requires bimodal critic heads')
     space = old if job['group'] == 'OLD' else current
     if WORKER_HEAD_TO_HEAD_RELEASE is not None:
         is_open = job['group'] == 'OPEN'
@@ -1068,6 +1072,8 @@ def _worker_play(job, *, archive_timing, inputs=None, archive_raw=False):
     else:
         row = fixed_play(job, model, space, checksum)
     row['job'] = job
+    if alpha is not None:
+        row['blend_alpha'] = alpha
     if getattr(model, 'architecture', None) in train.ROOM_ARCHITECTURES:
         if archive_timing:
             encode_started = perf_counter()
@@ -1294,14 +1300,15 @@ def _collect(jobs, checkpoint, frozen, workers, output, *, concurrency, persiste
     worker_count = min(workers, len(jobs))
     mp_ctx = multiprocessing.get_context('spawn')
 
-    active_rollout = None
-    if allow_batched_rollout and jobs:
-        if rollout_config is not None:
-            active_rollout = rollout_config if rollout_config.enabled else None
-        else:
-            update_spec = (frozen.get('update_device') or {}).get('requested')
-            resolved = rollout_inference_api().resolve_config(update_device=update_spec)
-            active_rollout = resolved if resolved.enabled else None
+    if rollout_config is None and jobs and allow_batched_rollout:
+        update_spec = (frozen.get('update_device') or {}).get('requested')
+        rollout_config = rollout_inference_api().resolve_config(update_device=update_spec)
+    active_rollout = (rollout_config if allow_batched_rollout and jobs
+                      and rollout_config is not None and rollout_config.enabled else None)
+    blend_alpha = (rollout_config.blend_alpha if rollout_config is not None
+                   and (rollout_config.record_blend_alpha or rollout_config.blend_alpha) else None)
+    if rollout_config is None and 'UMA_PPO_BIMODAL_BLEND_ALPHA' in os.environ:
+        blend_alpha = core._blend_alpha(None)
 
     if resident_parameter_sha is not None:
         train.require(active_rollout is not None and rollout_model is not None
@@ -1365,6 +1372,8 @@ def _collect(jobs, checkpoint, frozen, workers, output, *, concurrency, persiste
             worker_options = {'archive_timing': True} if timed_rollout else {}
             if archive_raw:
                 worker_options['archive_raw'] = True
+            if blend_alpha is not None:
+                worker_options['rollout_blend_alpha'] = blend_alpha
             if concurrency > 1 or persistent_executor is not None:
                 indexed = [(index, job, dict(worker_options, prepare_ppo=True)
                             if reuse_room256_inputs and index != 0 else worker_options)
@@ -1385,7 +1394,7 @@ def _collect(jobs, checkpoint, frozen, workers, output, *, concurrency, persiste
                 # Drop completed futures so their result bytes do not accumulate in the parent.
                 results = ((pending.pop(future), future.result()) for future in as_completed(pending))
             else:
-                play = partial(worker_play, archive_raw=True) if archive_raw else worker_play
+                play = partial(worker_play, **worker_options) if worker_options else worker_play
                 with single_thread_spawn_environment():
                     results = enumerate(executor.map(play, jobs))
             for completed, (index, payload) in enumerate(results, 1):
@@ -1419,6 +1428,9 @@ def _collect(jobs, checkpoint, frozen, workers, output, *, concurrency, persiste
                     row = payload
                     archive = train.wire(row)
                 entry = dict(path=path.name, job=row['job'])
+                if blend_alpha is not None:
+                    train.require(row.get('blend_alpha') == blend_alpha, 'Frozen rollout blend_alpha changed')
+                    entry['blend_alpha'] = blend_alpha
                 if archive_writer is None:
                     if not room_archive:
                         archive = gzip.compress(archive, compresslevel=3, mtime=0)
@@ -1493,6 +1505,8 @@ def _collect(jobs, checkpoint, frozen, workers, output, *, concurrency, persiste
     if head_to_head:
         manifest['head_to_head'] = True
         manifest['head_to_head_source_sha256'] = sources[name]
+    if blend_alpha is not None:
+        manifest['blend_alpha'] = blend_alpha
     if rollout_telemetry is not None:
         manifest['collection_device'] = active_rollout.collection_device_label()
         manifest['rollout_inference'] = rollout_telemetry
@@ -1592,20 +1606,32 @@ def ppo_episodes(rows, race_objective=LEGACY_RACE_OBJECTIVE):
         train.require(row['action_selection'] == 'sample' and row['policy_mode'] == train.POLICY_MODE
                       and step_count == sum(row['decision_counts'].values()),
                       'Training requires every actual sampled decision from the frozen policy')
-        train.require(deck_count == (5 if row['job']['group'] == 'OPEN' else 0),
+        truncated = core._is_truncated(row)
+        open_steps = 5 if row['job']['group'] == 'OPEN' and (step_count or not truncated) else 0
+        train.require(deck_count == open_steps,
                       'Assigned decks must never receive PPO deck credit')
         aux_targets = None
-        if not row['failed'] and isinstance(row.get('terminal'), dict):
+        if not row['failed'] and not truncated and isinstance(row.get('terminal'), dict):
             try:
                 from practice_room.advisor import jc_aux_heads as _aux_heads
                 aux_targets = _aux_heads.extract_aux_targets(row['terminal'])
             except (ValueError, KeyError, TypeError):
                 aux_targets = None
-        episodes.append(dict(steps=trace, deck_mode=row['deck_mode'],
-                             terminal_reward=reward, failed=row['failed'],
-                             aux_targets=aux_targets))
+        episode = dict(steps=trace, deck_mode=row['deck_mode'], terminal_reward=reward,
+                       failed=row['failed'], aux_targets=aux_targets)
+        for key in ('blend_alpha', 'bootstrap_value', 'terminal_phi'):
+            if key in row:
+                episode[key] = row[key]
+        if truncated:
+            episode['truncated'] = True
+        if reward != row['terminal_reward']:
+            episode['raw_terminal_reward'] = row['terminal_reward']
+        episodes.append(episode)
         for grpo_ep in row.get('shop_grpo_episodes') or ():
-            episodes.append(dict(grpo_ep, aux_targets=aux_targets))
+            branch = dict(grpo_ep, aux_targets=aux_targets)
+            if 'blend_alpha' in episode:
+                branch['blend_alpha'] = episode['blend_alpha']
+            episodes.append(branch)
     return episodes
 
 
@@ -1613,8 +1639,9 @@ def summary(rows, new_card):
     groups = {}
     for group in sorted({row['job']['group'] for row in rows}):
         subset = [row for row in rows if row['job']['group'] == group]
-        finished = [row for row in subset if not row['failed']]
-        groups[group] = dict(episodes=len(subset), failures=sum(row['failed'] for row in subset),
+        finished = [row for row in subset if not row['failed'] and not core._is_truncated(row)]
+        groups[group] = dict(episodes=len(subset),
+                            failures=sum(row['failed'] and not core._is_truncated(row) for row in subset),
                             status_counts=dict(Counter(row['terminal']['status'] for row in subset)),
                             decisions=dict(sum((Counter(row['decision_counts']) for row in subset), Counter())),
                             mean_finished_seconds=fmean(row['terminal']['mean_raw_seconds']
@@ -1630,10 +1657,10 @@ def summary(rows, new_card):
     return groups
 
 
-def validation_jobs(args, current, old):
+def validation_jobs(args, current, old, *, seed_offset=0):
     jobs = []
     # Disjoint from every requested training opening; identical jobs for both models.
-    start = args.seed + args.batches * args.episodes_per_batch + 100000
+    start = args.seed + args.batches * args.episodes_per_batch + 100000 + seed_offset
     groups = ('OLD', 'FORCED', 'OPEN') if args.new_card else ('OLD', 'OPEN')
     for index in range(args.validation_seeds):
         for group in groups:
@@ -1647,6 +1674,51 @@ def validation_jobs(args, current, old):
     return jobs
 
 
+def bimodal_calibration_metrics(model, training, evaluation, reference, *, alpha):
+    """Calibrate on independent paired careers with observed outcomes."""
+    train_count = train_failures = 0
+    for episode in training:
+        if core._is_truncated(episode) or episode.get('grpo_actor_only'):
+            continue
+        trace = episode['steps']
+        count = len(trace.steps if type(trace) is core._Room256Collected else trace)
+        train_count += count
+        if episode['failed']:
+            train_failures += count
+    p_train = train_failures / train_count if train_count else None
+    pairs = [(ep, ref) for ep, ref in zip(evaluation, reference, strict=True)
+             if not (core._is_truncated(ep) or core._is_truncated(ref))]
+    missing = float('nan')
+    metrics = dict(train_failure_base_rate=p_train, training_supervised_steps=train_count,
+                   paired_careers=len(pairs), excluded_truncated_pairs=len(evaluation) - len(pairs),
+                   eval_supervised_steps=0, eval_raw_reward=missing, ref_raw_reward=missing,
+                   eval_failure_rate=missing, ref_failure_rate=missing, fail_brier=missing,
+                   base_rate_brier=missing, v_mixture_mae=missing, v_old_mae=missing,
+                   v_mixture_mean_bias=missing, v_old_mean_bias=missing, calibration_ece=missing)
+    if not pairs:
+        return metrics
+    cohort, control = zip(*pairs)
+    metrics.update(eval_raw_reward=fmean(ep['terminal_reward'] for ep in cohort),
+                   ref_raw_reward=fmean(ep['terminal_reward'] for ep in control),
+                   eval_failure_rate=fmean(ep['failed'] for ep in cohort),
+                   ref_failure_rate=fmean(ep['failed'] for ep in control))
+    # Undiscounted terminal reward is the regression label on every decision.
+    # A shaped/clipped PPO target would measure a different kind of bias.
+    steps = core._prepare(model, cohort, 1.0, 1.0, rollout_blend_alpha=alpha)[0]
+    labels = [step.real_failure for step in steps if step.bimodal_supervise]
+    if not labels:
+        return metrics
+    config = core._BimodalConfig(0.0, 0.0, alpha, True)
+    stats = core._batch(model, steps, clip=0.2, entropy_coef=0.0, value_coef=0.0,
+                        bimodal=config)[0]['bimodal_critic']
+    for key in ('fail_brier', 'v_mixture_mae', 'v_old_mae', 'v_mixture_mean_bias', 'v_old_mean_bias'):
+        metrics[key] = stats[key]
+    metrics.update(eval_supervised_steps=len(labels), calibration_ece=stats['fail_calibration_ece'])
+    if p_train is not None:
+        metrics['base_rate_brier'] = jc_bimodal_schedule.base_rate_brier(labels, p_train)
+    return metrics
+
+
 def compare_validation(before, after):
     pairs = []
     for old, new in zip(before, after, strict=True):
@@ -1658,19 +1730,20 @@ def compare_validation(before, after):
                               for row in (old, new)), 'Validation jobs, seeds or policy modes differ')
         if old['job']['group'] != 'OPEN':
             train.require(old['opening'] == new['opening'], 'Fixed validation opening differs')
-        for row in (old, new):
-            if not row['failed']:
+        old_truncated, new_truncated = core._is_truncated(old), core._is_truncated(new)
+        for row, truncated in ((old, old_truncated), (new, new_truncated)):
+            if not row['failed'] and not truncated:
                 train.require(row['terminal']['gates_sha256'] == train.timing.GATE_SHA
                               and [r['seed'] for r in row['terminal']['samples']] == list(train.timing.SEEDS),
                               'Validation race panel differs')
-        both = not old['failed'] and not new['failed']
+        both = not (old['failed'] or new['failed'] or old_truncated or new_truncated)
         if both:
             train.require([(r['seed'], r['gate']) for r in old['terminal']['samples']] ==
                           [(r['seed'], r['gate']) for r in new['terminal']['samples']],
                           'Paired race gates differ')
         pairs.append(dict(seed=job['seed'], group=job['group'], policy_seed=job['policy_seed'],
                           action_selection='sample', policy_mode=train.POLICY_MODE,
-                          old_failed=old['failed'], new_failed=new['failed'],
+                          old_failed=old['failed'] and not old_truncated, new_failed=new['failed'] and not new_truncated,
                           same_opening=old['opening'] == new['opening'],
                           old_deck=old['deck'], new_deck=new['deck'],
                           old_seconds=old['terminal']['mean_raw_seconds'],
@@ -1678,6 +1751,8 @@ def compare_validation(before, after):
                           seconds_delta_new_minus_old=(new['terminal']['mean_raw_seconds'] -
                                                       old['terminal']['mean_raw_seconds']) if both else None,
                           reward_delta=new['terminal_reward'] - old['terminal_reward']))
+        if old_truncated or new_truncated:
+            pairs[-1].update(old_truncated=old_truncated, new_truncated=new_truncated)
     return pairs
 
 
@@ -1843,6 +1918,14 @@ def _run(args, *, resident, score_resident_rollout, persistent_pool, _async_chec
     backend, update_device, update_info = resolve_update(
         args, requested_architecture or ('deep1536' if is_npz else 'ppo256'))
     rollout_config, rollout_info = resolve_rollout_inference(update_info)
+    schedule = jc_bimodal_schedule.resolve_bimodal_schedule_config()
+    explicit_alpha = ('UMA_PPO_BIMODAL_BLEND_ALPHA' in
+                      (os.environ if opt_profile is None else opt_profile.overrides))
+    bind_alpha = schedule is not None or explicit_alpha
+    if bind_alpha or rollout_config.record_blend_alpha:
+        rollout_config = replace(rollout_config, record_blend_alpha=bind_alpha,
+                                 blend_alpha=rollout_config.blend_alpha if schedule is None else schedule.alpha)
+        rollout_info = rollout_config.info()
     collection_device_label = rollout_config.collection_device_label()
     deep = deep_api() if is_npz or requested_architecture in DEEP_ARCHITECTURES else None
     deep_source_sha = train.file_sha(Path(deep.__file__)) if deep is not None else None
@@ -1865,6 +1948,20 @@ def _run(args, *, resident, score_resident_rollout, persistent_pool, _async_chec
     input_architecture = original.architecture if is_npz else 'ppo256'
     architecture = requested_architecture or input_architecture
     room = architecture in train.ROOM_ARCHITECTURES
+    schedule_update = {}
+    if schedule is not None:
+        train.require(room and resident is None and args.validation_seeds > 0,
+                      'Bimodal alpha scheduling requires Room batch training with held-out validation seeds')
+        train.require(not explicit_alpha or core._blend_alpha(None) == 0.0,
+                      'Bimodal alpha scheduling and a nonzero fixed blend_alpha are mutually exclusive')
+        train.require(not core.jc_popart.resolve_popart_config().enabled,
+                      'Bimodal alpha scheduling requires PopArt off')
+        # Warmup trains the auxiliary heads while the scalar value path stays at alpha=0.
+        explicit = os.environ if opt_profile is None else opt_profile.overrides
+        for key, default in (('fail_head_coef', 0.25), ('cond_value_coef', 0.5)):
+            env_key = 'UMA_PPO_' + key.upper()
+            value = float(os.environ.get(env_key, '0'))
+            schedule_update[key] = value if value or env_key in explicit else default
     persist_adam = room and adam_capable and not weights_only_adam
     race_objective = getattr(args, 'race_objective', LEGACY_RACE_OBJECTIVE)
     train.require(race_objective in RACE_OBJECTIVES, 'Unknown race objective')
@@ -1933,14 +2030,17 @@ def _run(args, *, resident, score_resident_rollout, persistent_pool, _async_chec
     else:
         initial = checked_model(original, architecture)
     del original
-    if (room and opt_profile is not None and resident is None and not initial.has_bimodal_critic
-            and any(float(opt_profile.env[key]) > 0 for key in
-                    ('UMA_PPO_FAIL_HEAD_COEF', 'UMA_PPO_COND_VALUE_COEF', 'UMA_PPO_BIMODAL_BLEND_ALPHA'))):
+    profile_bimodal = opt_profile is not None and any(
+        float(opt_profile.env[key]) > 0 for key in ('UMA_PPO_FAIL_HEAD_COEF', 'UMA_PPO_COND_VALUE_COEF'))
+    if (room and resident is None and not initial.has_bimodal_critic
+            and (schedule is not None or rollout_config.blend_alpha or profile_bimodal)):
         if adam_state is None:
             initial = deep.add_bimodal_critic_heads(initial)
         else:
             initial, adam_state = deep.add_bimodal_critic_heads(initial, adam_state)
         migration['bimodal_heads_added'] = True
+    if rollout_config.blend_alpha:
+        train.require(getattr(initial, 'has_bimodal_critic', False), 'blend_alpha > 0 requires bimodal critic heads')
     token_dim = getattr(initial, 'token_dim', None) if architecture in DEEP_ARCHITECTURES else None
     context = decision_context_contract(architecture, token_dim, model=initial)
     visible = visible_state_contract(architecture, token_dim, getattr(initial, 'visible_dim', None))
@@ -2038,6 +2138,11 @@ def _run(args, *, resident, score_resident_rollout, persistent_pool, _async_chec
     if rollout_config.enabled:
         frozen['sources'][str(Path(rollout_inference_api().__file__).resolve().relative_to(ROOT))] = rollout_info['source_sha256']
         report['rollout_inference'] = frozen['rollout_inference'] = rollout_info
+    if schedule is not None:
+        source = Path(jc_bimodal_schedule.__file__).resolve()
+        frozen['sources'][source.relative_to(ROOT).as_posix()] = train.file_sha(source)
+        frozen['bimodal_alpha_schedule'] = dict(state=schedule.to_dict(), auxiliary_coefficients=schedule_update)
+        report['bimodal_alpha_schedule'] = schedule.to_dict()
     frozen.update(architecture=architecture, model_structure=report['model_structure'],
                   input_architecture=input_architecture, gpu_option_batch=gpu_option_batch,
                   collection_workers=report['collection_workers'],
@@ -2090,9 +2195,16 @@ def _run(args, *, resident, score_resident_rollout, persistent_pool, _async_chec
                                 (architecture in LARGE_ARCHITECTURES and batch == 0)) else load_checkpoint(parent, architecture)
             batch_timing = dict(parent_checkpoint_load_seconds=perf_counter() - load_started)
             jobs = training_jobs(args, batch, current, old)
+            round_id = batch + 1
+            round_rollout = rollout_config
+            round_update = dict(schedule_update)
+            if bind_alpha:
+                alpha = rollout_config.blend_alpha if schedule is None else schedule.alpha_for_round(round_id)
+                round_rollout = replace(rollout_config, blend_alpha=alpha)
+                round_update['bimodal_blend_alpha'] = alpha
             collect_options = {'phase_timing': batch_timing} if timed_collection else {}
             if accepts_timing_keyword(collect, '_rollout_config'):
-                collect_options['_rollout_config'] = rollout_config
+                collect_options['_rollout_config'] = round_rollout
                 collect_options['_rollout_model'] = model
             if persistent_pool is not None:
                 collect_options['_persistent_pool'] = persistent_pool
@@ -2126,7 +2238,7 @@ def _run(args, *, resident, score_resident_rollout, persistent_pool, _async_chec
                 episodes = ppo_episodes(rows)
             if room:
                 if resident is not None and architecture == 'deep8192_room8192_trial':
-                    careers = [ep for ep in episodes if not ep['failed']]
+                    careers = [ep for ep in episodes if not ep['failed'] and not core._is_truncated(ep)]
                     supervised = sum(ep.get('aux_targets') is not None for ep in careers)
                     train.require(supervised == len(careers), 'Missing auxiliary targets in a completed Room8192 episode')
                     batch_timing['aux_supervised_episodes'] = supervised
@@ -2172,7 +2284,7 @@ def _run(args, *, resident, score_resident_rollout, persistent_pool, _async_chec
                     cpu_options = dict(OPTIMIZER)
                     if accepts_timing_keyword(core.update, 'replay_after'):
                         cpu_options['replay_after'] = False
-                    trained, ppo = core.update(model, episodes, seed=args.seed + batch, **cpu_options)
+                    trained, ppo = core.update(model, episodes, seed=args.seed + batch, **cpu_options, **round_update)
                 else:
                     timing_option = {'phase_timing': {}} if timed_backend else {}
                     if progressive_backend:
@@ -2182,17 +2294,20 @@ def _run(args, *, resident, score_resident_rollout, persistent_pool, _async_chec
                     if persist_adam:
                         trained, ppo, adam_state = backend.update(
                             model, episodes, device=update_device, seed=args.seed + batch,
-                            persist_adam=True, adam_state=adam_state, **update_options, **timing_option)
+                            persist_adam=True, adam_state=adam_state, **update_options, **timing_option, **round_update)
                         batch_adam['output_iteration'] = adam_state['adam_iteration'].item()
                     else:
                         trained, ppo = backend.update(model, episodes, device=update_device,
-                                                      seed=args.seed + batch, **update_options, **timing_option)
+                                                      seed=args.seed + batch, **update_options, **timing_option,
+                                                      **round_update)
                     if timed_backend:
                         batch_timing['ppo_backend'] = timing_option['phase_timing']
             finally:
                 update_finished = perf_counter()
                 if validation_future is not None and batch == args.batches - 1:
                     overlap['update_finished_seconds'] = update_finished - started
+            if schedule is not None:
+                schedule.mark_round_finished(round_id)
             update_seconds = update_finished - update_started
             batch_timing.update(ppo_seconds=update_seconds, ppo_steps=ppo['steps'])
             if not backend_reported_total:
@@ -2273,6 +2388,26 @@ def _run(args, *, resident, score_resident_rollout, persistent_pool, _async_chec
                     center=BEST_OF_THREE_CENTER, raw_quality_tie_break_weight=BEST_OF_THREE_TIE_BREAK)
             if room:
                 receipt['max_decision_options'] = max_options
+            if schedule is not None:
+                holdout_jobs = validation_jobs(args, current, old, seed_offset=round_id * args.validation_seeds)
+                holdout_config = replace(round_rollout, audit_episode_id=None)
+                holdouts = {}
+                holdout_manifests = {}
+                for label, path, policy in (('reference', parent, model), ('evaluation', next_path, verified_model)):
+                    holdout_folder = folder / f'calibration-{label}'
+                    holdout_folder.mkdir()
+                    held_out, holdout_manifests[label] = collect(
+                        holdout_jobs, path, frozen, workers, holdout_folder,
+                        _rollout_config=holdout_config, _rollout_model=policy, _keep_room256_indices=True)
+                    holdouts[label] = [ep for ep in ppo_episodes(held_out) if not ep.get('grpo_actor_only')]
+                metrics = bimodal_calibration_metrics(verified_model, episodes, holdouts['evaluation'],
+                                                      holdouts['reference'], alpha=alpha)
+                decision = schedule.step_after_round(metrics, round_id=round_id)
+                receipt['bimodal_alpha_schedule'] = dict(
+                    decision=decision, state=schedule.to_dict(), cohorts=holdout_manifests,
+                    metrics={k: None if isinstance(v, float) and not math.isfinite(v) else v
+                             for k, v in metrics.items()})
+                report['bimodal_alpha_schedule'] = schedule.to_dict()
             batch_timing['diagnostics_seconds'] = perf_counter() - diagnostics_started
             emit_phase_timing('diagnostics', batch_timing['diagnostics_seconds'])
             receipt_write_before = run_timing['batch_receipt_write_seconds']

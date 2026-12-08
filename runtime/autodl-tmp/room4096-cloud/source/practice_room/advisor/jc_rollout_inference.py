@@ -142,6 +142,7 @@ class RolloutConfig:
     item_cache_soft_mib: int = 128
     item_cache_hard_mib: int = 256
     item_cpu_cache_mib: int = 64
+    record_blend_alpha: bool = False
 
     def __post_init__(self):
         object.__setattr__(self, "max_in_flight", min(128, max(1, self.max_in_flight)))
@@ -188,7 +189,7 @@ class RolloutConfig:
             data.update(audit_episode_id=self.audit_episode_id, audit_dtype="float64")
         if self.torch_version is not None:
             data["torch_version"] = self.torch_version
-        if self.blend_alpha:
+        if self.record_blend_alpha or self.blend_alpha:
             data["blend_alpha"] = self.blend_alpha
         if self.popart_state is not None:
             data["popart_state"] = self.popart_state.to_dict()
@@ -286,6 +287,7 @@ def resolve_config(environ=None, *, update_device: str | None = None, popart_sta
         "max_in_flight": _parse_int_env(env, ENV_MAX_IN_FLIGHT, 64, 1, 128, clamp=True),
         "deterministic": bool(_parse_int_env(env, ENV_DETERMINISTIC, 0, 0, 1)),
         "blend_alpha": _parse_float_env(env, "UMA_PPO_BIMODAL_BLEND_ALPHA", 0.0, 0.0, 1.0),
+        "record_blend_alpha": "UMA_PPO_BIMODAL_BLEND_ALPHA" in env,
         "popart_state": popart_state,
     }
     item_delta = str(env.get(ENV_ITEM_DELTA, "0")).strip().lower()
@@ -2208,9 +2210,10 @@ class BatchedRolloutServer:
             raise ValueError("BatchedRolloutServer requires an enabled RolloutConfig")
         if type(max_workers) is not int or max_workers < 1:
             raise ValueError("max_workers must be a positive integer")
+        self._validate_blend(model, config)
         self._validate_round_settings(round_id, worker_concurrency)
         self.model = model
-        self.config = config
+        self._config = config
         self.max_workers = max_workers
         self.checkpoint_sha = checkpoint_sha
         self._ctx = mp_context if mp_context is not None else multiprocessing.get_context("spawn")
@@ -2351,8 +2354,9 @@ class BatchedRolloutServer:
             if (not config.enabled or getattr(model, "architecture", "ppo256") != self._architecture
                     or config.item_delta != (self._protocol == PROTOCOL_VERSION_V3)):
                 raise ValueError("incompatible rollout round configuration or model architecture")
+            self._validate_blend(model, config)
             self.model = model
-            self.config = config
+            self._config = config
             self.checkpoint_sha = checkpoint_sha
             self._round_id = round_id
             self.worker_concurrency = concurrency
@@ -2363,6 +2367,23 @@ class BatchedRolloutServer:
             self._cond.notify_all()
             self._cond.wait_for(lambda: self._engine_active or self._fatal_error is not None or self._closed)
             self._check_running()
+
+    @property
+    def config(self):
+        return self._config
+
+    @config.setter
+    def config(self, config):
+        with self._lifecycle_lock:
+            if (config.blend_alpha != self._config.blend_alpha
+                    or config.record_blend_alpha != self._config.record_blend_alpha):
+                raise ValueError("rollout blend_alpha can only change when activating a drained round")
+            self._config = config
+
+    @staticmethod
+    def _validate_blend(model, config):
+        if config.blend_alpha and not getattr(model, "has_bimodal_critic", False):
+            raise ValueError("rollout blend_alpha > 0 requires bimodal critic heads")
 
     def start(self) -> "BatchedRolloutServer":
         if self._closed:

@@ -883,7 +883,7 @@ def _gradient_attempt(torch, params, steps, tensor, settings, depth, option_batc
     actor_total = max(sum(len(step.prior) > 1 for step in steps), 1)
     critic_count = core._critic_count(steps)
     bimodal = settings.get("bimodal")
-    if bimodal is not None and bimodal.cond_value_coef:
+    if bimodal is not None and (bimodal.fail_head_coef or bimodal.cond_value_coef):
         settings = dict(settings, critic_subset_counts=core._critic_subset_counts(steps))
     activity = [[] for _ in core.KINDS]
     finite = []
@@ -1080,7 +1080,7 @@ def _critic_readout(params, features, prefix):
     return (features @ params[prefix + "_w"][:, None]).squeeze(1) + params[prefix + "_b"][0]
 
 
-def _blend_critic(params, features, v_old, bimodal):
+def _blend_critic(params, features, v_old, bimodal, *, truncated=None):
     # The caller disables autocast/TF32 for readouts. CUDA uses FP32 features
     # and weights here. The CPU adapter keeps the full FP64 path.
     if bimodal is None or not bimodal.alpha:
@@ -1090,28 +1090,31 @@ def _blend_critic(params, features, v_old, bimodal):
     p_fail = _critic_readout(params, features, "fail").sigmoid()
     v_ok = _critic_readout(params, features, "v_ok")
     v_fail = _critic_readout(params, features, "v_fail")
-    return (1.0 - bimodal.alpha) * v_old + bimodal.alpha * ((1.0 - p_fail) * v_ok + p_fail * v_fail)
+    mixture = (1.0 - p_fail) * v_ok + p_fail * v_fail
+    if truncated is not None:
+        mixture = mixture.where(~truncated, mixture.detach())
+    return (1.0 - bimodal.alpha) * v_old + bimodal.alpha * mixture
 
 
-def _bimodal_aux_loss(torch, params, features, group, targets, tensor, settings, critic_count):
+def _bimodal_aux_loss(torch, params, features, group, targets, tensor, settings):
     bimodal = settings["bimodal"]
     features = features.detach() if bimodal.detach_trunk else features
     if features.device.type == "cuda":
         features = features.float()
-    weights = tensor([step.critic_weight for step in group])
-    failed = tensor([step.failed for step in group]) > 0
+    weights = tensor([step.critic_weight if step.bimodal_supervise else 0.0 for step in group])
+    failed = tensor([step.real_failure for step in group]) > 0
     supervised = weights > 0
+    counts = settings.get("critic_subset_counts")
+    if counts is None:
+        counts = core._critic_subset_counts(group)
     loss = 0.0
     if bimodal.fail_head_coef:
         logits = _critic_readout(params, features, "fail")
         signed = torch.where(failed, -logits, logits)
         signed = torch.where(supervised, signed, 0.0)
         errors = torch.nn.functional.softplus(signed, threshold=40.0)
-        loss = bimodal.fail_head_coef * (errors * weights).sum() / critic_count
+        loss = bimodal.fail_head_coef * (errors * weights).sum() / max(sum(counts), 1)
     if bimodal.cond_value_coef:
-        counts = settings.get("critic_subset_counts")
-        if counts is None:
-            counts = core._critic_subset_counts(group)
         for prefix, mask, count in zip(("v_ok", "v_fail"), (~failed, failed), counts):
             readout = _critic_readout(params, features, prefix)
             mask = mask & supervised
@@ -1149,7 +1152,9 @@ def _group_loss(torch, params, group, width, phase, hidden, residual, tensor,
         _record_phase(timing, "minibatch_pack_upload_host_ns", pack_start)
     values, value_state = _critic_values(torch, params, group, width, hidden, mask, sizes, value_state)
     bimodal = settings.get("bimodal")
-    values = _blend_critic(params, value_state, values, bimodal)
+    truncated = (tensor([step.truncated for step in group]) > 0
+                 if bimodal is not None and bimodal.alpha and any(step.truncated for step in group) else None)
+    values = _blend_critic(params, value_state, values, bimodal, truncated=truncated)
     if timing is not None:
         pack_start = perf_counter_ns()
     if fixed is None:
@@ -1199,7 +1204,7 @@ def _group_loss(torch, params, group, width, phase, hidden, residual, tensor,
             value_losses = value_losses * critic_weights.to(value_losses.dtype)
         loss = settings["value_coef"] * value_losses.sum() / critic_count
     if bimodal is not None and (bimodal.fail_head_coef or bimodal.cond_value_coef):
-        loss = loss + _bimodal_aux_loss(torch, params, value_state, group, aux_targets, tensor, settings, critic_count)
+        loss = loss + _bimodal_aux_loss(torch, params, value_state, group, aux_targets, tensor, settings)
     if "aux_w" in params and "critic_aux_w" in params:
         if any(s.aux_target is not None for s in group):
             if fixed is None:
@@ -1702,6 +1707,7 @@ def update(model, episodes, *, device, gamma=1.0, gae_lambda=0.95, clip=0.2,
             deep._validate_adam_state(adam_state, **model._layout())
     elif adam_state is not None:
         raise ValueError("adam_state requires persist_adam=True")
+    bimodal_blend_alpha = core._blend_alpha(bimodal_blend_alpha)
     bimodal, popart_state = core._critic_options(
         model, fail_head_coef=fail_head_coef, cond_value_coef=cond_value_coef,
         bimodal_blend_alpha=bimodal_blend_alpha, bimodal_detach_trunk=bimodal_detach_trunk,
@@ -1725,7 +1731,8 @@ def update(model, episodes, *, device, gamma=1.0, gae_lambda=0.95, clip=0.2,
                                               pbrs_phase_gate=pbrs_phase_gate)
     phase_ent = core._phase_entropy_vector(entropy_coef, phase_entropy_coefs)
     steps, forks, deck_credits, failures, openings, pbrs = core._prepare(
-        model, episodes, gamma, gae_lambda, pbrs_config=config)
+        model, episodes, gamma, gae_lambda, pbrs_config=config, rollout_blend_alpha=bimodal_blend_alpha,
+        legacy_pbrs_diagnostics=bimodal is None)
     options = core._stability_options(normalize_advantages=normalize_advantages, advantage_clip=advantage_clip,
                                       max_grad_norm=max_grad_norm, value_loss_type=value_loss_type,
                                       huber_delta=huber_delta, value_clip=value_clip, target_kl=target_kl)

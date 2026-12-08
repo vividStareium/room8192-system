@@ -42,6 +42,7 @@ _CONTEXT_BRANCH = {KINDS.index("event"): 0, KINDS.index("shop_mid"): 1, KINDS.in
 _DECK_PHASE = KINDS.index("deck")
 _SHOP_FINAL_PHASE = KINDS.index("shop_final")
 _room256_input_capture = ContextVar("room256_input_capture", default=None)
+_rollout_blend_alpha = ContextVar("rollout_blend_alpha", default=None)
 
 
 def _context_branches(steps):
@@ -200,7 +201,7 @@ def _decide(model, kind, options, reference_id, reference_probability, rng, *, n
     if client is not None:
         value = v3._number(raw_value, "critic value")
     elif getattr(model, "has_bimodal_critic", False) or popart_state is not None:
-        alpha = _blend_alpha(blend_alpha)
+        alpha = _blend_alpha(_rollout_blend_alpha.get() if blend_alpha is None else blend_alpha)
         _check_popart_blend(popart_state, alpha)
         prediction = (model.critic_values(model.params, cache, blend_alpha=alpha) if popart_state is None
                       else denormalize_critic_value(model, model.params, cache, popart_state))
@@ -311,6 +312,15 @@ class _Step:
     aux_target: np.ndarray | None = None
     critic_weight: float = 1.0
     failed: bool = False
+    truncated: bool = False
+
+    @property
+    def real_failure(self):
+        return self.failed and not self.truncated
+
+    @property
+    def bimodal_supervise(self):
+        return self.critic_weight > 0 and not self.truncated
 
 
 @dataclass
@@ -330,7 +340,8 @@ class _Room256Trace(list):
         self.item_rows = item_rows
 
 
-def _recorded_step(model, record, old_value, advantage, target, *, room256_item_table=None, failed=False):
+def _recorded_step(model, record, old_value, advantage, target, *, room256_item_table=None, failed=False,
+                   truncated=False):
     if record.get("sampled") is not True:
         raise ValueError("PPO requires an actual sampled decision")
     options = record["options"]
@@ -372,12 +383,27 @@ def _recorded_step(model, record, old_value, advantage, target, *, room256_item_
         item_table = None if phase == _DECK_PHASE else room256_item_table
         pack, card_indices = model._pack_room(options, kind, room256_item_table=item_table)
         return _Step(phase, pack, prior, selected, log_probs, network_logits, old_value, advantage,
-                     target, card_indices, item_table, failed=failed)
+                     target, card_indices, item_table, failed=failed, truncated=truncated)
     pack = _pack_options(model, options, kind)
-    return _Step(phase, pack, prior, selected, log_probs, network_logits, old_value, advantage, target, failed=failed)
+    return _Step(phase, pack, prior, selected, log_probs, network_logits, old_value, advantage,
+                 target, failed=failed, truncated=truncated)
 
 
-def _prepare(model, episodes, gamma, gae_lambda, *, pbrs_config=None):
+def _is_truncated(episode):
+    terminal = episode.get("terminal")
+    return (episode.get("truncated") is True
+            or isinstance(terminal, dict) and terminal.get("status") == "truncated")
+
+
+def _check_rollout_blend_alpha(episode, alpha):
+    if alpha is not None and "blend_alpha" in episode:
+        recorded = _unit_interval(episode["blend_alpha"], "episode blend_alpha")
+        if not math.isclose(recorded, alpha, abs_tol=1e-12, rel_tol=0.0):
+            raise ValueError("Rollout and PPO blend_alpha mismatch: alpha must remain frozen for the entire round")
+
+
+def _prepare(model, episodes, gamma, gae_lambda, *, pbrs_config=None, rollout_blend_alpha=None,
+             legacy_pbrs_diagnostics=False):
     config = jc_pbrs.PBRSConfig() if pbrs_config is None else pbrs_config
     steps = []
     forks = []
@@ -385,21 +411,30 @@ def _prepare(model, episodes, gamma, gae_lambda, *, pbrs_config=None):
     deck_credits = 0
     rewards = {False: [], True: []}
     raw_rewards = []
-    raw_failures = shaped_steps = sign_flips = 0
+    raw_outcomes = raw_failures = truncated_failed_flags = shaped_steps = sign_flips = 0
     shaping_sum = 0.0
     pbrs = dict(mode=config.mode, beta=config.beta, phase_gate=config.phase_gate, episodes_shaped=0,
                 max_telescope_error=0.0, mean_abs_shaping=0.0, shop_final_steps=0,
                 shop_final_sign_flip_rate=0.0, failure_rate=0.0, raw_terminal_reward_mean=0.0)
+    if rollout_blend_alpha is not None:
+        rollout_blend_alpha = _unit_interval(rollout_blend_alpha, "rollout_blend_alpha")
+        episodes = list(episodes)
+        for episode in episodes:
+            _check_rollout_blend_alpha(episode, rollout_blend_alpha)
     for ep_index, episode in enumerate(episodes):
         reward = v3._number(episode["terminal_reward"], "terminal_reward")
         failed = episode.get("failed", False)
-        if type(failed) is not bool or (failed and reward >= 0):
+        truncated = _is_truncated(episode)
+        if type(failed) is not bool or (failed and not truncated and reward >= 0):
             raise ValueError("failed episodes require an explicit negative terminal_reward")
-        rewards[failed].append(reward)
+        if not truncated:
+            rewards[failed].append(reward)
         grpo_only = episode.get("grpo_actor_only") is True
         if not grpo_only:
             raw_rewards.append(v3._number(episode.get("raw_terminal_reward", reward), "raw_terminal_reward"))
-            raw_failures += failed
+            raw_outcomes += not truncated
+            raw_failures += failed and not truncated
+            truncated_failed_flags += failed and truncated
         trace = episode["steps"]
         collected = type(trace) is _Room256Collected
         if collected:
@@ -415,11 +450,11 @@ def _prepare(model, episodes, gamma, gae_lambda, *, pbrs_config=None):
             deck_indices = [index for index, step in enumerate(trace) if step["kind"] == "deck"]
         if deck_mode == "fixed" and deck_indices:
             raise ValueError("fixed deck steps must be omitted")
-        if deck_mode == "open" and (trace or not failed):
+        if deck_mode == "open" and (trace or not (failed or truncated)):
             if deck_indices != list(range(OPEN_DECK_STEPS)):
                 raise ValueError("open deck needs five contiguous, initial sampled steps")
         if not trace:
-            if not failed:
+            if not (failed or truncated):
                 raise ValueError("a successful episode needs at least one decision")
             continue
         # Rollout records and bootstrap values are always in raw reward units.
@@ -429,9 +464,6 @@ def _prepare(model, episodes, gamma, gae_lambda, *, pbrs_config=None):
         terminal_only[-1] = reward
         if grpo_only and (collected or any(record["kind"] != "shop_final" for record in trace)):
             raise ValueError("actor-only GRPO requires archived shop_final decisions")
-        terminal = episode.get("terminal")
-        truncated = (episode.get("truncated") is True or
-                     (isinstance(terminal, dict) and terminal.get("status") == "truncated"))
         bootstrap = 0.0
         if truncated:
             supplied = episode.get("bootstrap_value")
@@ -463,7 +495,7 @@ def _prepare(model, episodes, gamma, gae_lambda, *, pbrs_config=None):
         room256_item_table = None
         if type(trace) is _Room256Trace and getattr(model, "architecture", None) in _ROOM_ARCHITECTURES:
             room256_item_table = model._pack_room256_item_table(trace.item_rows)
-        ep_aux = None if failed or grpo_only else episode.get("aux_targets")
+        ep_aux = None if failed or truncated or grpo_only else episode.get("aux_targets")
         if ep_aux is not None:
             ep_aux = np.asarray(ep_aux, dtype=np.float64)
         for index, (record, old_value, base, target) in enumerate(
@@ -478,7 +510,7 @@ def _prepare(model, episodes, gamma, gae_lambda, *, pbrs_config=None):
                     advantage = v3._number(advantage, "deck advantage")
                     deck_credits += 1
                 steps.append(replace(record, advantage=advantage, target=float(target), aux_target=ep_aux,
-                                     failed=failed))
+                                     failed=failed, truncated=truncated))
                 continue
             multi = len(record["options"]) > 1
             pbrs["shop_final_steps"] += not grpo_only and record["kind"] == "shop_final"
@@ -504,7 +536,7 @@ def _prepare(model, episodes, gamma, gae_lambda, *, pbrs_config=None):
                 advantage = v3._number(advantage, "deck advantage")
                 deck_credits += 1
             step_obj = _recorded_step(model, record, old_value, advantage, float(target),
-                                      room256_item_table=room256_item_table, failed=failed)
+                                      room256_item_table=room256_item_table, failed=failed, truncated=truncated)
             if grpo_only:
                 step_obj = replace(step_obj, critic_weight=0.0)
             elif ep_aux is not None:
@@ -520,7 +552,14 @@ def _prepare(model, episodes, gamma, gae_lambda, *, pbrs_config=None):
         raise ValueError("failure rewards must be below every successful terminal reward")
     pbrs["mean_abs_shaping"] = shaping_sum / max(shaped_steps, 1)
     pbrs["shop_final_sign_flip_rate"] = sign_flips / max(pbrs["shop_final_steps"], 1)
-    pbrs["failure_rate"] = raw_failures / max(len(raw_rewards), 1)
+    pbrs["failure_rate"] = raw_failures / max(raw_outcomes, 1)
+    if legacy_pbrs_diagnostics and config.enabled and raw_outcomes != len(raw_rewards):
+        # The original PBRS diagnostic records the rollout's failed-flag
+        # fraction, including technical endings. Preserve that report field
+        # for legacy PBRS callers and expose the actual outcome rate separately.
+        pbrs["real_failure_rate"] = pbrs["failure_rate"]
+        pbrs["failure_rate"] = (raw_failures + truncated_failed_flags) / len(raw_rewards)
+        pbrs["failure_rate_basis"] = "legacy_episode_failed_flag"
     if raw_rewards:
         pbrs["raw_terminal_reward_mean"] = math.fsum(reward / len(raw_rewards) for reward in raw_rewards)
     return steps, forks, deck_credits, len(rewards[True]), openings, pbrs
@@ -742,9 +781,9 @@ def _rescale_popart(model, steps, state, adam_state):
 def _critic_subset_counts(steps):
     ok = fail = 0
     for step in steps:
-        if step.critic_weight > 0:
-            fail += step.failed
-            ok += not step.failed
+        if step.bimodal_supervise:
+            fail += step.real_failure
+            ok += not step.real_failure
     return ok, fail
 
 
@@ -775,26 +814,32 @@ def _isolated_readouts(settings):
 
 
 class _BimodalReport:
-    def __init__(self, config, steps, critic_count, value_loss_type, huber_delta):
+    def __init__(self, config, steps, value_loss_type, huber_delta):
         self.config = config
-        self.critic_count = critic_count
         self.ok_count, self.fail_count = _critic_subset_counts(steps)
+        self.count = max(self.ok_count + self.fail_count, 1)
+        self.truncated_count = sum(step.truncated and step.critic_weight > 0 for step in steps)
         self.loss_type, self.delta = value_loss_type, huber_delta
-        self.bce = self.brier = self.p_fail = self.actual_fail = 0.0
+        self.bce = self.brier = self.p_fail = 0.0
         self.ok_abs = self.fail_abs = self.old_abs = self.old_ok_abs = self.mixture_abs = 0.0
+        self.old_bias = self.mixture_bias = 0.0
+        self.calibration_error = [0.0] * 10
         self.aux_loss = 0.0
 
     def add(self, parts, decision, step, derivative, raw_v_old):
-        i, y, target = decision, step.failed, step.target
+        i, y, target = decision, step.real_failure, step.target
         p, logit = parts["p_fail"][i], parts["fail_logit"][i]
         bce = float(np.logaddexp(0.0, logit if not y else -logit))
         self.bce += step.critic_weight * bce
         self.brier += step.critic_weight * (p - y) ** 2
         self.p_fail += step.critic_weight * p
-        self.actual_fail += step.critic_weight * y
         old_error = abs(raw_v_old - target)
+        mix_error = parts["v_mixture"][i] - target
         self.old_abs += old_error
-        self.mixture_abs += abs(parts["v_mixture"][i] - target)
+        self.mixture_abs += abs(mix_error)
+        self.old_bias += raw_v_old - target
+        self.mixture_bias += mix_error
+        self.calibration_error[min(int(p * 10), 9)] += p - y
         if y:
             cond_value, cond_count, index = parts["v_fail"][i], self.fail_count, 2
             self.fail_abs += abs(cond_value - target)
@@ -803,7 +848,7 @@ class _BimodalReport:
             self.ok_abs += abs(cond_value - target)
             self.old_ok_abs += old_error
         if self.config.fail_head_coef:
-            weight = self.config.fail_head_coef * step.critic_weight / self.critic_count
+            weight = self.config.fail_head_coef * step.critic_weight / self.count
             self.aux_loss += weight * bce
             if derivative is not None:
                 error = -np.exp(-np.logaddexp(0.0, logit)) if y else p
@@ -816,15 +861,19 @@ class _BimodalReport:
                 derivative[index, i] = weight * slope
 
     def metrics(self):
-        return dict(enabled=True, alpha=self.config.alpha, fail_head_coef=self.config.fail_head_coef,
+        return dict(enabled=True, alpha=self.config.alpha, frozen_alpha=self.config.alpha,
+                    fail_head_coef=self.config.fail_head_coef,
                     cond_value_coef=self.config.cond_value_coef, detach_trunk=self.config.detach_trunk,
-                    fail_bce=self.bce / self.critic_count, fail_brier=self.brier / self.critic_count,
-                    mean_p_fail=self.p_fail / self.critic_count, actual_fail_rate=self.actual_fail / self.critic_count,
+                    fail_bce=self.bce / self.count, fail_brier=self.brier / self.count,
+                    mean_p_fail=self.p_fail / self.count, actual_fail_rate=self.fail_count / self.count,
+                    fail_calibration_ece=math.fsum(map(abs, self.calibration_error)) / self.count,
+                    truncated_excluded_steps=self.truncated_count,
                     v_ok_mae=self.ok_abs / max(self.ok_count, 1),
                     v_fail_mae=self.fail_abs / max(self.fail_count, 1),
-                    v_old_mae=self.old_abs / max(self.ok_count + self.fail_count, 1),
+                    v_old_mae=self.old_abs / self.count, v_old_mean_bias=self.old_bias / self.count,
                     v_old_ok_mae=self.old_ok_abs / max(self.ok_count, 1),
-                    v_mixture_mae=self.mixture_abs / max(self.ok_count + self.fail_count, 1))
+                    v_mixture_mae=self.mixture_abs / self.count,
+                    v_mixture_mean_bias=self.mixture_bias / self.count)
 
 
 def _critic_metrics(before, after, metrics, popart_state, rescale):
@@ -980,7 +1029,7 @@ def _batch(model, steps, *, clip, entropy_coef, value_coef, grad=None, replay=Fa
     with_grad = grad is not None
     critic_count = _critic_count(steps)
     alpha = 0.0 if bimodal is None else bimodal.alpha
-    bimodal_report = (_BimodalReport(bimodal, steps, critic_count, value_loss_type, huber_delta)
+    bimodal_report = (_BimodalReport(bimodal, steps, value_loss_type, huber_delta)
                       if bimodal is not None else None)
     raw_abs = 0.0
     if popart_state is not None and value_clip is not None:
@@ -1032,7 +1081,7 @@ def _batch(model, steps, *, clip, entropy_coef, value_coef, grad=None, replay=Fa
             if alpha:
                 values = (1.0 - alpha) * parts["v_old"] + alpha * parts["v_mixture"]
             elif split_policy:
-                values = model.critic_values(params, cache) if parts is None else parts["v_old"]
+                values = model.critic_values(params, cache)
             else:
                 values = None
             aux_derivative = np.zeros((3, len(chunk))) if with_grad and parts is not None else None
@@ -1062,14 +1111,17 @@ def _batch(model, steps, *, clip, entropy_coef, value_coef, grad=None, replay=Fa
                         old_value = popart_state.normalize(old_value)
                     objective, slope = _value_objective(value, target, old_value,
                                                         value_loss_type, huber_delta, value_clip)
-                    if bimodal_report is not None:
+                    if bimodal_report is not None and step.bimodal_supervise:
                         raw_old = parts["v_old"][decision] if alpha else raw_value
                         bimodal_report.add(parts, decision, step, aux_derivative, raw_old)
                     stats["value_loss"] += step.critic_weight * objective
                     if with_grad:
                         error = slope * step.critic_weight
                         if alpha:
-                            blend_derivative[decision] = alpha * value_coef * error / critic_count
+                            # Keep the frozen blended baseline for clipping.
+                            # A bootstrap target only trains the scalar branch.
+                            if step.bimodal_supervise:
+                                blend_derivative[decision] = alpha * value_coef * error / critic_count
                             error *= 1.0 - alpha
                         if split_policy:
                             critic_derivative[decision] = value_coef * error / critic_count
@@ -1325,6 +1377,7 @@ def update(model, episodes, *, gamma=1.0, gae_lambda=0.95, clip=0.2, entropy_coe
             deep._validate_adam_state(adam_state, **model._layout())
     elif adam_state is not None:
         raise ValueError("adam_state requires persist_adam=True")
+    bimodal_blend_alpha = _blend_alpha(bimodal_blend_alpha)
     bimodal, popart_state = _critic_options(
         model, fail_head_coef=fail_head_coef, cond_value_coef=cond_value_coef,
         bimodal_blend_alpha=bimodal_blend_alpha, bimodal_detach_trunk=bimodal_detach_trunk,
@@ -1332,7 +1385,8 @@ def update(model, episodes, *, gamma=1.0, gae_lambda=0.95, clip=0.2, entropy_coe
     config = jc_pbrs.resolve_pbrs_config(pbrs_mode=pbrs_mode, pbrs_beta=pbrs_beta, pbrs_phase_gate=pbrs_phase_gate)
     phase_ent = _phase_entropy_vector(entropy_coef, phase_entropy_coefs)
     steps, forks, deck_credits, failures, openings, pbrs = _prepare(
-        model, episodes, gamma, gae_lambda, pbrs_config=config)
+        model, episodes, gamma, gae_lambda, pbrs_config=config, rollout_blend_alpha=bimodal_blend_alpha,
+        legacy_pbrs_diagnostics=bimodal is None)
     options = _stability_options(normalize_advantages=normalize_advantages, advantage_clip=advantage_clip,
                                  max_grad_norm=max_grad_norm, value_loss_type=value_loss_type,
                                  huber_delta=huber_delta, value_clip=value_clip, target_kl=target_kl)
