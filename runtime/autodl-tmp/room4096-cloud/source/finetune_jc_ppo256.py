@@ -1595,7 +1595,8 @@ def ppo_episodes(rows, race_objective=LEGACY_RACE_OBJECTIVE):
     episodes = []
     for row, reward in zip(rows, rewards, strict=True):
         trace = row['trace']
-        if type(trace) is core._Room256Collected:
+        collected = type(trace) is core._Room256Collected
+        if collected:
             step_count = len(trace.steps)
             deck_count = sum(step.phase == core._DECK_PHASE for step in trace.steps)
         else:
@@ -1629,10 +1630,30 @@ def ppo_episodes(rows, race_objective=LEGACY_RACE_OBJECTIVE):
         episodes.append(episode)
         for grpo_ep in row.get('shop_grpo_episodes') or ():
             branch = dict(grpo_ep, aux_targets=aux_targets)
+            if collected:
+                # This branch used the same rollout backend as its career.
+                # Keep its recorded behavior distribution for the live PPO audit.
+                branch['grpo_collected_behavior'] = True
             if 'blend_alpha' in episode:
                 branch['blend_alpha'] = episode['blend_alpha']
             episodes.append(branch)
     return episodes
+
+
+def shop_grpo_batch_diagnostics(rows):
+    total = kept = dropped = 0
+    for row in rows:
+        group = row.get('shop_grpo_summary')
+        has_episodes = bool(row.get('shop_grpo_episodes'))
+        if group is None and not has_episodes:
+            continue
+        total += 1
+        kept += has_episodes
+        dropped += group is not None and group.get('dropped') is True
+    if not total:
+        return {}
+    return dict(effective_group_ratio=kept / total, dropped_zero_spread_groups=dropped,
+                total_grpo_groups=total)
 
 
 def summary(rows, new_card):
@@ -1777,7 +1798,7 @@ def room_option_width(episodes, limit):
               for episode in episodes for step in (
                   episode['steps'].steps if type(episode['steps']) is core._Room256Collected
                   else episode['steps']))
-    width = max(widths)
+    width = max(widths, default=0)
     train.require(limit is None or width <= limit,
                   f'--gpu-option-batch {limit} cannot fit a {width}-option room decision')
     return width
@@ -2309,6 +2330,7 @@ def _run(args, *, resident, score_resident_rollout, persistent_pool, _async_chec
             if schedule is not None:
                 schedule.mark_round_finished(round_id)
             update_seconds = update_finished - update_started
+            ppo.update(shop_grpo_batch_diagnostics(rows))
             batch_timing.update(ppo_seconds=update_seconds, ppo_steps=ppo['steps'])
             if not backend_reported_total:
                 emit_phase_timing('ppo_total', update_seconds)

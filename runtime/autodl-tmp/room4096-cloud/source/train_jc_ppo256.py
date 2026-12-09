@@ -353,14 +353,24 @@ def run_career(ep, model, space, stats, rng, *, include_trace=True, fork_seeds=(
                     ep._shop_grpo_done = True
                     from practice_room.advisor import jc_shop_grpo as _shop_grpo
                     grpo_panels = int(os.environ.get('ROOM256_JC_PANEL_BLOCKS', '2') or '2')
+                    grpo_config = _shop_grpo.resolve_shop_grpo_config()
                     grpo_started = perf_counter()
                     grpo_res = _shop_grpo.sample_shop_grpo(
                         ep, model, space, num_samples=grpo_k,
                         base_seed=(int(getattr(ep.game, 'seed', 0)) * 31 + int(stop.serial)) & 0xFFFFFF,
                         panel_blocks=grpo_panels,
+                        rloo=grpo_config.rloo,
+                        drop_zero_spread=grpo_config.drop_zero_spread,
+                        eval_dedup=grpo_config.eval_dedup,
                     )
                     stats['fork_evaluation'] += perf_counter() - grpo_started
                     ep._shop_grpo_episodes = _shop_grpo.build_shop_grpo_ppo_episodes(grpo_res)
+                    ep._shop_grpo_summary = {key: grpo_res[key] for key in (
+                        'rloo', 'exact_zero_spread', 'eval_dedup_enabled', 'eval_total_branches',
+                        'eval_unique_builds', 'eval_cache_hits', 'shared_prefix_len',
+                        'shared_prefix_steps', 'total_shop_steps', 'shared_prefix_ratio')}
+                    ep._shop_grpo_summary['dropped'] = (
+                        grpo_config.drop_zero_spread and grpo_res['exact_zero_spread'])
             if room:
                 executed = v3.execute(ep, stop, step, stats, architecture=ROOM256_ARCHITECTURE)
             else:
@@ -442,6 +452,8 @@ def _play(seed, model, team_space, *, deck_mode, include_trace=True, include_gam
                profile=stats, player_seconds=perf_counter() - start, forks=forks, pid=os.getpid())
     if getattr(ep, '_shop_grpo_episodes', None):
         row['shop_grpo_episodes'] = ep._shop_grpo_episodes
+    if getattr(ep, '_shop_grpo_summary', None):
+        row['shop_grpo_summary'] = ep._shop_grpo_summary
     if include_game:
         row.update(game=game, opening_game=opening_game, timing=native)
     return row

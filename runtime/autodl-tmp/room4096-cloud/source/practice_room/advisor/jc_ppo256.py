@@ -427,15 +427,17 @@ def _prepare(model, episodes, gamma, gae_lambda, *, pbrs_config=None, rollout_bl
         truncated = _is_truncated(episode)
         if type(failed) is not bool or (failed and not truncated and reward >= 0):
             raise ValueError("failed episodes require an explicit negative terminal_reward")
+        grpo_only = episode.get("grpo_actor_only") is True
+        trace = episode["steps"]
+        if grpo_only and not trace:
+            continue
         if not truncated:
             rewards[failed].append(reward)
-        grpo_only = episode.get("grpo_actor_only") is True
         if not grpo_only:
             raw_rewards.append(v3._number(episode.get("raw_terminal_reward", reward), "raw_terminal_reward"))
             raw_outcomes += not truncated
             raw_failures += failed and not truncated
             truncated_failed_flags += failed and truncated
-        trace = episode["steps"]
         collected = type(trace) is _Room256Collected
         if collected:
             if getattr(model, "architecture", None) not in _ROOM_ARCHITECTURES:
@@ -538,7 +540,8 @@ def _prepare(model, episodes, gamma, gae_lambda, *, pbrs_config=None, rollout_bl
             step_obj = _recorded_step(model, record, old_value, advantage, float(target),
                                       room256_item_table=room256_item_table, failed=failed, truncated=truncated)
             if grpo_only:
-                step_obj = replace(step_obj, critic_weight=0.0)
+                step_obj = replace(step_obj, critic_weight=0.0,
+                                   collected=episode.get("grpo_collected_behavior") is True)
             elif ep_aux is not None:
                 step_obj = replace(step_obj, aux_target=ep_aux)
             steps.append(step_obj)
@@ -1243,6 +1246,11 @@ def _integer(value, label):
     return int(value)
 
 
+def _has_training_signal(steps):
+    # Forced GRPO decisions have neither a policy objective nor critic weight.
+    return any(len(step.prior) > 1 or step.critic_weight > 0 for step in steps)
+
+
 def _adam(model, steps, rng, rate, epochs, batch_size, settings, stability, *,
           persist_adam=False, adam_state=None):
     if adam_state is None:
@@ -1267,6 +1275,8 @@ def _adam(model, steps, rng, rate, epochs, batch_size, settings, stability, *,
         order = rng.permutation(len(steps))
         for start in range(0, len(steps), batch_size):
             selection = [steps[index] for index in order[start:start + batch_size]]
+            if not _has_training_signal(selection):
+                continue
             grad = {name: np.zeros_like(weight) for name, weight in model.params.items()}
             kl = [0.0, 0] if stability.target_kl is not None else None
             _, _, active = _batch(model, selection, grad=grad, kl=kl, **settings)
@@ -1367,8 +1377,6 @@ def update(model, episodes, *, gamma=1.0, gae_lambda=0.95, clip=0.2, entropy_coe
     if not 0 < clip < 1 or min(entropy_coef, value_coef) < 0:
         raise ValueError("clip must be in (0, 1) and loss coefficients must be nonnegative")
     episodes = list(episodes)
-    if not episodes:
-        raise ValueError("PPO needs at least one episode")
     if persist_adam:
         from . import jc_ppo_deep as deep
         if getattr(model, "architecture", None) not in deep.ROOM_ARCHITECTURES:

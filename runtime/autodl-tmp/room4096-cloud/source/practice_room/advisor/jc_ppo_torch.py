@@ -1518,11 +1518,13 @@ def _adam(torch, params, steps, tensor, *, seed, rate, epochs, batch_size, setti
     for _ in range(epochs):
         order = rng.permutation(len(steps))
         for start in range(0, len(steps), batch_size):
+            selection = [steps[index] for index in order[start:start + batch_size]]
+            if not core._has_training_signal(selection):
+                continue
             if optimizer_step_seconds is not None:
                 if sample.device.type == "cuda":
                     torch.cuda.synchronize(sample.device)
                 step_started = perf_counter_ns()
-            selection = [steps[index] for index in order[start:start + batch_size]]
             kl = [0.0, 0] if stability is not None and stability.target_kl is not None else None
             active = _gradients(
                 torch, params, selection, tensor, settings, depth, option_batch, timing, fixed=fixed,
@@ -1725,8 +1727,6 @@ def update(model, episodes, *, device, gamma=1.0, gae_lambda=0.95, clip=0.2,
     if not 0 < clip < 1 or min(entropy_coef, value_coef) < 0:
         raise ValueError("clip must be in (0, 1) and loss coefficients must be nonnegative")
     episodes = list(episodes)
-    if not episodes:
-        raise ValueError("PPO needs at least one episode")
     config = core.jc_pbrs.resolve_pbrs_config(pbrs_mode=pbrs_mode, pbrs_beta=pbrs_beta,
                                               pbrs_phase_gate=pbrs_phase_gate)
     phase_ent = core._phase_entropy_vector(entropy_coef, phase_entropy_coefs)
@@ -1914,7 +1914,7 @@ def update(model, episodes, *, device, gamma=1.0, gae_lambda=0.95, clip=0.2,
         if not used:
             for name in ("ctx_down", "ctx_side", "ctx_peer"):
                 output[name] = model.params[name]
-    trained = model.with_params(output) if steps else model
+    trained = model.with_params(output) if stability.minibatches else model
     if timing is not None:
         finish_phase("readback_export_host_ns", "readback_export")
     metrics, after = {}, {"replayed": False}
