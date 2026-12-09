@@ -172,9 +172,11 @@ def install_system_only_checks(coordinator):
         require(isinstance(points, list), 'System state has no committed resident_curve')
         return list(points)
 
-    def commit_resident_round(root, state, batch, number, seed, timing, disks, points, status, selections=None):
+    def commit_resident_round(root, state, batch, number, seed, timing, disks, points, status, selections=None,
+                              *, _async_checkpoint=None):
         committed = original_commit_resident_round(
-            root, state, batch, number, seed, timing, disks, points, status, selections=selections)
+            root, state, batch, number, seed, timing, disks, points, status, selections=selections,
+            _async_checkpoint=_async_checkpoint)
         require(isinstance(committed, dict), 'Resident round commit returned no state')
         committed['resident_curve'] = list(points)
         coordinator.save_state(root, committed)

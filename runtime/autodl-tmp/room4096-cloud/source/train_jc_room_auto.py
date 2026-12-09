@@ -34,6 +34,7 @@ import tempfile
 from threading import Event, Thread
 import time
 import traceback
+from types import SimpleNamespace
 import uuid
 import zipfile
 
@@ -44,6 +45,8 @@ REPO = Path(__file__).resolve().parent
 sys.dont_write_bytecode = True
 if str(REPO) not in sys.path:
     sys.path.insert(0, str(REPO))
+
+from practice_room.advisor import jc_opt_profiles
 
 WORK_BASE = Path('D:/Uma-Training-Ops/room-auto-20261128')
 INITIAL = REPO / 'seed/room256-seed.npz'
@@ -408,10 +411,10 @@ def uses_gpu_rollout(config):
     device = config.get('update_device', '')
     if not isinstance(device, str) or device.split(':')[0] != 'cuda':
         return False
-    explicit = config.get('gpu_rollout')
-    if explicit is not None:
-        return bool(explicit)
     env_override = os.environ.get(GPU_ROLLOUT_ENV)
+    explicit = config.get('gpu_rollout')
+    if explicit is not None and (jc_opt_profiles.PRESET_ENV not in os.environ or env_override is None):
+        return bool(explicit)
     if env_override is not None:
         return env_override.strip().lower() not in ('0', 'false', 'no', 'off', '')
     return True
@@ -857,7 +860,8 @@ def work_environment(root, release, config=None):
         if isinstance(profile, dict) and profile.get('path'):
             env[REFERENCE_PROFILE_ENV] = str(profile['path'])
         if config.get('update_device', '').split(':')[0] == 'cuda':
-            env[GPU_ROLLOUT_ENV] = '1' if uses_gpu_rollout(config) else '0'
+            if jc_opt_profiles.PRESET_ENV not in env or GPU_ROLLOUT_ENV not in env:
+                env[GPU_ROLLOUT_ENV] = '1' if uses_gpu_rollout(config) else '0'
         else:
             env.pop(GPU_ROLLOUT_ENV, None)
     return env
@@ -2654,8 +2658,15 @@ def commit_resident_round(root, state, batch, number, seed, timing, disks, point
 def run_resident_rounds(root, state, limit, minutes):
     import finetune_jc_ppo256 as fine
 
-    config = fine.resolve_async_checkpoint_config()
     with ExitStack() as resources:
+        if jc_opt_profiles.PRESET_ENV in os.environ:
+            import torch
+
+            args = SimpleNamespace(update_device=state.get('config', {}).get('update_device', ''))
+            profile = (fine._apply_trainer_opt_profile(args) if torch.cuda.is_available()
+                       else jc_opt_profiles.resolve_opt_profile())
+            resources.enter_context(jc_opt_profiles.scoped_opt_environment(profile.env))
+        config = fine.resolve_async_checkpoint_config()
         options = {}
         if fine.persistent_workers_enabled():
             options['persistent_pool'] = resources.enter_context(fine.PersistentRolloutPool())

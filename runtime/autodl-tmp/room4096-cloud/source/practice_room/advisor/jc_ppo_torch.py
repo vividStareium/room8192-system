@@ -593,7 +593,8 @@ class _RoomInputs:
         return self._take(self.item_rows, indices)
 
 
-def _visible_contexts(torch, params, group, tensor, timing=None, *, fixed=None, ids=None, gemm=_matmul):
+def _visible_contexts(torch, params, group, tensor, timing=None, *, fixed=None, ids=None,
+                      gemm=_matmul, critic_only=False):
     # Each decision supplies one global row and zero or more item rows. The
     # counts stay on CPU; only the pooled context broadcasts to candidates.
     if fixed is None:
@@ -607,8 +608,9 @@ def _visible_contexts(torch, params, group, tensor, timing=None, *, fixed=None, 
         counts = fixed.counts[ids].tolist()
         if timing is not None:
             _record_phase(timing, "minibatch_pack_upload_host_ns", pack_start)
-    has_critic = "critic_global_w" in params
-    global_weight = params["obs_global_w"]
+    has_critic = not critic_only and "critic_global_w" in params
+    prefix = "critic" if critic_only else "obs"
+    global_weight = params[prefix + "_global_w"]
     if has_critic:
         global_weight = torch.cat((global_weight, params["critic_global_w"]), dim=1)
     context = gemm(globals_, global_weight)
@@ -629,7 +631,7 @@ def _visible_contexts(torch, params, group, tensor, timing=None, *, fixed=None, 
             items = fixed.items(ids, pad_to=pad_to)
             if timing is not None:
                 _record_phase(timing, "minibatch_pack_upload_host_ns", pack_start)
-        item_weight = params["obs_item_w"]
+        item_weight = params[prefix + "_item_w"]
         if has_critic:
             item_weight = torch.cat((item_weight, params["critic_item_w"]), dim=1)
         encoded = torch.tanh(gemm(items, item_weight))
@@ -657,7 +659,7 @@ def _visible_contexts(torch, params, group, tensor, timing=None, *, fixed=None, 
         context = context + pooled
     if has_critic:
         return torch.split(context, (params["obs_global_w"].shape[1], params["critic_global_w"].shape[1]), dim=1)
-    return context, None
+    return (None, context) if critic_only else (context, None)
 
 
 def _visible_hidden(torch, params, hidden, context, width, gemm=_matmul):
@@ -880,7 +882,7 @@ class _CompiledBackwardError(RuntimeError):
 
 def _gradient_attempt(torch, params, steps, tensor, settings, depth, option_batch, timing, fixed,
                       gemm, trunk, readout, batched_loss, padding_waste, ratios, scaler, loss_parts,
-                      kl_rows=None, compiler=None, dual_samples=None):
+                      kl_rows=None, compiler=None, attempt_dual_rows=None):
     actor_total = max(sum(len(step.prior) > 1 for step in steps), 1)
     critic_count = core._critic_count(steps)
     bimodal = settings.get("bimodal")
@@ -892,7 +894,7 @@ def _gradient_attempt(torch, params, steps, tensor, settings, depth, option_batc
     for chunk, loss_groups in _microbatches(steps, option_batch, batched_loss, padding_waste, directml):
         forward_start = perf_counter_ns() if timing is not None else 0
         compiled_before = compiler.compiled_calls if compiler is not None else 0
-        dual_rows = [] if dual_samples is not None else None
+        dual_rows = [] if attempt_dual_rows is not None else None
         loss = _chunk_loss(torch, params, chunk, loss_groups, tensor, settings, depth, timing, fixed,
                            gemm, trunk, readout, len(steps), actor_total, activity, ratios, loss_parts,
                            critic_count, kl_rows, compiler, dual_rows)
@@ -920,9 +922,8 @@ def _gradient_attempt(torch, params, steps, tensor, settings, depth, option_batc
             timing["candidate_groups"] += len(loss_groups)
             timing["candidate_rows"] += sum(width * len(group) for _, width, group in chunk)
         if dual_rows:
-            # Keep only detached decision rows on device, for a single microbatch.
-            rows = dual_rows[0] if len(dual_rows) == 1 else torch.cat(dual_rows)
-            dual_samples.append(rows.cpu().numpy())
+            rows = dual_rows[0] if len(dual_rows) == 1 else torch.cat(dual_rows, dim=0)
+            attempt_dual_rows.append(rows.detach().contiguous().clone())
             del rows, dual_rows
     return activity, finite
 
@@ -946,7 +947,7 @@ def _option_budget(budget, params, steps, depth, option_batch, extra_bytes):
 def _gradients(torch, params, steps, tensor, settings, depth, option_batch, timing=None, *,
                fixed=None, budget=None, extra_bytes=0, gemm=_matmul, trunk=_residual_trunk,
                readout=nullcontext, batched_loss=None, padding_waste=0.35, ratio_report=None,
-               scaler=None, loss_parts=None, kl=None, compiler=None, dual_report=None):
+               scaler=None, loss_parts=None, kl=None, compiler=None, dual_report=None, dual_device_rows=None):
     """Accumulate the entire logical minibatch before advancing any Adam clock."""
     device = next(iter(params.values())).device
     if batched_loss is None:
@@ -961,7 +962,7 @@ def _gradients(torch, params, steps, tensor, settings, depth, option_batch, timi
         ratios = [] if ratio_report is not None else None
         kl_rows = [] if kl is not None else None
         attempt_losses = [] if loss_parts is not None else None
-        dual_samples = [] if dual_report is not None else None
+        attempt_dual_rows = [] if dual_device_rows is not None or dual_report is not None else None
         attempt_timing = timing.copy() if timing is not None else None
         activity = finite = None
         smaller = working_options
@@ -971,13 +972,15 @@ def _gradients(torch, params, steps, tensor, settings, depth, option_batch, timi
             activity, finite = _gradient_attempt(
                 torch, params, steps, tensor, settings, depth, working_options, attempt_timing, fixed,
                 gemm, trunk, readout, batched_loss, padding_waste, ratios, scaler, attempt_losses, kl_rows,
-                compiler, dual_samples)
+                compiler, attempt_dual_rows)
             ratio_metrics = _ratio_metrics(torch, ratios) if ratios is not None else None
             active, finite_gradients = _gradient_flags(torch, params, tensor, activity, finite, attempt_timing, scaler)
             if kl_rows:
                 count = sum(len(step.prior) > 1 for step in steps)
                 attempt_kl = (float(torch.stack(kl_rows).sum().item()) * count, count)
         except torch.OutOfMemoryError:
+            if attempt_dual_rows is not None:
+                attempt_dual_rows.clear()
             release_compile = compiler is not None and (not compiler.disabled or bool(compiler.wrappers))
             if budget is not None or release_compile:
                 current = working_options or sum(len(step.prior) for step in steps)
@@ -991,12 +994,16 @@ def _gradients(torch, params, steps, tensor, settings, depth, option_batch, timi
                 compiler.disable("oom")
             clear_cache |= device.type == "cuda"
         except _CompiledBackwardError as error:
+            if attempt_dual_rows is not None:
+                attempt_dual_rows.clear()
             compiler.disable(f"compile_error:{error}")
             release_compile = True
             clear_cache |= device.type == "cuda"
         else:
             if finite_gradients:
                 break
+            if attempt_dual_rows is not None:
+                attempt_dual_rows.clear()
             if scaler is None or scaler.get_scale() <= 1:
                 raise ValueError("nonfinite Torch PPO gradient")
             scaler.update(new_scale=max(1, scaler.get_scale() * scaler.get_backoff_factor()))
@@ -1004,7 +1011,7 @@ def _gradients(torch, params, steps, tensor, settings, depth, option_batch, timi
         # The failed attempt's traceback and graph have left scope.
         for weight in params.values():
             weight.grad = None
-        del ratios, attempt_losses, kl_rows, activity, finite, dual_samples
+        del ratios, attempt_losses, kl_rows, activity, finite, attempt_dual_rows
         if release_compile:
             compiler.close(empty_cache=False)
         if clear_cache:
@@ -1022,9 +1029,11 @@ def _gradients(torch, params, steps, tensor, settings, depth, option_batch, timi
         ratio_report.update(ratio_metrics)
     if kl_rows:
         kl[:] = attempt_kl
-    if dual_samples:
-        for rows in dual_samples:
-            dual_report.extend(rows)
+    if attempt_dual_rows:
+        if dual_device_rows is not None:
+            dual_device_rows.extend(attempt_dual_rows)
+        else:
+            dual_report.extend(torch.cat(attempt_dual_rows, dim=0).cpu().numpy())
     return active
 
 
@@ -1089,6 +1098,102 @@ def _critic_values(torch, params, group, width, hidden, mask, sizes, value_state
 
 def _critic_readout(params, features, prefix):
     return (features @ params[prefix + "_w"][:, None]).squeeze(1) + params[prefix + "_b"][0]
+
+
+def _split_critic_features(torch, params, phase, width, group, tensor, fixed, gemm):
+    ids = None if fixed is None else fixed.ids(group)
+    cards = (_packed_field(group, 1, tensor) if fixed is None else fixed.gather(fixed.fields[1], ids))
+    card_rows = cards.mean(dim=1)
+    compact = core._joined_card_indices(group)
+    if compact is not None:
+        if cards.device.type == "privateuseone":
+            card_rows = tensor(compact[:, None] == np.arange(len(cards))) @ card_rows
+        else:
+            index = (torch.as_tensor(compact, dtype=torch.int64, device=cards.device)
+                     if fixed is None else fixed.device_indices(compact))
+            card_rows = card_rows.index_select(0, index)
+    card_state = card_rows.reshape(len(group), width, -1).mean(dim=1)
+    critic_input = gemm(card_state, params["critic_card_w"]) + params["critic_phase_b"][phase]
+    if phase != core._DECK_PHASE:
+        _, context = _visible_contexts(torch, params, group, tensor, fixed=fixed, ids=ids,
+                                       gemm=gemm, critic_only=True)
+        critic_input = critic_input + context
+    return _critic_mlp(critic_input, params.get("critic_residual_w"), params.get("critic_residual_b"),
+                       torch=torch, gemm=gemm)
+
+
+def _critic_chunk_features(torch, params, chunk, tensor, depth, fixed, gemm):
+    if "critic_global_w" in params:
+        for phase, width, group in chunk:
+            yield group, _split_critic_features(torch, params, phase, width, group, tensor, fixed, gemm)
+        return
+    for _, width, group, states, *_ in _chunk_predictions(
+            torch, params, chunk, _loss_groups(chunk, False), tensor, depth, None, fixed, gemm, _residual_trunk):
+        yield group, states.reshape(len(group), width, -1).mean(dim=1)
+
+
+def _post_update_critic_metrics(torch, params, steps, tensor, settings, depth, option_batch, *,
+                                fixed=None, budget=None, readout=nullcontext):
+    """Reduce critic readouts in bounded chunks, keeping only totals on device."""
+    bimodal, popart = settings.get("bimodal"), settings.get("popart_state")
+    report = (core._BimodalReport(bimodal, steps, settings["value_loss_type"], settings["huber_delta"])
+              if bimodal is not None else None)
+    critic_count = core._critic_count(steps)
+    steps = [step for step in steps if step.critic_weight and (popart is not None or step.bimodal_supervise)]
+    if budget is not None and steps:
+        option_batch = _option_budget(budget, params, steps, depth, option_batch, 0)
+    raw_abs = 0.0
+    sums = None
+    with torch.no_grad(), readout():
+        if report is not None:
+            bins = tensor(range(10))
+        for chunk in _groups(steps, option_batch):
+            for group, features in _critic_chunk_features(torch, params, chunk, tensor, depth, fixed, _matmul):
+                v_old = (features @ params["value_w"][:, None]).squeeze(1) + params["value_bias"][0]
+                target = tensor([step.target for step in group])
+                weight = tensor([step.critic_weight for step in group])
+                raw_old = popart.denormalize(v_old) if popart is not None else v_old
+                if popart is not None:
+                    raw_abs = raw_abs + (weight * (raw_old - target).abs()).sum()
+                if report is None:
+                    continue
+                fail_logit = _critic_readout(params, features, "fail")
+                p_fail = fail_logit.sigmoid()
+                v_ok = _critic_readout(params, features, "v_ok")
+                v_fail = _critic_readout(params, features, "v_fail")
+                mixture = (1.0 - p_fail) * v_ok + p_fail * v_fail
+                y = tensor([step.real_failure for step in group])
+                supervised = tensor([step.bimodal_supervise for step in group])
+                ok, fail = supervised * (1.0 - y), supervised * y
+                signed = (1.0 - 2.0 * y) * fail_logit
+                bce = signed.clamp_min(0) + (-signed.abs()).exp().log1p()
+                error = p_fail - y
+                old_error, mix_error = raw_old - target, mixture - target
+                totals = dict(bce=(supervised * weight * bce).sum(),
+                              brier=(supervised * weight * error.square()).sum(),
+                              p_fail=(supervised * weight * p_fail).sum(),
+                              old_abs=(supervised * old_error.abs()).sum(),
+                              old_bias=(supervised * old_error).sum(),
+                              old_ok_abs=(ok * old_error.abs()).sum(),
+                              mixture_abs=(supervised * mix_error.abs()).sum(),
+                              mixture_bias=(supervised * mix_error).sum(),
+                              ok_abs=(ok * (v_ok - target).abs()).sum(),
+                              fail_abs=(fail * (v_fail - target).abs()).sum())
+                bin_ids = (p_fail * 10).floor().clamp_max(9)
+                calibration = ((bin_ids[:, None] == bins) * (supervised * error)[:, None]).sum(dim=0)
+                packed = torch.cat((torch.stack(tuple(totals.values())), calibration))
+                sums = packed if sums is None else sums + packed
+    metrics = {}
+    if report is not None:
+        if sums is not None:
+            packed = sums.tolist()
+            for name, value in zip(totals, packed):
+                setattr(report, name, value)
+            report.calibration_error = packed[len(totals):]
+        metrics["bimodal_critic"] = report.metrics()
+    if popart is not None:
+        metrics["raw_value_mae"] = float(raw_abs) / critic_count
+    return metrics
 
 
 def _blend_critic(params, features, v_old, bimodal, *, truncated=None):
@@ -1575,6 +1680,7 @@ def _adam(torch, params, steps, tensor, *, seed, rate, epochs, batch_size, setti
     foreach_adam = (sample.device.type != "privateuseone" and
                     os.environ.get("UMA_PPO_FOREACH_ADAM", "0").strip().lower() in ("1", "true", "on"))
     items = []
+    dual_device_rows = [] if dual_report is not None else None
     isolated = core._isolated_readouts(settings)
 
     def change(name, row, time):
@@ -1599,7 +1705,7 @@ def _adam(torch, params, steps, tensor, *, seed, rate, epochs, batch_size, setti
                 torch, params, selection, tensor, settings, depth, option_batch, timing, fixed=fixed,
                 budget=budget, extra_bytes=weight_bytes * (1 + amp_active), gemm=gemm, trunk=trunk,
                 readout=readout, padding_waste=padding_waste, scaler=scaler, ratio_report=ratio_report, kl=kl,
-                compiler=compiler, dual_report=dual_report)
+                compiler=compiler, dual_device_rows=dual_device_rows)
             ratio_report = None
             # KL describes the policy before this Adam step. Skip the step
             # and its clocks once earlier steps have moved it too far.
@@ -1653,6 +1759,10 @@ def _adam(torch, params, steps, tensor, *, seed, rate, epochs, batch_size, setti
                 optimizer_step_seconds.append((perf_counter_ns() - step_started) / 1e9)
         if stability is not None and stability.finish_epoch():
             break
+    if dual_device_rows:
+        packed = torch.cat(dual_device_rows, dim=0).cpu().numpy()
+        dual_device_rows.clear()
+        dual_report.extend(packed)
     # Cumulative clocks can be nonzero for heads that had no update here.
     updated_heads = times > starting_head_times
     if not persist_adam:
@@ -1709,8 +1819,9 @@ def update(model, episodes, *, device, gamma=1.0, gae_lambda=0.95, clip=0.2,
 
     All arguments and rollout contracts have core.update semantics. Devices are
     explicit; CUDA/DirectML optimize float32 and return the original float64
-    schema. That conversion does not recover lost float32 precision. Reporting
-    uses core's CPU64 metrics; device_info is separate from the PPO report.
+    schema. That conversion does not recover lost float32 precision. When
+    replay_after is disabled, post-update critic metrics use device readouts.
+    device_info is separate from the PPO report.
     CUDA admits an option cap against the memory budget and can reduce it after
     a forward/backward OOM. With no explicit cap, CUDA requests 2048 options
     by default and other backends retain the per-phase/width grouping. An
@@ -1731,7 +1842,7 @@ def update(model, episodes, *, device, gamma=1.0, gae_lambda=0.95, clip=0.2,
     CPU64 model forward, and per-decision checks/metrics and final aggregation.
     optimizer_total_host_ns
     includes forward_loss_host_ns, backward_host_ns, finite_activity_sync_host_ns,
-    adam_host_dispatch_ns, and untimed bookkeeping such as grouping and shuffling.
+    adam_host_dispatch_ns, post-update device critic metrics, and untimed bookkeeping.
     forward_loss_host_ns includes minibatch_pack_upload_host_ns (forward/loss
     inputs). Readback/export includes float64 conversion and model construction.
     CPU64 post metrics include report construction. Device setup includes existing
@@ -1880,6 +1991,7 @@ def update(model, episodes, *, device, gamma=1.0, gae_lambda=0.95, clip=0.2,
         if timing is not None:
             finish_phase("device_setup_host_ns", "device_setup")
         ratio_report = {}
+        metrics, after = {}, {"replayed": False}
         with _cuda_precision(torch, native, amp, budget) as (gemm, readout), ExitStack() as compile_resources:
             compiler = _BucketedCompiledRunner(torch, native, compile_config, budget, gemm)
             if not compiler.disabled:
@@ -1943,11 +2055,18 @@ def update(model, episodes, *, device, gamma=1.0, gae_lambda=0.95, clip=0.2,
                 padding_waste=padding_waste, ratio_report=ratio_report, stability=stability,
                 parameter_tensor=parameter_tensor, compiler=compiler if compile_config.enabled else None,
                 optimizer_step_seconds=optimizer_step_seconds, dual_report=dual_report)
+            for name in params:
+                params[name].grad = None
+            if not replay_after and (bimodal is not None or popart_state is not None):
+                # With zero Adam steps, these are still the uploaded parameters of
+                # the model we return. Restored inactive float32 rows likewise
+                # equal their original checkpoint values rounded to device dtype.
+                metrics = _post_update_critic_metrics(
+                    torch, params, steps, tensor, settings, model.depth, option_batch,
+                    fixed=fixed, budget=budget, readout=readout)
             if audit_call is not None:
                 _CUDA_AUDIT_CALLS[native] = audit_call
             del fixed
-            for name in params:
-                params[name].grad = None
             del scaler
         if timing is not None:
             finish_phase("optimizer_total_host_ns", "dml_optimize", (
@@ -1998,11 +2117,9 @@ def update(model, episodes, *, device, gamma=1.0, gae_lambda=0.95, clip=0.2,
     trained = model.with_params(output) if stability.minibatches else model
     if timing is not None:
         finish_phase("readback_export_host_ns", "readback_export")
-    metrics, after = {}, {"replayed": False}
-    if replay_after or bimodal is not None or popart_state is not None:
-        metrics, _, _ = core._batch(trained, steps, phase_entropy=replay_after, **settings)
-        if replay_after:
-            after = metrics
+    if replay_after:
+        metrics, _, _ = core._batch(trained, steps, phase_entropy=True, **settings)
+        after = metrics
     delta = trained.params["heads"] - model.params["heads"]
     critic_report = core._critic_metrics(before, after, metrics, popart_state, rescale)
     report = {
