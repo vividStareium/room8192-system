@@ -47,6 +47,7 @@ if str(REPO) not in sys.path:
     sys.path.insert(0, str(REPO))
 
 from practice_room.advisor import jc_opt_profiles
+from practice_room.advisor.jc_popart import rl_state_digest, validate_rl_state
 
 WORK_BASE = Path('D:/Uma-Training-Ops/room-auto-20261128')
 INITIAL = REPO / 'seed/room256-seed.npz'
@@ -289,12 +290,13 @@ def _fsync_directory(directory):
         os.close(fd)
 
 
-def atomic_json(path, value):
+def atomic_json_fsync(path, payload):
+    """Flush a same-directory temporary file before replacing the JSON record."""
     path = local_path(path)
     temporary = path.with_name(f'.{path.name}.{uuid.uuid4().hex}.tmp')
     try:
         with temporary.open('xb') as stream:
-            stream.write(json_bytes(value))
+            stream.write(json_bytes(payload))
             stream.flush()
             os.fsync(stream.fileno())
         acl(temporary)
@@ -311,6 +313,9 @@ def atomic_json(path, value):
         acl(path)
     finally:
         temporary.unlink(missing_ok=True)
+
+
+atomic_json = atomic_json_fsync
 
 
 def _read_npy_scalar_int(raw):
@@ -1029,7 +1034,8 @@ def trainer_command(config, pending, output):
     return command
 
 
-def trainer_child(argv, *, resident=None, persistent_pool=None):
+def trainer_child(argv, *, resident=None, persistent_pool=None, incoming_rl_state=None, training_round_id=None,
+                  parent_checkpoint_sha256=None, init_rl_state=False):
     parser = argparse.ArgumentParser(add_help=False, allow_abbrev=False, argument_default=argparse.SUPPRESS)
     parser.add_argument('--_parent-pid', dest='_parent_pid', type=int)
     for key in PPO_LIMITS:
@@ -1054,7 +1060,9 @@ def trainer_child(argv, *, resident=None, persistent_pool=None):
     if resident is None:
         return fine.run(args)
     options = {'persistent_pool': persistent_pool} if persistent_pool is not None else {}
-    return fine.run(args, resident=resident, score_resident_rollout=preferred_training_score, **options)
+    return fine.run(args, resident=resident, score_resident_rollout=preferred_training_score,
+                    incoming_rl_state=incoming_rl_state, training_round_id=training_round_id,
+                    parent_checkpoint_sha256=parent_checkpoint_sha256, init_rl_state=init_rl_state, **options)
 
 
 def rollout_model_identity(report, frozen):
@@ -1208,7 +1216,13 @@ def verify_training(config, pending, output):
 
 
 def save_state(root, state):
-    atomic_json(root / 'state.json', state)
+    if (rl_state := state.get('rl_state')) is not None:
+        validate_rl_state(rl_state)
+        require(type(state.get('rounds_completed')) is int and state['rounds_completed'] == rl_state['round_id']
+                and state.get('current', {}).get('sha256') == rl_state['source_checkpoint_file_sha256']
+                and state.get('source_adam_iteration', rl_state['source_adam_iteration'])
+                == rl_state['source_adam_iteration'], 'rl_state differs from the committed checkpoint pointer')
+    atomic_json_fsync(root / 'state.json', state)
 
 
 def _sync_checkpoint_dir(path):
@@ -2627,14 +2641,32 @@ def commit_resident_round(root, state, batch, number, seed, timing, disks, point
     if checkpoint_dir is not None:
         pending['checkpoint_dir'] = str(checkpoint_dir)
     verified, trainer_report, frozen = verify_training(config, pending, destination)
-    receipt = dict(verified, exit_code=0, timing=timing)
+    child_sha = verified['checkpoint']['sha256']
+    update = trainer_report['batches'][0]
+    child_param_sha = batch.rl_state['source_parameter_sha256']
+    iteration = batch.adam['adam_iteration'].item()
+    committed = validate_rl_state(
+        read_json(destination / 'rl_state.json'), expected_round_id=number, expected_file_sha256=child_sha,
+        expected_parameter_sha256=child_param_sha, expected_adam_iteration=iteration,
+        expected_objective_version=config.get('race_objective', OBJECTIVE))
+    transient = dict(committed, source_checkpoint_file_sha256=None)
+    transient['state_sha256'] = rl_state_digest(transient)
+    require(transient == batch.rl_state and trainer_report['training_round_id'] == number
+            and update['adam_persistence']['output_iteration'] == iteration,
+            'Sealed resident state differs from the completed update')
+    binding = dict(checkpoint_sha256=child_sha, checkpoint_parameter_sha256=child_param_sha,
+                   rl_state=committed, rl_state_sha256=committed['state_sha256'], source_adam_iteration=iteration)
+    require(all(all(record.get(key) == value for key, value in binding.items())
+                for record in (trainer_report, frozen, update)), 'Sealed resident receipts disagree')
+    receipt = dict(verified, **binding, exit_code=0, timing=timing, training_round_id=number)
     success = attempt / 'trainer-success.json'
-    atomic_json(success, receipt)
+    atomic_json_fsync(success, receipt)
     pending['trained'] = artifact(success)
     acl_tree(attempt)
     output, result, models, panel = score_from_training_preferred(
         root, dict(state, pending=pending), receipt, trainer_report, frozen, [timing], resident_score=batch.preferred)
-    result.update(resident_curve=points, group_time=[timing], group_time_overlaps=False, resumed=False,
+    result.update(**binding, training_round_id=number, resident_curve=points, group_time=[timing],
+                  group_time_overlaps=False, resumed=False,
                   optimizer=trainer_report['optimizer'], update_device=trainer_report['update_device'],
                   train_seed_range=dict(start=seed, end_exclusive=pending['seed_end']),
                   holdout_opening_seeds=config['holdout_seeds'], trainer_success=pending['trained'],
@@ -2643,11 +2675,16 @@ def commit_resident_round(root, state, batch, number, seed, timing, disks, point
                   orchestrator_wall_seconds=timing['wall_seconds'],
                   orchestrator_wall_scope='resident round through checkpoint')
     report = output / 'round-report.json'
-    atomic_json(report, result)
+    if 'rl_state_migration' in trainer_report:
+        result['rl_state_migration'] = trainer_report['rl_state_migration']
+    atomic_json_fsync(report, result)
+    # Persist new attempt directory entries before the state pointer can reach them.
+    _sync_checkpoint_dir(attempt.parent)
     verify_freeze(config)
     state = dict(state, **models, status=boundary_mode(root, state) or status, panel=panel,
                  pending=None, report=artifact(report), rounds_completed=number, next_seed=pending['seed_end'],
-                 head_to_head=result['previous']['head_to_head'])
+                 head_to_head=result['previous']['head_to_head'], rl_state=committed, resident_curve=list(points),
+                 source_adam_iteration=iteration)
     if selections:
         state['resident_selections'] = {**state.get('resident_selections', {}), **selections}
     commit_checkpoint_state(root, state, verified['checkpoint'])
@@ -2655,7 +2692,7 @@ def commit_resident_round(root, state, batch, number, seed, timing, disks, point
     return state
 
 
-def run_resident_rounds(root, state, limit, minutes):
+def run_resident_rounds(root, state, limit, minutes, *, init_rl_state=False):
     import finetune_jc_ppo256 as fine
 
     with ExitStack() as resources:
@@ -2668,6 +2705,8 @@ def run_resident_rounds(root, state, limit, minutes):
             resources.enter_context(jc_opt_profiles.scoped_opt_environment(profile.env))
         config = fine.resolve_async_checkpoint_config()
         options = {}
+        if init_rl_state:
+            options['init_rl_state'] = True
         if fine.persistent_workers_enabled():
             options['persistent_pool'] = resources.enter_context(fine.PersistentRolloutPool())
         if config.enabled:
@@ -2675,13 +2714,16 @@ def run_resident_rounds(root, state, limit, minutes):
         return _run_resident_rounds(root, state, limit, minutes, **options)
 
 
-def _run_resident_rounds(root, state, limit, minutes, *, persistent_pool=None, _async_checkpoint=None):
+def _run_resident_rounds(root, state, limit, minutes, *, persistent_pool=None, _async_checkpoint=None,
+                         init_rl_state=False):
     trainer_options = {'persistent_pool': persistent_pool} if persistent_pool is not None else {}
     seal_options = {'_async_checkpoint': _async_checkpoint} if _async_checkpoint is not None else {}
     config = state['config']
     validate_plan(config)
+    parent_round = state.get('rounds_completed')
+    require(type(parent_round) is int and parent_round > 0, 'Invalid resident parent round_id')
     require(IS_LINUX and uses_gpu_rollout(config) and uses_training_preferred(config)
-            and config['skip_luna'] and state['rounds_completed'] > 0
+            and config['skip_luna']
             and not state.get('compact_transition') and PERFORMANCE_TRANSITION not in config
             and BEST_OF_THREE_TRANSITION not in config
             and os.path.samefile(sys.executable, runtime_binary(config['runtime'])),
@@ -2701,8 +2743,8 @@ def _run_resident_rounds(root, state, limit, minutes, *, persistent_pool=None, _
     if threads is not None:
         environment.update(dict.fromkeys((UPDATE_BLAS_ENV, *BLAS_ENV), str(threads)))
 
-    resident = (None, None, None)
     while limit is None or completed < limit:
+        resident = (None, None, None)
         if status := boundary_mode(root, state):
             state['status'] = status
             save_state(root, state)
@@ -2720,7 +2762,13 @@ def _run_resident_rounds(root, state, limit, minutes, *, persistent_pool=None, _
         require(type(adam_iteration) is int and adam_iteration > 0, 'Resident training needs trained Adam state')
         deadline = time.monotonic() + 60 * minutes
         number, seed = state['rounds_completed'], state['next_seed']
+        incoming = state.get('rl_state')
+        if incoming is not None:
+            validate_rl_state(incoming, expected_round_id=number, expected_file_sha256=parent['sha256'],
+                              expected_adam_iteration=adam_iteration,
+                              expected_objective_version=config.get('race_objective', OBJECTIVE))
         latest = None
+        migration = None
         points = []
         latest_cohort = None
         selections = {}
@@ -2743,6 +2791,7 @@ def _run_resident_rounds(root, state, limit, minutes, *, persistent_pool=None, _
                         history.extend(points[:-1])
                         del candidate
                         latest = None
+                        resident = (None, None, None)
                         progress.unlink(missing_ok=True)
                         if state['status'] != 'ready':
                             return state
@@ -2751,8 +2800,9 @@ def _run_resident_rounds(root, state, limit, minutes, *, persistent_pool=None, _
                         state['status'] = status
                         save_state(root, state)
                         return state
-                    state.update(status='running', last_error=None)
-                    save_state(root, state)
+                    if latest is None:
+                        state.update(status='running', last_error=None)
+                        save_state(root, state)
                     atomic_json(progress, dict(base_round=state['rounds_completed'],
                                                base_report_sha256=state['report']['sha256'],
                                                collecting_round=number + 1, points=points, latest_cohort=latest_cohort))
@@ -2762,21 +2812,27 @@ def _run_resident_rounds(root, state, limit, minutes, *, persistent_pool=None, _
                         print(f'Round {number + 1}: collecting {config["episodes_per_batch"]} OPEN careers '
                               f'with {config["workers"]} rollout workers (resident CUDA)', flush=True)
                         times = []
+                        disk_options = (dict(incoming_rl_state=incoming, parent_checkpoint_sha256=parent['sha256'],
+                                             init_rl_state=init_rl_state) if latest is None else {})
                         with hook_environment(environment), timed(times, 'train'):
                             candidate = trainer_child(arguments[arguments.index('--_trainer-child') + 1:],
-                                                      resident=resident, **trainer_options)
+                                                      resident=resident, training_round_id=number + 1,
+                                                      **disk_options, **trainer_options)
                         batch = candidate.report['batches'][0]
                         adam = batch['adam_persistence']
                         require(adam['input_iteration'] == adam_iteration and
                                 candidate.adam['adam_iteration'].item() == adam['output_iteration'] > adam_iteration,
                                 'Adam clocks diverged between resident rounds')
+                        migration = candidate.report.get('rl_state_migration', migration)
+                        if migration is not None:
+                            candidate.report['rl_state_migration'] = migration
                         point = resident_point(number + 1, seed, batch, candidate.preferred, times[0]['wall_seconds'])
                         if (number + 1) % 20 == 0:
                             selections[str(number + 1)] = save_resident_selection(root, state, candidate, point)
                         retained.close()
                         retained.callback(attempt.pop_all().close)
                     latest, latest_seed, latest_time = candidate, seed, times[0]
-                    resident = (latest.child, latest.adam, batch['checkpoint_parameter_sha256'])
+                    resident = (latest.child, latest.adam, batch['checkpoint_parameter_sha256'], latest.rl_state)
                     adam_iteration = adam['output_iteration']
                     number += 1
                     points.append(point)
@@ -2958,6 +3014,7 @@ def arguments(argv=None):
     mode.add_argument('--run', action='store_true', help='run or resume this work root')
     parser.add_argument('--resident-checkpoint-minutes', type=int, choices=range(1, 61), metavar='1..60',
                         help='keep weights and Adam in memory between checkpoints (Linux CUDA Room)')
+    parser.add_argument('--init-rl-state', action='store_true', help='explicitly initialize legacy resident RL state')
     mode.add_argument('--status', action='store_true', help='show committed and pending progress, read only')
     mode.add_argument('--preflight', action='store_true',
                       help='read-only check of source pins, native release, provenance, Adam state, and device')
@@ -3188,10 +3245,11 @@ def main(argv=None):
             limit = None if args.continuous else args.rounds or 1
             minutes = args.resident_checkpoint_minutes or state['config'].get('resident_checkpoint_minutes')
             if minutes is None:
+                require(not args.init_rl_state, '--init-rl-state requires resident mode')
                 state = run_rounds(root, state, limit, admission)
             else:
                 require(admission is None, 'Resident mode requires the same native release throughout')
-                state = run_resident_rounds(root, state, limit, minutes)
+                state = run_resident_rounds(root, state, limit, minutes, init_rl_state=args.init_rl_state)
         if state['status'] != 'ready' or not args.run:
             show_status(root, state)
     return 0

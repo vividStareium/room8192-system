@@ -44,6 +44,7 @@ _SHOP_FINAL_PHASE = KINDS.index("shop_final")
 _AUX_PARAMS = ("aux_w", "aux_b", "critic_aux_w", "critic_aux_b")
 _room256_input_capture = ContextVar("room256_input_capture", default=None)
 _rollout_blend_alpha = ContextVar("rollout_blend_alpha", default=None)
+_rollout_popart_state = ContextVar("rollout_popart_state", default=None)
 
 
 def _context_branches(steps):
@@ -181,6 +182,8 @@ def _decide(model, kind, options, reference_id, reference_probability, rng, *, n
             own_room_options=False, blend_alpha=None, popart_state=None):
     phase = v3._phase(kind)
     client = _rollout_client()
+    if popart_state is None:
+        popart_state = _rollout_popart_state.get()
     if own_room_options:
         prior = np.zeros(len(options))
         pack, indices = model._pack_room(options, kind, generated=True)

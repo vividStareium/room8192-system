@@ -81,6 +81,10 @@ import train_jc_ppo256 as train
 from practice_room.advisor import jc_expanded_pool as pool, jc_ppo256 as core
 from practice_room.advisor import jc_bimodal_schedule
 from practice_room.advisor.jc_joint_actions import LOCKED_CARD
+from practice_room.advisor.jc_popart import (
+    PopArtState, build_rl_state, popart_state_sha256, resolve_popart_config, rl_state_digest, validate_rl_state,
+)
+from train_jc_room_auto import atomic_json_fsync, _fsync_directory
 
 os.environ.update(dict.fromkeys(BLAS_ENV, str(UPDATE_BLAS_THREADS)))
 
@@ -135,6 +139,8 @@ def arguments(argv=None):
     parser.add_argument('--checkpoint-output-dir', type=Path,
                         help='write start, batch, and final checkpoints under a separate local directory')
     parser.add_argument('--checkpoint', type=Path, default=ROOT / 'models/island-jc-ppo256.json')
+    parser.add_argument('--rl-state', type=Path, help='committed rl_state.json bound to --checkpoint')
+    parser.add_argument('--init-rl-state', action='store_true', help='explicitly initialize legacy RL state')
     parser.add_argument('--architecture', choices=('ppo256', *DEEP_ARCHITECTURES),
                         help='NPZ auto-detects architecture; deep256_room256_trial migrates from deep4096_visible256')
     parser.add_argument('--update-device', type=parse_update_device, default='numpy',
@@ -299,12 +305,13 @@ def persistent_workers_enabled(environ=None):
     return str(env.get(PERSISTENT_WORKERS_ENV, '0')).strip().lower() in ('1', 'true', 'on')
 
 
-def collect_timed(jobs, checkpoint, frozen, workers, output, timing, origin):
+def collect_timed(jobs, checkpoint, frozen, workers, output, timing, origin, *, rollout_config=None):
     """The thread only orchestrates independent spawned CPU rollout workers."""
     timing['validation_started_seconds'] = perf_counter() - origin
     try:
         if accepts_timing_keyword(collect, '_allow_batched_rollout'):
-            return collect(jobs, checkpoint, frozen, workers, output, _allow_batched_rollout=False)
+            options = {'_rollout_config': rollout_config} if rollout_config is not None else {}
+            return collect(jobs, checkpoint, frozen, workers, output, _allow_batched_rollout=False, **options)
         return collect(jobs, checkpoint, frozen, workers, output)
     finally:
         timing['validation_finished_seconds'] = perf_counter() - origin
@@ -491,9 +498,13 @@ def parameter_deltas(old, new, architecture):
                               for key, value in old.params.items()})
 
 
-def save_checkpoint(path, model, architecture, *, phase_timing=None, phase_progress=None, adam_state=None):
+def save_checkpoint(path, model, architecture, *, phase_timing=None, phase_progress=None, adam_state=None,
+                    expected_parameter_sha256=None):
     train.require(not path.exists(), f'Output file already exists: {path}')
     checked_model(model, architecture)
+    if expected_parameter_sha256 is not None:
+        train.require(parameter_sha(model, architecture) == expected_parameter_sha256,
+                      'Checkpoint model differs from the expected parameter SHA')
     started = perf_counter()
     if architecture in DEEP_ARCHITECTURES:
         save = deep_api().save_model
@@ -1047,14 +1058,16 @@ class AsyncArchiveWriter:
 
 
 def worker_play(job, *, archive_timing=False, prepare_ppo=False, archive_raw=False,
-                rollout_blend_alpha=None, verification_epoch=None):
+                rollout_blend_alpha=None, rollout_popart_state=None, verification_epoch=None):
     inputs = [] if prepare_ppo else None
     token = core._room256_input_capture.set(inputs)
     blend_token = core._rollout_blend_alpha.set(rollout_blend_alpha)
+    popart_token = core._rollout_popart_state.set(rollout_popart_state)
     try:
         return _worker_play(job, archive_timing=archive_timing, inputs=inputs, archive_raw=archive_raw,
                             verification_epoch=verification_epoch)
     finally:
+        core._rollout_popart_state.reset(popart_token)
         core._rollout_blend_alpha.reset(blend_token)
         core._room256_input_capture.reset(token)
 
@@ -1266,7 +1279,8 @@ def collect(jobs, checkpoint, frozen, workers, output, *, head_to_head=False, ph
             _keep_room256_indices=False, _reuse_room256_inputs=False,
             _rollout_config=None, _rollout_model=None, _allow_batched_rollout=True,
             _resident_parameter_sha=None, _async_archive=None,
-            _worker_concurrency: int | None = None, _persistent_pool=None):
+            _worker_concurrency: int | None = None, _persistent_pool=None,
+            _training_round_id=None, _checkpoint_parameter_sha256=None, _input_checkpoint_file_sha256=None):
     try:
         concurrency = resolve_worker_concurrency() if _worker_concurrency is None else _worker_concurrency
         if type(concurrency) is not int or not 1 <= concurrency <= 8:
@@ -1276,7 +1290,9 @@ def collect(jobs, checkpoint, frozen, workers, output, *, head_to_head=False, ph
                         keep_room256_indices=_keep_room256_indices, reuse_room256_inputs=_reuse_room256_inputs,
                         rollout_config=_rollout_config, rollout_model=_rollout_model,
                         allow_batched_rollout=_allow_batched_rollout, resident_parameter_sha=_resident_parameter_sha,
-                        async_archive=_async_archive)
+                        async_archive=_async_archive, training_round_id=_training_round_id,
+                        checkpoint_parameter_sha256=_checkpoint_parameter_sha256,
+                        input_checkpoint_file_sha256=_input_checkpoint_file_sha256)
     except BaseException:
         if _persistent_pool is not None:
             _persistent_pool.abort()
@@ -1285,7 +1301,8 @@ def collect(jobs, checkpoint, frozen, workers, output, *, head_to_head=False, ph
 
 def _collect(jobs, checkpoint, frozen, workers, output, *, concurrency, persistent_pool,
              head_to_head, phase_timing, keep_room256_indices, reuse_room256_inputs,
-             rollout_config, rollout_model, allow_batched_rollout, resident_parameter_sha, async_archive):
+             rollout_config, rollout_model, allow_batched_rollout, resident_parameter_sha, async_archive,
+             training_round_id, checkpoint_parameter_sha256, input_checkpoint_file_sha256):
     from practice_room.japan_cup import jc_training_release
     release = frozen.get('training_release')
     release_binding = jc_training_release.worker_binding(release)
@@ -1300,7 +1317,10 @@ def _collect(jobs, checkpoint, frozen, workers, output, *, concurrency, persiste
         name = source.relative_to(ROOT).as_posix()
         # Honor a caller's source pin and otherwise freeze the exact helper loaded for this collection.
         sources = {name: train.file_sha(source), **sources}
-    checksum = checkpoint_sha(checkpoint) if resident_parameter_sha is None else resident_parameter_sha
+    file_sha = checkpoint_sha(checkpoint) if resident_parameter_sha is None else None
+    rollout_parameter_sha = resident_parameter_sha or (
+        frozen.get('rollout_parameter_sha256') if training_round_id is not None else None)
+    checksum = rollout_parameter_sha or file_sha
     started = perf_counter()
     architecture = frozen.get('architecture')
     worker_count = min(workers, len(jobs))
@@ -1311,15 +1331,16 @@ def _collect(jobs, checkpoint, frozen, workers, output, *, concurrency, persiste
         rollout_config = rollout_inference_api().resolve_config(update_device=update_spec)
     active_rollout = (rollout_config if allow_batched_rollout and jobs
                       and rollout_config is not None and rollout_config.enabled else None)
+    rollout_popart = getattr(rollout_config, 'popart_state', None)
     blend_alpha = (rollout_config.blend_alpha if rollout_config is not None
                    and (rollout_config.record_blend_alpha or rollout_config.blend_alpha) else None)
     if rollout_config is None and 'UMA_PPO_BIMODAL_BLEND_ALPHA' in os.environ:
         blend_alpha = core._blend_alpha(None)
 
-    if resident_parameter_sha is not None:
+    if rollout_parameter_sha is not None:
         train.require(active_rollout is not None and rollout_model is not None
                       and architecture in train.ROOM_ARCHITECTURES,
-                      'Fileless rollout requires the resident Room model and GPU inference')
+                      'Resident rollout requires the Room model and GPU inference')
     rollout_server = None
     persistent_executor = None
     binding = {}
@@ -1328,12 +1349,20 @@ def _collect(jobs, checkpoint, frozen, workers, output, *, concurrency, persiste
     if persistent_pool is not None:
         train.require(active_rollout is not None and architecture in train.ROOM_ARCHITECTURES,
                       'Persistent workers require batched Room rollout')
+    if active_rollout is not None or (checkpoint_parameter_sha256 is None and resident_parameter_sha is None):
+        if rollout_model is None:
+            rollout_model = load_checkpoint(checkpoint, architecture)
+        # Unbound collection can use an input encoder without model parameters.
+        if checkpoint_parameter_sha256 is None and (
+                training_round_id is not None or hasattr(rollout_model, 'params')):
+            model_architecture = getattr(rollout_model, 'architecture', None) or architecture or 'ppo256'
+            checkpoint_parameter_sha256 = parameter_sha(rollout_model, model_architecture)
     if active_rollout is not None:
-        server_model = rollout_model if rollout_model is not None else load_checkpoint(checkpoint, architecture)
+        server_model = rollout_model
         if architecture in train.ROOM_ARCHITECTURES:
             train.require(server_model.architecture == architecture, 'Rollout server architecture mismatch')
-        if resident_parameter_sha is None:
-            train.require(checkpoint_sha(checkpoint) == checksum, 'Frozen checkpoint changed before rollout server start')
+        if file_sha is not None:
+            train.require(checkpoint_sha(checkpoint) == file_sha, 'Frozen checkpoint changed before rollout server start')
         if persistent_pool is None:
             rollout_server = rollout_inference_api().BatchedRolloutServer(
                 server_model, active_rollout, max_workers=worker_count,
@@ -1386,6 +1415,8 @@ def _collect(jobs, checkpoint, frozen, workers, output, *, concurrency, persiste
                 worker_options['archive_raw'] = True
             if blend_alpha is not None:
                 worker_options['rollout_blend_alpha'] = blend_alpha
+            if active_rollout is None and rollout_popart is not None:
+                worker_options['rollout_popart_state'] = rollout_popart
             grouped_workers = concurrency > 1 or persistent_executor is not None
             if release_verify is not None:
                 (binding if grouped_workers else worker_options)['verification_epoch'] = verification_epoch
@@ -1518,11 +1549,14 @@ def _collect(jobs, checkpoint, frozen, workers, output, *, concurrency, persiste
               f'max {rollout_telemetry["max_batch_decisions"]} dec / {rollout_telemetry["max_batch_options"]} opts, '
               f'multi_ep={rollout_telemetry["multi_episode_batches"]}, '
               f'fwd={rollout_telemetry["server_forward_seconds"]:.3f}s)', flush=True)
-    if resident_parameter_sha is None:
-        train.require(checkpoint_sha(checkpoint) == checksum, 'Checkpoint changed during rollout')
+    if file_sha is not None:
+        train.require(checkpoint_sha(checkpoint) == file_sha, 'Checkpoint changed during rollout')
     manifest = dict(directory=output.name, checkpoint_sha256=checksum, episodes=entries,
-                    workers=worker_count,
+                    checkpoint_parameter_sha256=resident_parameter_sha or checkpoint_parameter_sha256,
+                    checkpoint_file_sha256=input_checkpoint_file_sha256 or file_sha, workers=worker_count,
                     wall_seconds=perf_counter() - started)
+    if training_round_id is not None:
+        manifest['training_round_id'] = training_round_id
     if head_to_head:
         manifest['head_to_head'] = True
         manifest['head_to_head_source_sha256'] = sources[name]
@@ -1533,6 +1567,7 @@ def _collect(jobs, checkpoint, frozen, workers, output, *, concurrency, persiste
     if rollout_telemetry is not None:
         manifest['collection_device'] = active_rollout.collection_device_label()
         manifest['rollout_inference'] = rollout_telemetry
+    manifest.setdefault('rollout_inference', {})['popart_state_sha256'] = popart_state_sha256(rollout_popart)
     manifest['manifest_sha256'] = write_json(output / 'manifest.json', manifest)
     if phase_timing is not None:
         phase_timing.update(rollout_archive_seconds=archive_seconds, rollout_archive_files=len(entries),
@@ -1836,10 +1871,24 @@ def room_option_width(episodes, limit):
     return width
 
 
+def verify_rollout_rl_binding(manifest, *, training_round_id, popart_sha, parameter_sha, file_sha, incoming):
+    inference = manifest.get('rollout_inference')
+    train.require(type(manifest.get('training_round_id')) is int
+                  and manifest['training_round_id'] == training_round_id, 'Rollout training_round_id mismatch')
+    train.require(isinstance(inference, dict) and 'popart_state_sha256' in inference
+                  and inference['popart_state_sha256'] == popart_sha, 'Rollout popart_state_sha256 mismatch')
+    train.require(manifest.get('checkpoint_parameter_sha256') == parameter_sha
+                  and (incoming is None or incoming['source_parameter_sha256'] == parameter_sha),
+                  'Rollout checkpoint_parameter_sha256 mismatch')
+    train.require('checkpoint_file_sha256' in manifest and manifest['checkpoint_file_sha256'] == file_sha
+                  and (incoming is None or incoming['source_checkpoint_file_sha256'] == file_sha),
+                  'Rollout checkpoint_file_sha256 mismatch')
+
+
 class ResidentBatch:
     """One completed PPO update whose parent and child have not been serialized."""
 
-    def __init__(self, output, parent, child, adam, report, frozen, preferred, checkpoint_output=None):
+    def __init__(self, output, parent, child, adam, report, frozen, preferred, checkpoint_output=None, *, rl_state=None):
         self.output = output
         self.checkpoint_output = checkpoint_output or output
         self.parent = parent
@@ -1848,12 +1897,39 @@ class ResidentBatch:
         self.report = report
         self.frozen = frozen
         self.preferred = preferred
+        self.rl_state = rl_state
 
     def seal(self, *, _async_checkpoint=None):
         """Write the normal round artifacts at a recovery boundary."""
         output, report, frozen = self.output, self.report, self.frozen
         architecture = report['architecture']
         batch = report['batches'][0]
+        child_options, parent_options = {}, {}
+        if self.rl_state is not None:
+            training_round_id = report['training_round_id']
+            child_param_sha = batch['checkpoint_parameter_sha256']
+            iteration = self.adam['adam_iteration'].item()
+            validate_rl_state(self.rl_state, require_committed=False, expected_round_id=training_round_id,
+                              expected_parameter_sha256=child_param_sha, expected_adam_iteration=iteration,
+                              expected_objective_version=report['race_objective'])
+            train.require(self.rl_state['source_checkpoint_file_sha256'] is None,
+                          'Unsealed resident rl_state must have a null source_checkpoint_file_sha256')
+            train.require(batch['adam_persistence']['output_iteration'] == iteration,
+                          'Resident child Adam binding changed before sealing')
+            rollout_binding = frozen['rl_state']
+            incoming = rollout_binding['incoming']
+            input_file_sha = report['input_checkpoint_file_sha256']
+            validate_rl_state(incoming, require_committed=input_file_sha is not None,
+                              expected_round_id=training_round_id - 1, expected_file_sha256=input_file_sha,
+                              expected_parameter_sha256=report['input_parameter_sha256'],
+                              expected_adam_iteration=batch['adam_persistence']['input_iteration'],
+                              expected_objective_version=report['race_objective'])
+            verify_rollout_rl_binding(batch['rollout'], training_round_id=training_round_id,
+                                      popart_sha=rollout_binding['popart_state_sha256'],
+                                      parameter_sha=report['input_parameter_sha256'], file_sha=input_file_sha,
+                                      incoming=incoming)
+            parent_options['expected_parameter_sha256'] = report['input_parameter_sha256']
+            child_options['expected_parameter_sha256'] = child_param_sha
         checkpoint_output = self.checkpoint_output
         batch_checkpoint_dir = checkpoint_output / 'batch-0001'
         batch_checkpoint_dir.mkdir(exist_ok=True)
@@ -1861,18 +1937,30 @@ class ResidentBatch:
         child_path = batch_checkpoint_dir / 'checkpoint.npz'
         final = checkpoint_output / 'checkpoint.npz'
         started = perf_counter()
-        parent_sha = save_checkpoint(parent_path, self.parent, architecture)
+        parent_sha = save_checkpoint(parent_path, self.parent, architecture, **parent_options)
         if _async_checkpoint is None:
             child_sha = save_checkpoint(child_path, self.child, architecture, adam_state=self.adam,
-                                        phase_progress=emit_phase_timing)
+                                        phase_progress=emit_phase_timing, **child_options)
         else:
             checkpoint_timing = batch['phase_timing'].setdefault('checkpoint', {})
             checkpoint_timing['snapshot_bytes'] = _async_checkpoint.submit(
                 child_path, self.child, architecture, adam_state=self.adam, phase_timing=checkpoint_timing,
-                phase_progress=emit_phase_timing)
+                phase_progress=emit_phase_timing, **child_options)
             delta = parameter_deltas(self.parent, self.child, architecture)
             child_sha = _async_checkpoint.drain().sha256
         publish_large_checkpoint(child_path, final, child_sha)
+        _fsync_directory(checkpoint_output)
+        if self.rl_state is not None:
+            committed = dict(self.rl_state, source_checkpoint_file_sha256=child_sha)
+            committed['state_sha256'] = rl_state_digest(committed)
+            validate_rl_state(committed, expected_file_sha256=child_sha, expected_parameter_sha256=child_param_sha,
+                              expected_round_id=training_round_id, expected_adam_iteration=iteration)
+            atomic_json_fsync(output / 'rl_state.json', committed)
+            frozen['rollout_rl_state'] = rollout_binding
+            for receipt in (frozen, batch, report):
+                receipt.update(checkpoint_sha256=child_sha, checkpoint_parameter_sha256=child_param_sha,
+                               rl_state=committed, rl_state_sha256=committed['state_sha256'],
+                               source_adam_iteration=iteration)
         elapsed = perf_counter() - started
         emit_phase_timing('checkpoint', elapsed)
         batch['phase_timing']['checkpoint_seconds'] = elapsed
@@ -1889,9 +1977,9 @@ class ResidentBatch:
                       total_parameter_delta=delta, checkpoint_publication=dict(
                           method='same-volume exclusive hardlink', source=str(child_path), source_sha256=child_sha),
                       wall_seconds=report['wall_seconds'] + elapsed)
-        write_json(output / 'freeze.json', frozen)
-        write_json(output / 'batch-0001/update.json', batch)
-        write_json(output / 'report.json', report)
+        atomic_json_fsync(output / 'freeze.json', frozen)
+        atomic_json_fsync(output / 'batch-0001/update.json', batch)
+        atomic_json_fsync(output / 'report.json', report)
         return parent_path, parent_sha
 
 
@@ -1924,12 +2012,21 @@ def _apply_trainer_opt_profile(args):
     return jc_opt_profiles.apply_opt_profile(environ=env, **hardware)
 
 
-def run(args, *, resident=None, score_resident_rollout=None, persistent_pool=None, _async_checkpoint=None):
+def run(args, *, resident=None, score_resident_rollout=None, persistent_pool=None, _async_checkpoint=None,
+        incoming_rl_state=None, init_rl_state=False, training_round_id=None, parent_checkpoint_sha256=None):
     from practice_room.advisor.jc_opt_profiles import scoped_opt_environment
 
     profile = _apply_trainer_opt_profile(args)
     options = dict(resident=resident, score_resident_rollout=score_resident_rollout,
                    persistent_pool=persistent_pool)
+    if incoming_rl_state is not None:
+        options['incoming_rl_state'] = incoming_rl_state
+    if init_rl_state:
+        options['init_rl_state'] = init_rl_state
+    if training_round_id is not None:
+        options['training_round_id'] = training_round_id
+    if parent_checkpoint_sha256 is not None:
+        options['parent_checkpoint_sha256'] = parent_checkpoint_sha256
     with scoped_opt_environment(profile.env) if profile is not None else nullcontext():
         if profile is not None:
             options['opt_profile'] = profile
@@ -1940,7 +2037,8 @@ def run(args, *, resident=None, score_resident_rollout=None, persistent_pool=Non
         return _run(args, _async_checkpoint=_async_checkpoint, **options)
 
 
-def _run(args, *, resident, score_resident_rollout, persistent_pool, _async_checkpoint, opt_profile=None):
+def _run(args, *, resident, score_resident_rollout, persistent_pool, _async_checkpoint, opt_profile=None,
+         incoming_rl_state=None, init_rl_state=False, training_round_id=None, parent_checkpoint_sha256=None):
     preflight_started = perf_counter()
     update_blas = update_blas_configuration(args)
     # Preflight before reading weights or creating a run. Missing both means old v2.
@@ -1961,7 +2059,21 @@ def _run(args, *, resident, score_resident_rollout, persistent_pool, _async_chec
         train.require(not any(checkpoint_output.iterdir()), 'Checkpoint output directory must be empty')
         args.checkpoint_output_dir = checkpoint_output
     resident_input = resident is not None and resident[0] is not None
+    rl_state_file = getattr(args, 'rl_state', None)
+    if rl_state_file is not None:
+        train.require(incoming_rl_state is None, 'Supply incoming rl_state through only one input')
+        incoming_rl_state = validate_rl_state(json.loads(rl_state_file.read_text(encoding='utf-8')))
+    if resident is not None and len(resident) == 4 and resident[3] is not None:
+        train.require(incoming_rl_state is None, 'Supply incoming rl_state through only one input')
+        incoming_rl_state = resident[3]
+    if incoming_rl_state is not None:
+        validate_rl_state(incoming_rl_state, require_committed=not resident_input)
+    if training_round_id is None:
+        training_round_id = 1 if incoming_rl_state is None else incoming_rl_state['round_id'] + 1
+    train.require(type(training_round_id) is int and training_round_id > 0, 'Invalid training_round_id')
     input_sha = None if resident_input else checkpoint_sha(checkpoint)
+    if parent_checkpoint_sha256 is not None:
+        train.require(input_sha == parent_checkpoint_sha256, 'Input checkpoint differs from the committed parent file SHA')
     is_npz = checkpoint.suffix.lower() == '.npz'
     requested_architecture = getattr(args, 'architecture', None)
     train.require(requested_architecture in (None, 'ppo256', *DEEP_ARCHITECTURES), 'Unknown architecture')
@@ -1972,6 +2084,16 @@ def _run(args, *, resident, score_resident_rollout, persistent_pool, _async_chec
         args, requested_architecture or ('deep1536' if is_npz else 'ppo256'))
     rollout_config, rollout_info = resolve_rollout_inference(update_info)
     schedule = jc_bimodal_schedule.resolve_bimodal_schedule_config()
+    popart_config = resolve_popart_config()
+    init_rl_state = init_rl_state or getattr(args, 'init_rl_state', False)
+    migrate_rl_state = incoming_rl_state is None and not resident_input and init_rl_state
+    if (resident is not None and not resident_input and incoming_rl_state is None
+            and (popart_config.enabled or schedule) and not migrate_rl_state):
+        raise RuntimeError('Legacy state lacks rl_state. Pass --init-rl-state for explicit migration.')
+    resident_schedule = None
+    if resident is not None and schedule is not None:
+        # Resident rounds carry the schedule snapshot. Calibration advances it in the held-out batch path.
+        resident_schedule, schedule = schedule.to_dict(), None
     explicit_alpha = ('UMA_PPO_BIMODAL_BLEND_ALPHA' in
                       (os.environ if opt_profile is None else opt_profile.overrides))
     bind_alpha = schedule is not None or explicit_alpha
@@ -1990,7 +2112,7 @@ def _run(args, *, resident, score_resident_rollout, persistent_pool, _async_chec
     weights_only_adam = getattr(args, 'weights_only_adam', False)
     adam_state = None
     if resident_input:
-        original, adam_state, _ = resident
+        original, adam_state, _ = resident[:3]
     elif is_npz and adam_capable and not weights_only_adam and requested_architecture in (
             None, *train.ROOM_ARCHITECTURES):
         # Restore once from the direct parent; the rollout start copy is weights-only.
@@ -2001,13 +2123,39 @@ def _run(args, *, resident, score_resident_rollout, persistent_pool, _async_chec
     input_architecture = original.architecture if is_npz else 'ppo256'
     architecture = requested_architecture or input_architecture
     room = architecture in train.ROOM_ARCHITECTURES
+    original_parameter_sha = resident[2] if resident_input else parameter_sha(original, input_architecture)
+    input_iteration = None if adam_state is None else adam_state['adam_iteration'].item()
+    race_objective = getattr(args, 'race_objective', LEGACY_RACE_OBJECTIVE)
+    train.require(race_objective in RACE_OBJECTIVES, 'Unknown race objective')
+    if incoming_rl_state is None and (resident is not None or migrate_rl_state):
+        incoming_rl_state = build_rl_state(
+            round_id=training_round_id - 1, objective_version=race_objective,
+            popart_state=PopArtState() if migrate_rl_state else None,
+            bimodal_schedule=resident_schedule, aux_weight_schedule=None, source_parameter_sha256=original_parameter_sha,
+            source_checkpoint_file_sha256=input_sha, source_adam_iteration=input_iteration)
+    if incoming_rl_state is not None:
+        train.require(input_iteration is not None, 'Incoming rl_state requires the checkpoint Adam iteration')
+        validate_rl_state(incoming_rl_state, require_committed=not resident_input,
+                          expected_round_id=training_round_id - 1, expected_parameter_sha256=original_parameter_sha,
+                          expected_file_sha256=input_sha, expected_adam_iteration=input_iteration,
+                          expected_objective_version=race_objective)
+        train.require(incoming_rl_state['source_checkpoint_file_sha256'] == input_sha,
+                      'Incoming rl_state source_checkpoint_file_sha256 differs from the rollout input')
+    update_popart_state = None
+    if popart_config.enabled:
+        stored_popart = incoming_rl_state['popart_state'] if incoming_rl_state is not None else None
+        update_popart_state = (PopArtState.from_dict(stored_popart) if stored_popart is not None else
+                               PopArtState(beta=popart_config.beta, min_sigma=popart_config.min_sigma,
+                                           max_sigma=popart_config.max_sigma))
+        rollout_config = replace(rollout_config, popart_state=update_popart_state)
+        rollout_info = rollout_config.info()
     schedule_update = {}
     if schedule is not None:
         train.require(room and resident is None and args.validation_seeds > 0,
                       'Bimodal alpha scheduling requires Room batch training with held-out validation seeds')
         train.require(not explicit_alpha or core._blend_alpha(None) == 0.0,
                       'Bimodal alpha scheduling and a nonzero fixed blend_alpha are mutually exclusive')
-        train.require(not core.jc_popart.resolve_popart_config().enabled,
+        train.require(not popart_config.enabled,
                       'Bimodal alpha scheduling requires PopArt off')
         # Warmup trains the auxiliary heads while the scalar value path stays at alpha=0.
         explicit = os.environ if opt_profile is None else opt_profile.overrides
@@ -2016,8 +2164,6 @@ def _run(args, *, resident, score_resident_rollout, persistent_pool, _async_chec
             value = float(os.environ.get(env_key, '0'))
             schedule_update[key] = value if value or env_key in explicit else default
     persist_adam = room and adam_capable and not weights_only_adam
-    race_objective = getattr(args, 'race_objective', LEGACY_RACE_OBJECTIVE)
-    train.require(race_objective in RACE_OBJECTIVES, 'Unknown race objective')
     best_of_three = race_objective == BEST_OF_THREE_RACE_OBJECTIVE
     train.require(not best_of_three or (room and not args.new_card and args.episodes_per_batch >= 3),
                   'Best-of-three requires room256 and at least three OPEN careers without --new-card')
@@ -2034,7 +2180,6 @@ def _run(args, *, resident, score_resident_rollout, persistent_pool, _async_chec
     if resident is not None and architecture == 'deep8192_room8192_trial' and args.episodes_per_batch > 1:
         rollout_config = replace(rollout_config, audit_episode_id=args.seed & 0xffffffff)
         rollout_info = rollout_config.info()
-    original_parameter_sha = resident[2] if resident_input else parameter_sha(original, input_architecture)
     migration = dict(applied=False)
     if architecture != input_architecture:
         train.require((architecture == 'deep1536' and input_architecture == 'ppo256')
@@ -2118,7 +2263,8 @@ def _run(args, *, resident, score_resident_rollout, persistent_pool, _async_chec
     report = dict(schema='jc-ppo256-finetune/v2', status='running', policy_mode=train.POLICY_MODE,
                   action_selection='sample',
                   args={key: str(value) if isinstance(value, Path) else value for key, value in vars(args).items()},
-                  race_objective=race_objective,
+                  race_objective=race_objective, training_round_id=training_round_id,
+                  input_checkpoint_file_sha256=input_sha,
                   start_checkpoint=str(checkpoint), start_weight_sha256=input_sha,
                   input_parameter_sha256=original_parameter_sha,
                   start_parameter_sha256=(original_parameter_sha if resident is not None
@@ -2138,6 +2284,8 @@ def _run(args, *, resident, score_resident_rollout, persistent_pool, _async_chec
                   race_seeds=list(train.timing.SEEDS), gate_sha256=train.timing.GATE_SHA,
                   validation=None)
     report['args']['race_objective'] = race_objective
+    if migrate_rl_state:
+        report['rl_state_migration'] = dict(reason='explicit legacy initialization', parent_rl_state=incoming_rl_state)
     if opt_profile is not None:
         report['opt_profile'] = opt_profile.to_dict()
     if persist_adam:
@@ -2202,6 +2350,9 @@ def _run(args, *, resident, score_resident_rollout, persistent_pool, _async_chec
                   input_weight_sha256=input_sha, input_parameter_sha256=original_parameter_sha,
                   start_parameter_sha256=report['start_parameter_sha256'], migration=migration,
                   update_device=update_info, collection_device=collection_device_label)
+    if incoming_rl_state is not None or popart_config.enabled:
+        frozen['rl_state'] = dict(incoming=incoming_rl_state,
+                                  popart_state_sha256=popart_state_sha256(rollout_config.popart_state))
     # Recheck after preflight/migration before creating any run artifacts.
     train.require(not output.exists(), 'Output directory must be new, even if it is empty')
     train.require(output.parent.is_dir(), 'Output parent directory must already exist')
@@ -2232,7 +2383,7 @@ def _run(args, *, resident, score_resident_rollout, persistent_pool, _async_chec
     emit_phase_timing('freeze_write', run_timing['freeze_write_seconds'])
     if resident is None:
         print(f'start checkpoint: {run_timing["start_checkpoint_seconds"]:.1f}s including verification', flush=True)
-    parent = start_path
+    parent = checkpoint if resident is not None else start_path
     resident_result = None
     score_executor = None
     validation_executor = validation_future = None
@@ -2248,20 +2399,28 @@ def _run(args, *, resident, score_resident_rollout, persistent_pool, _async_chec
                                 (architecture in LARGE_ARCHITECTURES and batch == 0)) else load_checkpoint(parent, architecture)
             batch_timing = dict(parent_checkpoint_load_seconds=perf_counter() - load_started)
             jobs = training_jobs(args, batch, current, old)
-            round_id = batch + 1
-            round_rollout = rollout_config
+            round_id = training_round_id + batch
+            round_rollout = (replace(rollout_config, popart_state=update_popart_state)
+                             if batch and popart_config.enabled else rollout_config)
             round_update = dict(schedule_update)
             if bind_alpha:
                 alpha = rollout_config.blend_alpha if schedule is None else schedule.alpha_for_round(round_id)
-                round_rollout = replace(rollout_config, blend_alpha=alpha)
+                round_rollout = replace(round_rollout, blend_alpha=alpha)
                 round_update['bimodal_blend_alpha'] = alpha
             collect_options = {'phase_timing': batch_timing} if timed_collection else {}
+            parent_parameter_sha = (report['batches'][-1]['checkpoint_parameter_sha256']
+                                    if batch else original_parameter_sha)
+            parent_file_sha = report['batches'][-1]['checkpoint_sha256'] if batch else input_sha
+            collect_options.update(_training_round_id=round_id, _checkpoint_parameter_sha256=parent_parameter_sha)
+            if not batch and resident is None:
+                # The standalone start copy preserves the legacy rollout identity.
+                collect_options['_input_checkpoint_file_sha256'] = input_sha
             if accepts_timing_keyword(collect, '_rollout_config'):
                 collect_options['_rollout_config'] = round_rollout
                 collect_options['_rollout_model'] = model
             if persistent_pool is not None:
                 collect_options['_persistent_pool'] = persistent_pool
-            if resident is not None:
+            if resident_input:
                 collect_options['_resident_parameter_sha'] = original_parameter_sha
             if room:
                 collect_options['_keep_room256_indices'] = True
@@ -2274,6 +2433,11 @@ def _run(args, *, resident, score_resident_rollout, persistent_pool, _async_chec
                 collect_options['head_to_head'] = True
             collection_started = perf_counter()
             rows, manifest = collect(jobs, parent, frozen, workers, folder, **collect_options)
+            if incoming_rl_state is not None or popart_config.enabled:
+                verify_rollout_rl_binding(manifest, training_round_id=round_id,
+                                          popart_sha=popart_state_sha256(update_popart_state),
+                                          parameter_sha=parent_parameter_sha, file_sha=parent_file_sha,
+                                          incoming=incoming_rl_state if not batch else None)
             collection_finished = perf_counter()
             batch_timing.update(collection_seconds=collection_finished - collection_started,
                                 collection_episodes=len(rows))
@@ -2319,7 +2483,8 @@ def _run(args, *, resident, score_resident_rollout, persistent_pool, _async_chec
                                validation_jobs_sha256=train.digest(train.wire(jobs)))
                 validation_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix='cpu-start-holdout')
                 validation_future = validation_executor.submit(collect_timed, jobs, start_path, frozen,
-                                                                workers, validation_folder, overlap, started)
+                                                                workers, validation_folder, overlap, started,
+                                                                rollout_config=rollout_config if popart_config.enabled else None)
             backend_reported_total = False
 
             def update_progress(phase, seconds):
@@ -2334,6 +2499,8 @@ def _run(args, *, resident, score_resident_rollout, persistent_pool, _async_chec
             if validation_future is not None and batch == args.batches - 1:
                 overlap['update_started_seconds'] = update_started - started
             try:
+                if update_popart_state is not None:
+                    round_update['popart_state'] = update_popart_state
                 if backend is None:
                     cpu_options = dict(OPTIMIZER)
                     if accepts_timing_keyword(core.update, 'replay_after'):
@@ -2362,6 +2529,8 @@ def _run(args, *, resident, score_resident_rollout, persistent_pool, _async_chec
                     overlap['update_finished_seconds'] = update_finished - started
             if schedule is not None:
                 schedule.mark_round_finished(round_id)
+            if popart_config.enabled:
+                update_popart_state = PopArtState.from_dict(ppo['popart']['state'])
             update_seconds = update_finished - update_started
             ppo.update(shop_grpo_batch_diagnostics(rows))
             batch_timing.update(ppo_seconds=update_seconds, ppo_steps=ppo['steps'])
@@ -2376,9 +2545,19 @@ def _run(args, *, resident, score_resident_rollout, persistent_pool, _async_chec
                 report['preferences_readback_sha256'] = (train.file_sha(preferences.path)
                                                         if preferences.path.exists() else None)
                 report['validation'] = dict(skipped=True, reason='Resident same-race training without an exam')
+                child_parameter_sha = parameter_sha(trained, architecture)
+                train.require(batch_adam['output_iteration'] > batch_adam['input_iteration'],
+                              'Resident update did not advance Adam')
+                outgoing_rl_state = build_rl_state(
+                    round_id=round_id, objective_version=race_objective,
+                    popart_state=(update_popart_state if popart_config.enabled else incoming_rl_state['popart_state']),
+                    bimodal_schedule=incoming_rl_state['bimodal_schedule'],
+                    aux_weight_schedule=incoming_rl_state['aux_weight_schedule'],
+                    source_parameter_sha256=child_parameter_sha, source_checkpoint_file_sha256=None,
+                    source_adam_iteration=batch_adam['output_iteration'])
                 report['batches'].append(dict(
                     batch=1, rollout=manifest, ppo=ppo, groups=summary(rows, args.new_card),
-                    checkpoint_parameter_sha256=parameter_sha(trained, architecture),
+                    checkpoint_parameter_sha256=child_parameter_sha,
                     update_device=actual_update_info, collection_device=collection_device_label,
                     gpu_option_batch=gpu_option_batch, update_seconds=update_seconds, phase_timing=batch_timing,
                     race_objective=race_objective, adam_persistence=batch_adam, max_decision_options=max_options,
@@ -2388,7 +2567,7 @@ def _run(args, *, resident, score_resident_rollout, persistent_pool, _async_chec
                 batch_timing['race_score_wait_seconds'] = perf_counter() - waiting
                 report.update(status='memory_only', wall_seconds=perf_counter() - started)
                 resident_result = ResidentBatch(output, model, trained, adam_state, report, frozen, preferred,
-                                                checkpoint_output)
+                                                checkpoint_output, rl_state=outgoing_rl_state)
                 return resident_result
             checkpoint_folder = checkpoint_output / folder.name
             if checkpoint_folder != folder:
@@ -2494,7 +2673,9 @@ def _run(args, *, resident, score_resident_rollout, persistent_pool, _async_chec
                 else:
                     folder = output / f'validation-{name}'
                     folder.mkdir()
-                    val_options = ({'_rollout_config': rollout_config}
+                    validation_config = (replace(rollout_config, popart_state=update_popart_state)
+                                         if name == 'new' and popart_config.enabled else rollout_config)
+                    val_options = ({'_rollout_config': validation_config}
                                    if accepts_timing_keyword(collect, '_rollout_config') else {})
                     rows, manifest = collect(jobs, path, frozen, workers, folder, **val_options)
                 validation[name] = dict(manifest=manifest, groups=summary(rows, args.new_card))

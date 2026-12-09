@@ -178,8 +178,11 @@ def install_system_only_checks(coordinator):
             root, state, batch, number, seed, timing, disks, points, status, selections=selections,
             _async_checkpoint=_async_checkpoint)
         require(isinstance(committed, dict), 'Resident round commit returned no state')
-        committed['resident_curve'] = list(points)
-        coordinator.save_state(root, committed)
+        if 'rl_state' in committed:
+            require(committed.get('resident_curve') == list(points), 'Resident curve differs from the committed state')
+        else:
+            committed['resident_curve'] = list(points)
+            coordinator.save_state(root, committed)
         return committed
 
     coordinator.local_path = mapped_local_path
@@ -328,6 +331,7 @@ def main():
     subparsers.add_parser('status')
     subparsers.add_parser('preflight')
     resume = subparsers.add_parser('resume')
+    resume.add_argument('--init-rl-state', action='store_true', help='explicitly initialize legacy resident RL state')
     limit = resume.add_mutually_exclusive_group()
     limit.add_argument('--rounds', type=int)
     limit.add_argument('--continuous', action='store_true')
@@ -353,6 +357,8 @@ def main():
         return 0
 
     native_args = ['--root', str(ROOM), '--run', '--resume']
+    if args.init_rl_state:
+        native_args.append('--init-rl-state')
     if args.continuous or args.rounds is None:
         native_args.append('--continuous')
     else:
