@@ -329,6 +329,17 @@ class CudaMemoryBudget:
         # Candidate activations, per-decision state and the backward workspaces.
         return math.ceil(hidden_size * dtype_bytes * (padded_options + decision_rows) * width_factor)
 
+    @staticmethod
+    def estimate_row_working_set(*, trunk_rows, padded_option_rows, card_rows, card_tokens,
+                                 visible_item_rows, hidden, token, item_width, depth, dtype_bytes=4):
+        activations = dtype_bytes * (
+            (4 + 8 * depth) * trunk_rows * hidden
+            + 12 * padded_option_rows * hidden
+            + 12 * card_rows * card_tokens * token
+            + 6 * visible_item_rows * item_width
+        )
+        return activations + max(64 * MIB, int(0.15 * activations))
+
     def require_capacity(self, extra_bytes):
         memory = self.snapshot()
         if extra_bytes > self.headroom(self.absolute, memory):
@@ -340,13 +351,18 @@ class CudaMemoryBudget:
 
     def admit_option_budget(self, requested_options, largest_decision, *, hidden_size,
                             decision_rows, dtype_bytes=4, width_factor=16, extra_bytes=0):
+        def estimate(options):
+            return self.estimate_working_set(
+                hidden_size, options, min(options, decision_rows), dtype_bytes, width_factor)
+
+        return self.admit_estimated_options(requested_options, largest_decision, estimate, extra_bytes)
+
+    def admit_estimated_options(self, requested_options, largest_decision, estimate, extra_bytes):
         memory = self.snapshot()
         options = max(largest_decision, self.default_options if requested_options is None else requested_options)
         headroom = self.headroom(self.admission, memory) - extra_bytes
         while True:
-            working = self.estimate_working_set(
-                hidden_size, options, min(options, decision_rows), dtype_bytes, width_factor)
-            if working <= headroom:
+            if estimate(options) <= headroom:
                 return options
             if options == largest_decision:
                 raise MemoryError("CUDA PPO cannot admit one complete decision within the VRAM budget")

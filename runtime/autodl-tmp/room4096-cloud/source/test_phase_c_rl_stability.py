@@ -83,10 +83,10 @@ def test_clip_once_after_all_microbatches(model, mixed_steps, monkeypatch):
         events.append("microbatch")
         return original_chunk(*args, **kwargs)
 
-    def observe_clip(torch, params, stability):
+    def observe_clip(torch, params, scale, isolated):
         events.append("clip")
         before = {key: param.grad.data_ptr() for key, param in params.items()}
-        original_clip(torch, params, stability)
+        original_clip(torch, params, scale, isolated)
         assert {key: param.grad.data_ptr() for key, param in params.items()} == before
         measured = math.sqrt(sum(float(param.grad.double().square().sum()) for param in params.values()))
         assert 0.49999 <= measured <= 0.50001
@@ -117,8 +117,9 @@ def test_clip_has_bounded_allocations_and_leaves_absent_gradients_alone():
     params["unused"] = torch.empty(3, requires_grad=True)
     for key in ("a", "b"):
         params[key].grad = torch.ones_like(params[key])
+    scale = core._StabilityReport(0.5, None).gradient_scale(math.sqrt(2 * (1024 * 1024 + 5)))
     with BoundedGradOps():
-        ppo._clip_grad_norm(torch, params, core._StabilityReport(0.5, None))
+        ppo._clip_grad_norm(torch, params, scale)
     assert params["unused"].grad is None
     assert math.sqrt(sum(float(params[k].grad.square().sum()) for k in ("a", "b"))) == pytest.approx(0.5)
 

@@ -880,6 +880,22 @@ class _CompiledBackwardError(RuntimeError):
     pass
 
 
+@dataclass
+class _FP16LossScaler:
+    # Adam consumes unscaled gradients directly and only changes the loss
+    # scale on overflow. Keeping it on the host avoids GradScaler.get_scale's sync.
+    value: float = 65536.0
+
+    def get_scale(self):
+        return self.value
+
+    def scale(self, loss):
+        return loss * self.value
+
+    def backoff(self):
+        self.value = max(1.0, 0.5 * self.value)
+
+
 def _gradient_attempt(torch, params, steps, tensor, settings, depth, option_batch, timing, fixed,
                       gemm, trunk, readout, batched_loss, padding_waste, ratios, scaler, loss_parts,
                       kl_rows=None, compiler=None, attempt_dual_rows=None):
@@ -928,28 +944,44 @@ def _gradient_attempt(torch, params, steps, tensor, settings, depth, option_batc
     return activity, finite
 
 
-def _option_budget(budget, params, steps, depth, option_batch, extra_bytes):
+def _option_budget(budget, params, steps, depth, option_batch, extra_bytes,
+                   batched_loss=False, padding_waste=0.35):
+    requested = option_batch or budget.default_options
+    if not steps:
+        return requested
     hidden = params["trunk_b"].numel()
     token = params["token_w"].shape[1]
     card_tokens = max(step.pack[1].shape[1] for step in steps)
-    card_factor = 12 * card_tokens * token / hidden
-    item_factor = 0
-    if "obs_item_w" in params:
-        item_width = params["obs_item_w"].shape[1]
-        item_width += params["critic_item_w"].shape[1] if "critic_item_w" in params else 0
-        item_factor = max(4 * len(step.pack[7]) * item_width / hidden / len(step.prior) for step in steps)
-    return budget.admit_option_budget(
-        min(option_batch or budget.default_options, sum(len(step.prior) for step in steps)),
-        max(len(step.prior) for step in steps), hidden_size=hidden, decision_rows=len(steps),
-        dtype_bytes=4, width_factor=12 + 8 * depth + card_factor + item_factor, extra_bytes=extra_bytes)
+    item_width = sum(params[name].shape[1] for name in ("obs_item_w", "critic_item_w") if name in params)
+    shared_phases = deep._shared_phases(params)
+    widths = [len(step.prior) for step in steps]
+
+    def estimate(options):
+        peak = 0
+        for chunk, losses in _microbatches(steps, options, batched_loss, padding_waste, False):
+            trunk_rows = sum(len(group) * (1 if phase in shared_phases else width)
+                             for phase, width, group in chunk)
+            padded_rows = sum(width * len(group) for _, width, buckets in losses for _, group in buckets)
+            card_rows = sum(len(step.pack[1]) for _, _, group in chunk for step in group)
+            item_rows = sum(len(step.pack[7]) for phase, _, group in chunk if phase != core._DECK_PHASE
+                            for step in group) if item_width else 0
+            peak = max(peak, budget.estimate_row_working_set(
+                trunk_rows=trunk_rows, padded_option_rows=padded_rows, card_rows=card_rows,
+                card_tokens=card_tokens, visible_item_rows=item_rows, hidden=hidden, token=token,
+                item_width=item_width, depth=depth))
+        return peak
+
+    return budget.admit_estimated_options(min(requested, sum(widths)), max(widths), estimate, extra_bytes)
 
 
 def _gradients(torch, params, steps, tensor, settings, depth, option_batch, timing=None, *,
                fixed=None, budget=None, extra_bytes=0, gemm=_matmul, trunk=_residual_trunk,
                readout=nullcontext, batched_loss=None, padding_waste=0.35, ratio_report=None,
-               scaler=None, loss_parts=None, kl=None, compiler=None, dual_report=None, dual_device_rows=None):
+               scaler=None, loss_parts=None, kl=None, compiler=None, dual_report=None, dual_device_rows=None,
+               grad_norm=None):
     """Accumulate the entire logical minibatch before advancing any Adam clock."""
-    device = next(iter(params.values())).device
+    sample = next(iter(params.values()))
+    device = sample.device
     if batched_loss is None:
         batched_loss = (device.type == "cuda" or (fixed is not None and device.type == "privateuseone")
                         or os.environ.get("UMA_PPO_BATCHED_LOSS") == "1")
@@ -957,9 +989,13 @@ def _gradients(torch, params, steps, tensor, settings, depth, option_batch, timi
         weight.grad = None
     working_options = option_batch
     if budget is not None:
-        working_options = _option_budget(budget, params, steps, depth, option_batch, extra_bytes)
+        working_options = _option_budget(
+            budget, params, steps, depth, option_batch, extra_bytes, batched_loss, padding_waste)
+    isolated = core._isolated_readouts(settings)
+    full_precision = sample.dtype == torch.float64 and settings.get("aux_fp64")
+    ratio_metrics = None
     while True:
-        ratios = [] if ratio_report is not None else None
+        ratios = [] if ratio_report is not None and ratio_metrics is None else None
         kl_rows = [] if kl is not None else None
         attempt_losses = [] if loss_parts is not None else None
         attempt_dual_rows = [] if dual_device_rows is not None or dual_report is not None else None
@@ -973,12 +1009,13 @@ def _gradients(torch, params, steps, tensor, settings, depth, option_batch, timi
                 torch, params, steps, tensor, settings, depth, working_options, attempt_timing, fixed,
                 gemm, trunk, readout, batched_loss, padding_waste, ratios, scaler, attempt_losses, kl_rows,
                 compiler, attempt_dual_rows)
-            ratio_metrics = _ratio_metrics(torch, ratios) if ratios is not None else None
-            active, finite_gradients = _gradient_flags(torch, params, tensor, activity, finite, attempt_timing, scaler)
-            if kl_rows:
-                count = sum(len(step.prior) > 1 for step in steps)
-                attempt_kl = (float(torch.stack(kl_rows).sum().item()) * count, count)
+            if ratios is not None:
+                ratio_metrics = _ratio_metrics(torch, ratios)
+            active, finite_gradients, global_norm, kl_sum = _gradient_status(
+                torch, params, tensor, activity, finite, kl_rows, attempt_timing, scaler,
+                compute_grad_norm=grad_norm is not None, isolated=isolated, full_precision=full_precision)
         except torch.OutOfMemoryError:
+            ratio_metrics = None
             if attempt_dual_rows is not None:
                 attempt_dual_rows.clear()
             release_compile = compiler is not None and (not compiler.disabled or bool(compiler.wrappers))
@@ -994,6 +1031,7 @@ def _gradients(torch, params, steps, tensor, settings, depth, option_batch, timi
                 compiler.disable("oom")
             clear_cache |= device.type == "cuda"
         except _CompiledBackwardError as error:
+            ratio_metrics = None
             if attempt_dual_rows is not None:
                 attempt_dual_rows.clear()
             compiler.disable(f"compile_error:{error}")
@@ -1006,7 +1044,7 @@ def _gradients(torch, params, steps, tensor, settings, depth, option_batch, timi
                 attempt_dual_rows.clear()
             if scaler is None or scaler.get_scale() <= 1:
                 raise ValueError("nonfinite Torch PPO gradient")
-            scaler.update(new_scale=max(1, scaler.get_scale() * scaler.get_backoff_factor()))
+            scaler.backoff()
             smaller = working_options
         # The failed attempt's traceback and graph have left scope.
         for weight in params.values():
@@ -1017,9 +1055,6 @@ def _gradients(torch, params, steps, tensor, settings, depth, option_batch, timi
         if clear_cache:
             torch.cuda.empty_cache()
         working_options = smaller
-    if scaler is not None:
-        # Custom Adam consumes the unscaled gradients directly.
-        scaler.update(new_scale=scaler.get_scale())
     if timing is not None:
         timing.update(attempt_timing)
         timing["minibatches"] += 1
@@ -1028,7 +1063,10 @@ def _gradients(torch, params, steps, tensor, settings, depth, option_batch, timi
     if ratio_report is not None:
         ratio_report.update(ratio_metrics)
     if kl_rows:
-        kl[:] = attempt_kl
+        count = sum(len(step.prior) > 1 for step in steps)
+        kl[:] = (kl_sum * count, count)
+    if grad_norm is not None:
+        grad_norm[:] = (global_norm,)
     if attempt_dual_rows:
         if dual_device_rows is not None:
             dual_device_rows.extend(attempt_dual_rows)
@@ -1037,27 +1075,75 @@ def _gradients(torch, params, steps, tensor, settings, depth, option_batch, timi
     return active
 
 
-def _gradient_flags(torch, params, tensor, activity, finite, timing, scaler):
-    loss_count = len(finite)
+def _gradient_status(torch, params, tensor, activity, finite, kl_rows, timing, scaler, *,
+                     compute_grad_norm, isolated=(), full_precision=False):
     scale = scaler.get_scale() if scaler is not None else None
-    for weight in params.values():
+    all_grads = {}
+    for name, weight in params.items():
         if weight.grad is None:
             weight.grad = torch.zeros_like(weight)
         elif scale is not None:
             weight.grad.div_(scale)
-        for block in weight.grad.view(-1).split(4 * 1024 ** 2):
-            finite.append(torch.isfinite(block).all().to(dtype=weight.dtype))
-    zero = tensor(0.0)
-    flags = [sum(rows, zero) for rows in activity]
+        all_grads[name] = weight.grad
+    sample = next(iter(params.values()), None)
+    zero = tensor(0.0) if sample is None else sample.new_zeros(())
+    dtype = torch.float64 if full_precision else torch.float32
+    if zero.device.type == "privateuseone":
+        zero = zero.to(dtype)
+        grad_finite, global_norm = _directml_gradient_stats(
+            torch, all_grads, zero, compute_grad_norm, isolated)
+    else:
+        groups = {}
+        for name, grad in all_grads.items():
+            if grad.numel():
+                groups.setdefault((grad.device, grad.dtype), []).append((name, grad))
+        norms, clip_norms = [], []
+        for (_, grad_dtype), group in groups.items():
+            names, grads = zip(*group)
+            # FP32/BF16 values can overflow the squared sum even when their
+            # L2 norm fits. Request wide accumulation in the foreach kernel.
+            norm_dtype = torch.float32 if grad_dtype == torch.float16 else torch.float64
+            group_norms = torch._foreach_norm(grads, 2.0, dtype=norm_dtype)
+            norms.extend(group_norms)
+            if compute_grad_norm:
+                clip_norms.extend(norm for name, norm in zip(names, group_norms) if name not in isolated)
+        if any(norm.dtype == torch.float64 for norm in norms):
+            dtype = torch.float64
+        zero = zero.to(dtype)
+        norm_vec = torch.stack([norm.to(device=zero.device, dtype=dtype) for norm in norms]) if norms else None
+        grad_finite = torch.isfinite(norm_vec).all() if norm_vec is not None else zero + 1
+        global_norm = zero
+        if clip_norms:
+            clip_norm_vec = norm_vec if len(clip_norms) == len(norms) else torch.stack(
+                [norm.to(device=zero.device, dtype=dtype) for norm in clip_norms])
+            global_norm = torch.linalg.vector_norm(clip_norm_vec)
+
+    flags = [torch.stack(rows).sum().to(dtype) if rows else zero for rows in activity]
+    loss_finite = torch.stack(finite).eq(1).all() if finite else zero + 1
+    kl_sum = torch.stack(kl_rows).sum(dtype=dtype) if kl_rows else zero
+    packed = torch.stack([*flags, loss_finite.to(dtype), grad_finite.to(dtype), global_norm, kl_sum])
     if timing is not None:
         sync_start = perf_counter_ns()
-    check = torch.stack(flags + finite).detach().cpu().numpy()
+    check = packed.detach().cpu().numpy()
     if timing is not None:
         _record_phase(timing, "finite_activity_sync_host_ns", sync_start)
-    split = len(core.KINDS) + loss_count
-    if not np.all(check[len(core.KINDS):split] == 1):
+    loss_finite, grad_finite, global_norm, kl_sum = check[len(core.KINDS):]
+    if loss_finite != 1:
         raise ValueError("nonfinite Torch PPO loss")
-    return check[:len(core.KINDS)] > 0, bool(np.all(check[split:] == 1))
+    return check[:len(core.KINDS)] > 0, grad_finite == 1, float(global_norm), float(kl_sum)
+
+
+def _directml_gradient_stats(torch, grads, zero, compute_grad_norm, isolated):
+    # Keep DirectML on its supported operators and bound intermediate allocations.
+    finite = []
+    squared = zero.clone()
+    for name, grad in grads.items():
+        clip = compute_grad_norm and name not in isolated
+        for block in grad.view(-1).split((1 if clip else 4) * 1024 ** 2):
+            finite.append(torch.isfinite(block).all())
+            if clip:
+                squared.add_(block.to(zero.dtype).square().sum())
+    return torch.stack(finite).all() if finite else zero + 1, squared.sqrt()
 
 
 def _policy_predictions(torch, group, width, residual, tensor, fixed, ids, mask, widths):
@@ -1286,7 +1372,7 @@ def _collected_aux_loss(torch, params, steps, tensor, settings, depth, option_ba
     step_count, critic_count = len(steps), core._critic_count(steps)
     directml = next(iter(params.values())).device.type == "privateuseone"
     if budget is not None:
-        option_batch = _option_budget(budget, params, supervised, depth, option_batch, 0)
+        option_batch = _option_budget(budget, params, supervised, depth, option_batch, 0, True, padding_waste)
     with torch.no_grad():
         loss = tensor(0.0)
         for chunk, groups in _microbatches(supervised, option_batch, True, padding_waste, directml):
@@ -1515,7 +1601,7 @@ def _gpu_audit(torch, params, steps, tensor, depth, option_batch, fixed, budget,
     maxima = dict(log_probs=0.0, value=0.0, logits=0.0)
     nonfinite = 0
     with torch.no_grad():
-        options = _option_budget(budget, params, steps, depth, option_batch, 0)
+        options = _option_budget(budget, params, steps, depth, option_batch, 0, True, padding_waste)
         for chunk, groups in _microbatches(steps, options, True, padding_waste, False):
             outputs = []
             for phase, width, group, states, ids, mask, sizes, value_state, widths in _chunk_predictions(
@@ -1625,20 +1711,14 @@ def _adam_scratch_elements(params):
     return min(max(p.numel() for p in params.values()), cap * cuda_budget.MIB // weight.element_size())
 
 
-def _clip_grad_norm(torch, params, stability, isolated=(), *, full_precision=False):
-    """Reduce bounded blocks, then scale the existing gradient buffers."""
-    with torch.no_grad():
-        dtype = torch.float64 if full_precision else torch.float32
-        squared = next(iter(params.values())).new_zeros((), dtype=dtype)
-        for name, weight in params.items():
-            if name not in isolated and weight.grad is not None:
-                for block in weight.grad.detach().view(-1).split(1024 * 1024):
-                    squared.add_(block.to(dtype).square().sum())
-        scale = stability.gradient_scale(math.sqrt(squared.item()))
-        if scale < 1:
-            for name, weight in params.items():
-                if name not in isolated and weight.grad is not None:
-                    weight.grad.mul_(scale)
+def _clip_grad_norm(torch, params, scale, isolated=()):
+    clip_grads = [weight.grad for name, weight in params.items() if name not in isolated and weight.grad is not None]
+    if clip_grads:
+        if clip_grads[0].device.type == "privateuseone":
+            for grad in clip_grads:
+                grad.mul_(scale)
+        else:
+            torch._foreach_mul_(clip_grads, scale)
 
 
 def _adam(torch, params, steps, tensor, *, seed, rate, epochs, batch_size, settings, depth,
@@ -1682,6 +1762,7 @@ def _adam(torch, params, steps, tensor, *, seed, rate, epochs, batch_size, setti
     items = []
     dual_device_rows = [] if dual_report is not None else None
     isolated = core._isolated_readouts(settings)
+    grad_norm = [] if stability is not None and stability.max_grad_norm is not None else None
 
     def change(name, row, time):
         views = (params[name][row], params[name].grad[row], first[name][row], second[name][row])
@@ -1705,7 +1786,7 @@ def _adam(torch, params, steps, tensor, *, seed, rate, epochs, batch_size, setti
                 torch, params, selection, tensor, settings, depth, option_batch, timing, fixed=fixed,
                 budget=budget, extra_bytes=weight_bytes * (1 + amp_active), gemm=gemm, trunk=trunk,
                 readout=readout, padding_waste=padding_waste, scaler=scaler, ratio_report=ratio_report, kl=kl,
-                compiler=compiler, dual_device_rows=dual_device_rows)
+                compiler=compiler, dual_device_rows=dual_device_rows, grad_norm=grad_norm)
             ratio_report = None
             # KL describes the policy before this Adam step. Skip the step
             # and its clocks once earlier steps have moved it too far.
@@ -1713,13 +1794,10 @@ def _adam(torch, params, steps, tensor, *, seed, rate, epochs, batch_size, setti
                 if timing is not None:
                     timing["minibatches"] -= 1
                 break
-            if stability is not None and stability.max_grad_norm is not None:
-                if sample.dtype == torch.float64 and settings.get("aux_fp64"):
-                    _clip_grad_norm(torch, params, stability, isolated, full_precision=True)
-                elif isolated:
-                    _clip_grad_norm(torch, params, stability, isolated)
-                else:
-                    _clip_grad_norm(torch, params, stability)
+            if grad_norm is not None:
+                scale = stability.gradient_scale(grad_norm[0])
+                if scale < 1.0:
+                    _clip_grad_norm(torch, params, scale, isolated)
             if timing is not None:
                 adam_start = perf_counter_ns()
             iteration += 1
@@ -2045,7 +2123,7 @@ def update(model, episodes, *, device, gamma=1.0, gae_lambda=0.95, clip=0.2,
                     torch, params, steps, tensor, optimizer_settings, model.depth, option_batch,
                     fixed, budget, gemm, readout, padding_waste)
                 before["loss"] += before["aux_loss"]
-            scaler = torch.amp.GradScaler("cuda") if amp.mode == "fp16" else None
+            scaler = _FP16LossScaler() if amp.mode == "fp16" else None
             adam_result = _adam(
                 torch, params, steps, tensor, seed=seed, rate=learning_rate, epochs=epochs,
                 batch_size=batch_size, settings=optimizer_settings,
