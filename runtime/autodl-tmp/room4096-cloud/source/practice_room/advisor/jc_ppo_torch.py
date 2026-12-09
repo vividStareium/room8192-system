@@ -37,6 +37,13 @@ def _matmul(left, right):
     return left @ right
 
 
+def _matmul_without_autocast(torch, left, right):
+    if left.device.type == "cuda":
+        with torch.amp.autocast("cuda", enabled=False):
+            return left @ right
+    return left @ right
+
+
 @contextmanager
 def _tf32(torch, enabled):
     matmul = torch.backends.cuda.matmul
@@ -59,7 +66,7 @@ def _tf32(torch, enabled):
 @contextmanager
 def _cuda_precision(torch, device, amp, budget):
     if device.type != "cuda":
-        yield _matmul, nullcontext
+        yield _matmul, nullcontext, nullcontext
         return
     with _CUDA_POLICY_LOCK, _tf32(torch, amp.tf32), torch.amp.autocast("cuda", enabled=False):
         # Bound PyTorch allocator reservations, including allocations the peak
@@ -77,12 +84,37 @@ def _cuda_precision(torch, device, amp, budget):
         try:
             dtype = {"bf16": torch.bfloat16, "fp16": torch.float16}.get(amp.mode)
 
+            @contextmanager
+            def readout():
+                with torch.amp.autocast("cuda", enabled=False), _tf32(torch, False):
+                    yield
+
+            @contextmanager
+            def gemm_scope():
+                if dtype is None:
+                    yield
+                    return
+                try:
+                    with torch.amp.autocast("cuda", dtype=dtype, enabled=True, cache_enabled=True):
+                        yield
+                finally:
+                    # The outer disabled context keeps autocast nesting nonzero.
+                    clear_cache = getattr(torch, "clear_autocast_cache", None)
+                    if clear_cache is not None:
+                        clear_cache()
+
             def gemm(left, right):
+                try:
+                    active = torch.is_autocast_enabled("cuda")
+                except TypeError:
+                    active = torch.is_autocast_enabled()
+                if active:
+                    return (left @ right).float()
                 with torch.amp.autocast("cuda", dtype=dtype, enabled=dtype is not None, cache_enabled=False):
                     result = left @ right
-                return result.float()  # The caller's autocast is disabled.
+                return result.float()
 
-            yield gemm, lambda: _tf32(torch, False)
+            yield gemm, gemm_scope, readout
         finally:
             torch.cuda.set_per_process_memory_fraction(previous, device)
 
@@ -193,7 +225,7 @@ def _first_projection(torch, params, pack, card_route=None, *, card_idx=None, ge
     peers = gemm(peer_weights, encoded)
     interaction = torch.tanh(gemm(encoded, params["self_w"]) + gemm(peers, params["peer_w"])
                              + params["interaction_b"])
-    pooled = pool_weights @ (encoded + interaction)
+    pooled = _matmul_without_autocast(torch, pool_weights, encoded + interaction)
     pooled = pooled.reshape(len(cards), -1)
     weight = params["trunk_w"]
     candidate_count, card_count = len(features), len(cards)
@@ -207,13 +239,14 @@ def _first_projection(torch, params, pack, card_route=None, *, card_idx=None, ge
         candidate_w, card_w = torch.split(weight, (features.shape[1], card_width), dim=0)
         card_projection = gemm(torch.cat((pooled, occupancy), dim=1), card_w)
         routed = (card_projection.index_select(0, card_idx) if card_idx is not None
-                  else card_route @ card_projection)
+                  else _matmul_without_autocast(torch, card_route, card_projection))
         projection = gemm(features, candidate_w) + routed
     else:
         if card_idx is not None:
             pooled, occupancy = pooled.index_select(0, card_idx), occupancy.index_select(0, card_idx)
         elif card_route is not None:
-            pooled, occupancy = card_route @ pooled, card_route @ occupancy
+            pooled = _matmul_without_autocast(torch, card_route, pooled)
+            occupancy = _matmul_without_autocast(torch, card_route, occupancy)
         projection = gemm(torch.cat((features, pooled, occupancy), dim=1), weight)
     return projection
 
@@ -790,7 +823,7 @@ def _chunk_predictions(torch, params, chunk, loss_groups, tensor, depth, timing,
         if card_idx is not None:
             critic_cards = critic_cards.index_select(0, card_idx)
         elif card_route is not None:
-            critic_cards = card_route @ critic_cards
+            critic_cards = _matmul_without_autocast(torch, card_route, critic_cards)
     else:
         hidden = _forward(torch, params, depth, pack, card_route, card_idx=card_idx, gemm=gemm, trunk=trunk)
     # One side-input transfer per chunk, containing only rows that use it.
@@ -976,7 +1009,7 @@ def _option_budget(budget, params, steps, depth, option_batch, extra_bytes,
 
 def _gradients(torch, params, steps, tensor, settings, depth, option_batch, timing=None, *,
                fixed=None, budget=None, extra_bytes=0, gemm=_matmul, trunk=_residual_trunk,
-               readout=nullcontext, batched_loss=None, padding_waste=0.35, ratio_report=None,
+               gemm_scope=nullcontext, readout=nullcontext, batched_loss=None, padding_waste=0.35, ratio_report=None,
                scaler=None, loss_parts=None, kl=None, compiler=None, dual_report=None, dual_device_rows=None,
                grad_norm=None):
     """Accumulate the entire logical minibatch before advancing any Adam clock."""
@@ -1005,10 +1038,11 @@ def _gradients(torch, params, steps, tensor, settings, depth, option_batch, timi
         release_compile = False
         clear_cache = budget is not None
         try:
-            activity, finite = _gradient_attempt(
-                torch, params, steps, tensor, settings, depth, working_options, attempt_timing, fixed,
-                gemm, trunk, readout, batched_loss, padding_waste, ratios, scaler, attempt_losses, kl_rows,
-                compiler, attempt_dual_rows)
+            with gemm_scope():
+                activity, finite = _gradient_attempt(
+                    torch, params, steps, tensor, settings, depth, working_options, attempt_timing, fixed,
+                    gemm, trunk, readout, batched_loss, padding_waste, ratios, scaler, attempt_losses, kl_rows,
+                    compiler, attempt_dual_rows)
             if ratios is not None:
                 ratio_metrics = _ratio_metrics(torch, ratios)
             active, finite_gradients, global_norm, kl_sum = _gradient_status(
@@ -1723,7 +1757,7 @@ def _clip_grad_norm(torch, params, scale, isolated=()):
 
 def _adam(torch, params, steps, tensor, *, seed, rate, epochs, batch_size, settings, depth,
           option_batch, timing=None, persist_adam=False, adam_state=None, fixed=None,
-          budget=None, gemm=_matmul, trunk=_residual_trunk, readout=nullcontext, scaler=None,
+          budget=None, gemm=_matmul, trunk=_residual_trunk, gemm_scope=nullcontext, readout=nullcontext, scaler=None,
           amp_active=False, padding_waste=0.35, ratio_report=None, stability=None, parameter_tensor=None,
           compiler=None, optimizer_step_seconds=None, dual_report=None):
     # Explicit Torch Adam keeps core's 0.1/0.001 arithmetic, epsilon outside
@@ -1785,7 +1819,8 @@ def _adam(torch, params, steps, tensor, *, seed, rate, epochs, batch_size, setti
             active = _gradients(
                 torch, params, selection, tensor, settings, depth, option_batch, timing, fixed=fixed,
                 budget=budget, extra_bytes=weight_bytes * (1 + amp_active), gemm=gemm, trunk=trunk,
-                readout=readout, padding_waste=padding_waste, scaler=scaler, ratio_report=ratio_report, kl=kl,
+                gemm_scope=gemm_scope, readout=readout, padding_waste=padding_waste,
+                scaler=scaler, ratio_report=ratio_report, kl=kl,
                 compiler=compiler, dual_device_rows=dual_device_rows, grad_norm=grad_norm)
             ratio_report = None
             # KL describes the policy before this Adam step. Skip the step
@@ -2070,13 +2105,21 @@ def update(model, episodes, *, device, gamma=1.0, gae_lambda=0.95, clip=0.2,
             finish_phase("device_setup_host_ns", "device_setup")
         ratio_report = {}
         metrics, after = {}, {"replayed": False}
-        with _cuda_precision(torch, native, amp, budget) as (gemm, readout), ExitStack() as compile_resources:
+        with (
+            _cuda_precision(torch, native, amp, budget) as (gemm, gemm_scope, readout),
+            ExitStack() as compile_resources,
+        ):
+            amp_cache_peak_allocated_bytes = amp_cache_peak_reserved_bytes = 0
             compiler = _BucketedCompiledRunner(torch, native, compile_config, budget, gemm)
             if not compiler.disabled:
                 compile_resources.enter_context(_CUDA_POLICY_LOCK)
                 compile_resources.callback(compiler.close)
             weight_bytes = sum(weight.size * np.dtype(resolved.dtype).itemsize for weight in model.params.values())
+            # Input-cache budgeting and _adam's admission estimate each already
+            # reserve an extra FP32 weight copy under AMP to cover this cache.
+            amp_cache_bytes = (weight_bytes // 2) if amp_active else 0
             if budget is not None:
+                torch.cuda.reset_peak_memory_stats(native)
                 budget.require_capacity(4 * weight_bytes)
             params = {name: parameter_tensor(weight).requires_grad_() for name, weight in model.params.items()}
             if timing is not None:
@@ -2129,7 +2172,7 @@ def update(model, episodes, *, device, gamma=1.0, gae_lambda=0.95, clip=0.2,
                 batch_size=batch_size, settings=optimizer_settings,
                 depth=model.depth, option_batch=option_batch,
                 timing=timing, persist_adam=persist_adam, adam_state=adam_state, fixed=fixed, budget=budget,
-                gemm=gemm, readout=readout, scaler=scaler, amp_active=amp_active,
+                gemm=gemm, gemm_scope=gemm_scope, readout=readout, scaler=scaler, amp_active=amp_active,
                 padding_waste=padding_waste, ratio_report=ratio_report, stability=stability,
                 parameter_tensor=parameter_tensor, compiler=compiler if compile_config.enabled else None,
                 optimizer_step_seconds=optimizer_step_seconds, dual_report=dual_report)
@@ -2142,6 +2185,9 @@ def update(model, episodes, *, device, gamma=1.0, gae_lambda=0.95, clip=0.2,
                 metrics = _post_update_critic_metrics(
                     torch, params, steps, tensor, settings, model.depth, option_batch,
                     fixed=fixed, budget=budget, readout=readout)
+            if budget is not None:
+                amp_cache_peak_allocated_bytes = int(torch.cuda.max_memory_allocated(native))
+                amp_cache_peak_reserved_bytes = int(torch.cuda.max_memory_reserved(native))
             if audit_call is not None:
                 _CUDA_AUDIT_CALLS[native] = audit_call
             del fixed
@@ -2215,6 +2261,9 @@ def update(model, episodes, *, device, gamma=1.0, gae_lambda=0.95, clip=0.2,
         "audit_mode": audit_mode, "audit_cpu64_replayed": cpu64_audit, "audit_gpu": gpu_audit,
         "pre_update_ratio_check": ratio_report or _ratio_metrics(torch, []),
         "torch_compile": compiler.telemetry(),
+        "amp_cache_estimated_bytes": int(amp_cache_bytes),
+        "amp_cache_peak_allocated_bytes": amp_cache_peak_allocated_bytes,
+        "amp_cache_peak_reserved_bytes": amp_cache_peak_reserved_bytes,
         "advantage_stats": advantage_stats, "dual_clip": dual_report.metrics(), **stability.metrics(),
         "value_loss_type": options["value_loss_type"], "huber_delta": options["huber_delta"],
         "value_clip": options["value_clip"],

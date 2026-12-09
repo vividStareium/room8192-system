@@ -371,7 +371,7 @@ def test_cuda_allocator_and_tf32_settings_are_scoped(monkeypatch):
                                    allocated_bytes=0)
     previous = torch.backends.cuda.matmul.fp32_precision
     with pytest.raises(RuntimeError, match="failure"):
-        with ppo._cuda_precision(torch, device, cuda.AmpMode("fp32", True), budget) as (gemm, readout):
+        with ppo._cuda_precision(torch, device, cuda.AmpMode("fp32", True), budget) as (gemm, _, readout):
             assert torch.backends.cuda.matmul.fp32_precision == "tf32"
             with readout():
                 assert torch.backends.cuda.matmul.fp32_precision == "ieee"
