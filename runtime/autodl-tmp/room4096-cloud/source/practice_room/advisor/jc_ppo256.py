@@ -403,6 +403,17 @@ def _is_truncated(episode):
             or isinstance(terminal, dict) and terminal.get("status") == "truncated")
 
 
+def _is_technical_truncated(episode) -> bool:
+    value = episode.get("technical_truncated")
+    if value is None:
+        return False
+    if type(value) is not bool:
+        raise ValueError("technical_truncated must be a bool")
+    if value and not _is_truncated(episode):
+        raise ValueError("technical_truncated=True requires truncated=True")
+    return value
+
+
 def _check_rollout_blend_alpha(episode, alpha):
     if alpha is not None and "blend_alpha" in episode:
         recorded = _unit_interval(episode["blend_alpha"], "episode blend_alpha")
@@ -433,6 +444,7 @@ def _prepare(model, episodes, gamma, gae_lambda, *, pbrs_config=None, rollout_bl
         reward = v3._number(episode["terminal_reward"], "terminal_reward")
         failed = episode.get("failed", False)
         truncated = _is_truncated(episode)
+        technical_truncated = _is_technical_truncated(episode)
         if type(failed) is not bool or (failed and not truncated and reward >= 0):
             raise ValueError("failed episodes require an explicit negative terminal_reward")
         grpo_only = episode.get("grpo_actor_only") is True
@@ -471,7 +483,7 @@ def _prepare(model, episodes, gamma, gae_lambda, *, pbrs_config=None, rollout_bl
         old_values = ([step.old_value for step in trace] if collected
                       else [v3._number(step["value"], "old value") for step in trace])
         terminal_only = np.zeros(len(trace))
-        terminal_only[-1] = reward
+        terminal_only[-1] = 0.0 if technical_truncated else reward
         if grpo_only and (collected or any(record["kind"] != "shop_final" for record in trace)):
             raise ValueError("actor-only GRPO requires archived shop_final decisions")
         bootstrap = 0.0
@@ -484,7 +496,9 @@ def _prepare(model, episodes, gamma, gae_lambda, *, pbrs_config=None, rollout_bl
             phis = jc_pbrs.episode_potentials(trace, collected=collected,
                          explicit_potentials=episode.get("potentials"),
                          phase_gate=config.phase_gate, gate_start=config.gate_start)
-        deck_return = reward if not truncated else reward + bootstrap
+        deck_return = reward
+        if truncated:
+            deck_return = bootstrap if technical_truncated else reward + bootstrap
         learning_deck_delta = None
         if shaping or truncated:
             phases = ([step.phase for step in trace] if collected else [record["kind"] for record in trace])
@@ -533,7 +547,7 @@ def _prepare(model, episodes, gamma, gae_lambda, *, pbrs_config=None, rollout_bl
                              and math.isfinite(score) else 0.0)
             elif "fork_baseline" in record:
                 fork = v3._number(record["fork_baseline"], "fork_baseline")
-                applied = gamma == 1.0 and multi
+                applied = gamma == 1.0 and multi and not technical_truncated
                 if applied:
                     advantage = v3._number(reward - fork, "fork advantage")
                 forks.append({"episode_index": ep_index, "step_index": index, "kind": record["kind"],

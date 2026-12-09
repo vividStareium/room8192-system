@@ -1625,6 +1625,10 @@ def ppo_episodes(rows, race_objective=LEGACY_RACE_OBJECTIVE):
                 episode[key] = row[key]
         if truncated:
             episode['truncated'] = True
+        if row.get('technical_truncated') is not None:
+            episode['technical_truncated'] = core._is_technical_truncated(row)
+        elif truncated and isinstance(row.get('terminal'), dict) and row['terminal'].get('status') == 'truncated':
+            episode['technical_truncated'] = True
         if reward != row['terminal_reward']:
             episode['raw_terminal_reward'] = row['terminal_reward']
         episodes.append(episode)
