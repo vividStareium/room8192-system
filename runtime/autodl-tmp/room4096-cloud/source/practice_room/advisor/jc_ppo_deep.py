@@ -474,8 +474,9 @@ class DeepModel(RoomInputEncoder):
         return _forward(params, phase, pack, architecture=self.architecture, decision_sizes=decision_sizes,
                         card_indices=card_indices, item_context=item_context, prepared=True)
 
-    def backward(self, params, phase, cache, score_grad, grad):
-        _backward(params, phase, cache, score_grad, grad, architecture=self.architecture)
+    def backward(self, params, phase, cache, score_grad, grad, *, hidden_grad=None):
+        _backward(params, phase, cache, score_grad, grad, architecture=self.architecture,
+                  hidden_grad=hidden_grad)
 
     def _critic_features(self, cache):
         if self.split_policy:
@@ -509,8 +510,8 @@ class DeepModel(RoomInputEncoder):
         hidden = cache[-1].mean(axis=0)
         return np.array([hidden @ params["value_w"] + params["value_bias"][0]])
 
-    def critic_backward(self, params, phase, cache, derivative, grad):
-        _critic_backward(params, phase, cache[10][1], derivative, grad)
+    def critic_backward(self, params, phase, cache, derivative, grad, *, hidden_grad=None):
+        _critic_backward(params, phase, cache[10][1], derivative, grad, hidden_grad=hidden_grad)
 
     def bimodal_critic_backward(self, params, phase, cache, aux, blend, grad, *, detach_trunk):
         feat = self._critic_features(cache)
@@ -1149,11 +1150,13 @@ def _critic_forward(params, phase, cards, card_indices, observations, groups, it
     return hidden, g, items, counts, encoded, scale, card_state, first_hidden, correction
 
 
-def _critic_backward(params, phase, cache, derivative, grad):
+def _critic_backward(params, phase, cache, derivative, grad, *, hidden_grad=None):
     hidden = cache[0]
     grad["value_w"] += derivative @ hidden
     grad["value_bias"][0] += derivative.sum()
     dh = derivative[:, None] * params["value_w"]
+    if hidden_grad is not None:
+        dh += hidden_grad
     _critic_trunk_backward(params, phase, cache, dh, grad)
 
 
@@ -1271,10 +1274,12 @@ def _forward(params, phase, pack, *, architecture=ARCHITECTURE, decision_sizes=N
     return logits, (*cache, hidden)
 
 
-def _backward(params, phase, cache, score_grad, grad, *, architecture=ARCHITECTURE):
+def _backward(params, phase, cache, score_grad, grad, *, architecture=ARCHITECTURE, hidden_grad=None):
     grad["heads"][phase] += score_grad @ cache[-1]
-    hidden_grad = score_grad[:, None] * params["heads"][phase]
-    _policy_trunk_backward(params, cache, hidden_grad, grad, architecture=architecture)
+    dh = score_grad[:, None] * params["heads"][phase]
+    if hidden_grad is not None:
+        dh += hidden_grad
+    _policy_trunk_backward(params, cache, dh, grad, architecture=architecture)
 
 
 def _policy_trunk_backward(params, cache, hidden_grad, grad, *, architecture):

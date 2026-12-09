@@ -1629,7 +1629,7 @@ def ppo_episodes(rows, race_objective=LEGACY_RACE_OBJECTIVE):
             episode['raw_terminal_reward'] = row['terminal_reward']
         episodes.append(episode)
         for grpo_ep in row.get('shop_grpo_episodes') or ():
-            branch = dict(grpo_ep, aux_targets=aux_targets)
+            branch = dict(grpo_ep, aux_targets=None)
             if collected:
                 # This branch used the same rollout backend as its career.
                 # Keep its recorded behavior distribution for the live PPO audit.
@@ -2259,7 +2259,8 @@ def _run(args, *, resident, score_resident_rollout, persistent_pool, _async_chec
                 episodes = ppo_episodes(rows)
             if room:
                 if resident is not None and architecture == 'deep8192_room8192_trial':
-                    careers = [ep for ep in episodes if not ep['failed'] and not core._is_truncated(ep)]
+                    careers = [ep for ep in episodes if not ep['failed'] and not core._is_truncated(ep)
+                               and not ep.get('grpo_actor_only')]
                     supervised = sum(ep.get('aux_targets') is not None for ep in careers)
                     train.require(supervised == len(careers), 'Missing auxiliary targets in a completed Room8192 episode')
                     batch_timing['aux_supervised_episodes'] = supervised

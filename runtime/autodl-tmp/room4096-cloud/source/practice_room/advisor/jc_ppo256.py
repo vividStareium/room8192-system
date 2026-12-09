@@ -22,7 +22,7 @@ from types import ModuleType
 import numpy as np
 
 from . import jc_joint_v3_model as v3
-from . import jc_pbrs, jc_popart
+from . import jc_aux_heads, jc_pbrs, jc_popart
 from .jc_popart import PopArtState, denormalize_critic_value
 
 
@@ -41,6 +41,7 @@ _CONTEXT_ARCHITECTURES = ("deep4096_context", "deep4096_context256", "deep4096_v
 _CONTEXT_BRANCH = {KINDS.index("event"): 0, KINDS.index("shop_mid"): 1, KINDS.index("shop_final"): 1}
 _DECK_PHASE = KINDS.index("deck")
 _SHOP_FINAL_PHASE = KINDS.index("shop_final")
+_AUX_PARAMS = ("aux_w", "aux_b", "critic_aux_w", "critic_aux_b")
 _room256_input_capture = ContextVar("room256_input_capture", default=None)
 _rollout_blend_alpha = ContextVar("rollout_blend_alpha", default=None)
 
@@ -322,6 +323,11 @@ class _Step:
     def bimodal_supervise(self):
         return self.critic_weight > 0 and not self.truncated
 
+    @property
+    def aux_supervise(self):
+        return (self.aux_target is not None and self.critic_weight > 0
+                and not self.failed and not self.truncated)
+
 
 @dataclass
 class _Room256Collected:
@@ -403,7 +409,7 @@ def _check_rollout_blend_alpha(episode, alpha):
 
 
 def _prepare(model, episodes, gamma, gae_lambda, *, pbrs_config=None, rollout_blend_alpha=None,
-             legacy_pbrs_diagnostics=False):
+             legacy_pbrs_diagnostics=False, include_aux=True):
     config = jc_pbrs.PBRSConfig() if pbrs_config is None else pbrs_config
     steps = []
     forks = []
@@ -497,9 +503,11 @@ def _prepare(model, episodes, gamma, gae_lambda, *, pbrs_config=None, rollout_bl
         room256_item_table = None
         if type(trace) is _Room256Trace and getattr(model, "architecture", None) in _ROOM_ARCHITECTURES:
             room256_item_table = model._pack_room256_item_table(trace.item_rows)
-        ep_aux = None if failed or truncated or grpo_only else episode.get("aux_targets")
+        ep_aux = episode.get("aux_targets") if include_aux and not (failed or truncated or grpo_only) else None
         if ep_aux is not None:
             ep_aux = np.asarray(ep_aux, dtype=np.float64)
+            if ep_aux.shape != (jc_aux_heads.AUX_DIM,) or not np.isfinite(ep_aux).all():
+                raise ValueError("aux_targets must contain 8 finite values")
         for index, (record, old_value, base, target) in enumerate(
                 zip(trace, old_values, advantages, targets)):
             advantage = float(base)
@@ -690,6 +698,21 @@ def _critic_count(steps):
     return max(sum(step.critic_weight for step in steps), 1)
 
 
+def _resolve_aux_coef(aux_coef):
+    setting = os.environ.get("UMA_PPO_AUX_COEF") if aux_coef is None else aux_coef
+    coef = 0.1 if setting is None else v3._number(float(setting), "aux_coef")
+    if coef < 0:
+        raise ValueError("aux_coef must be nonnegative")
+    return coef
+
+
+def _aux_metrics(before, after, aux_coef, supervised_steps):
+    losses = dict(before=before.pop("aux_loss", 0.0),
+                  after=after.pop("aux_loss", None if supervised_steps else 0.0))
+    return dict(aux_loss=losses, aux=dict(**losses, supervised_steps=supervised_steps, aux_coef=aux_coef),
+                aux_coef=aux_coef)
+
+
 def _value_objective(value, target, old_value, loss_type, delta, clip):
     error = value - target
     if loss_type == "huber":
@@ -793,6 +816,8 @@ def _critic_subset_counts(steps):
 def _inactive_readouts(params, steps, settings):
     """Keep resumed momentum from moving a head without a supervised row."""
     skipped = set()
+    if "aux_w" in params and not (settings.get("aux_coef", 0.1) and any(s.aux_supervise for s in steps)):
+        skipped.update(_AUX_PARAMS)
     bimodal = settings.get("bimodal")
     if "fail_w" in params:
         if bimodal is None:
@@ -1015,9 +1040,46 @@ def _room_batch_pack(chunk, pooled_only):
     return packs
 
 
+def _aux_batch(model, params, chunk, cache, grad, coef, step_count, critic_count):
+    """Read out supervised decisions and distribute their mean-pool gradients."""
+    supervised = [index for index, step in enumerate(chunk) if step.aux_supervise]
+    if not supervised:
+        return 0.0, None, None
+    sizes = np.array([len(step.prior) for step in chunk])
+    starts = np.cumsum(sizes) - sizes
+    hidden = cache[-1]
+    actor_state = np.stack([hidden[starts[i]:starts[i] + sizes[i]].mean(axis=0) for i in supervised])
+    critic_state = model._critic_features(cache)[supervised] if model.split_policy else actor_state
+    targets = np.stack([chunk[i].aux_target for i in supervised])
+    weights = np.array([chunk[i].critic_weight for i in supervised])[:, None]
+    actor_error = actor_state @ params["aux_w"] + params["aux_b"] - targets
+    critic_error = critic_state @ params["critic_aux_w"] + params["critic_aux_b"] - targets
+    loss = 0.5 * coef * (np.square(actor_error).mean(axis=1).sum() / step_count
+                         + (np.square(critic_error) * weights).mean(axis=1).sum() / critic_count)
+    if grad is None:
+        return float(loss), None, None
+
+    actor_error *= coef / (jc_aux_heads.AUX_DIM * step_count)
+    critic_error *= weights * (coef / (jc_aux_heads.AUX_DIM * critic_count))
+    for prefix, states, derivative in (("aux", actor_state, actor_error),
+                                       ("critic_aux", critic_state, critic_error)):
+        grad[prefix + "_w"] += states.T @ derivative
+        grad[prefix + "_b"] += derivative.sum(axis=0)
+    actor_grad = np.zeros((len(chunk), hidden.shape[1]))
+    actor_grad[supervised] = actor_error @ params["aux_w"].T
+    critic_grad = critic_error @ params["critic_aux_w"].T
+    if model.split_policy:
+        value_grad = np.zeros((len(chunk), critic_state.shape[1]))
+        value_grad[supervised] = critic_grad
+    else:
+        actor_grad[supervised] += critic_grad
+        value_grad = None
+    return float(loss), np.repeat(actor_grad / sizes[:, None], sizes, axis=0), value_grad
+
+
 def _batch(model, steps, *, clip, entropy_coef, value_coef, grad=None, replay=False,
            replay_timing=None, value_loss_type="mse", huber_delta=1.0, value_clip=None, kl=None,
-           phase_ent=None, phase_entropy=False, bimodal=None, popart_state=None):
+           phase_ent=None, phase_entropy=False, bimodal=None, popart_state=None, aux_coef=0.1):
     params = model.params
     split_policy = "critic_global_w" in params
     stats = dict.fromkeys(("policy_loss", "value_loss", "entropy", "clip_fraction", "old_kl"), 0.0)
@@ -1031,6 +1093,8 @@ def _batch(model, steps, *, clip, entropy_coef, value_coef, grad=None, replay=Fa
 
     with_grad = grad is not None
     critic_count = _critic_count(steps)
+    with_aux = aux_coef and "aux_w" in params and any(step.aux_supervise for step in steps)
+    aux_loss = 0.0
     alpha = 0.0 if bimodal is None else bimodal.alpha
     bimodal_report = (_BimodalReport(bimodal, steps, value_loss_type, huber_delta)
                       if bimodal is not None else None)
@@ -1159,13 +1223,24 @@ def _batch(model, steps, *, clip, entropy_coef, value_coef, grad=None, replay=Fa
                 check_ns += perf_counter_ns() - check_started
                 forward_ns += check_started - forward_started
                 pack_ns += forward_started - pack_started
-            if with_grad and np.any(actor_derivative):
-                active[phase] = True
-                _backward(model, params, phase, cache, actor_derivative, grad)
-            if with_grad and np.any(critic_derivative):
-                if split_policy:
+            actor_aux_grad = critic_aux_grad = None
+            if with_aux:
+                loss, actor_aux_grad, critic_aux_grad = _aux_batch(
+                    model, params, chunk, cache, grad, aux_coef, len(steps), critic_count)
+                aux_loss += loss
+            if with_grad:
+                actor_active = np.any(actor_derivative)
+                active[phase] |= actor_active
+                if actor_aux_grad is not None and np.any(actor_aux_grad):
+                    model.backward(params, phase, cache, actor_derivative, grad, hidden_grad=actor_aux_grad)
+                elif actor_active:
+                    _backward(model, params, phase, cache, actor_derivative, grad)
+                if critic_aux_grad is not None and np.any(critic_aux_grad):
+                    model.critic_backward(params, phase, cache, critic_derivative, grad,
+                                          hidden_grad=critic_aux_grad)
+                elif np.any(critic_derivative) and split_policy:
                     model.critic_backward(params, phase, cache, critic_derivative, grad)
-                else:
+                elif not split_policy and np.any(critic_derivative):
                     # The old critic reuses the actor cache with a synthetic head.
                     _backward(model, value_params, 0, cache, critic_derivative, value_grad)
                     grad["value_bias"][0] += critic_derivative.sum()
@@ -1186,6 +1261,9 @@ def _batch(model, steps, *, clip, entropy_coef, value_coef, grad=None, replay=Fa
         stats[name] /= actor_count
     entropy_bonus = entropy_coef * stats["entropy"] if phase_ent is None else weighted_entropy / actor_count
     stats["loss"] = stats["policy_loss"] - entropy_bonus + value_coef * stats["value_loss"]
+    if with_aux:
+        stats["aux_loss"] = aux_loss
+        stats["loss"] += aux_loss
     if bimodal_report is not None:
         stats["loss"] += bimodal_report.aux_loss
         stats["bimodal_critic"] = bimodal_report.metrics()
@@ -1271,6 +1349,9 @@ def _adam(model, steps, rng, rate, epochs, batch_size, settings, stability, *,
     if persist_adam and iteration + epochs * ((len(steps) + batch_size - 1) // batch_size) > np.iinfo(np.int64).max:
         raise ValueError("Room Adam clocks would overflow")
     isolated = _isolated_readouts(settings)
+    aux_fp64 = settings.get("aux_coef", 0.1) and "aux_w" in model.params and any(
+        step.aux_supervise for step in steps)
+    norm_dtype = "float64" if aux_fp64 else "float32"
     for _ in range(epochs):
         order = rng.permutation(len(steps))
         for start in range(0, len(steps), batch_size):
@@ -1286,7 +1367,7 @@ def _adam(model, steps, rng, rate, epochs, batch_size, settings, stability, *,
                 norm = math.sqrt(sum(float(np.dot(row, row)) for name, weight in grad.items()
                                      if name not in isolated
                                      for row in np.nditer(weight, flags=["external_loop", "buffered"],
-                                                          op_dtypes=["float32"], casting="unsafe",
+                                                          op_dtypes=[norm_dtype], casting="unsafe",
                                                           buffersize=1024 * 1024)))
                 scale = stability.gradient_scale(norm)
                 if scale < 1:
@@ -1342,7 +1423,7 @@ def update(model, episodes, *, gamma=1.0, gae_lambda=0.95, clip=0.2, entropy_coe
            normalize_advantages: bool | None = None, advantage_clip: float | None = None,
            max_grad_norm: float | None = None, value_loss_type: str | None = None,
            huber_delta: float | None = None, value_clip: float | None = None, target_kl: float | None = None,
-           pbrs_mode: str | None = None, pbrs_beta: float | None = None,
+           aux_coef: float | None = None, pbrs_mode: str | None = None, pbrs_beta: float | None = None,
            pbrs_phase_gate: bool | None = None, phase_entropy_coefs: dict[str, float] | None = None,
            fail_head_coef: float | None = None, cond_value_coef: float | None = None,
            bimodal_blend_alpha: float | None = None, bimodal_detach_trunk: bool | None = None,
@@ -1360,6 +1441,10 @@ def update(model, episodes, *, gamma=1.0, gae_lambda=0.95, clip=0.2, entropy_coe
     a fork override, each sampled deck prefix gets full terminal credit minus
     its old value. The critic regresses the real-trajectory GAE targets.
     Actor-only GRPO episodes contribute their supplied final-shop advantages.
+    Finished careers may supply eight auxiliary labels for a model with aux heads.
+    aux_coef overrides UMA_PPO_AUX_COEF (default 0.1). Zero skips the auxiliary objective.
+    Auxiliary losses are reported before and after replay. After is None when
+    supervision is active and replay_after=False skips post-update metrics.
     PBRS is opt-in. Phase entropy coefficients weight raw entropy in the loss.
     The report normalizes entropy over decisions with multiple legal options.
     Record raw behavior values using the current blend or PopArt state before
@@ -1377,6 +1462,7 @@ def update(model, episodes, *, gamma=1.0, gae_lambda=0.95, clip=0.2, entropy_coe
     if not 0 < clip < 1 or min(entropy_coef, value_coef) < 0:
         raise ValueError("clip must be in (0, 1) and loss coefficients must be nonnegative")
     episodes = list(episodes)
+    aux_coef = _resolve_aux_coef(aux_coef)
     if persist_adam:
         from . import jc_ppo_deep as deep
         if getattr(model, "architecture", None) not in deep.ROOM_ARCHITECTURES:
@@ -1394,13 +1480,15 @@ def update(model, episodes, *, gamma=1.0, gae_lambda=0.95, clip=0.2, entropy_coe
     phase_ent = _phase_entropy_vector(entropy_coef, phase_entropy_coefs)
     steps, forks, deck_credits, failures, openings, pbrs = _prepare(
         model, episodes, gamma, gae_lambda, pbrs_config=config, rollout_blend_alpha=bimodal_blend_alpha,
-        legacy_pbrs_diagnostics=bimodal is None)
+        legacy_pbrs_diagnostics=bimodal is None, include_aux=bool(aux_coef and "aux_w" in model.params))
+    supervised_steps = sum(step.aux_supervise for step in steps)
     options = _stability_options(normalize_advantages=normalize_advantages, advantage_clip=advantage_clip,
                                  max_grad_norm=max_grad_norm, value_loss_type=value_loss_type,
                                  huber_delta=huber_delta, value_clip=value_clip, target_kl=target_kl)
     advantage_stats = _normalize_advantages(steps, options["normalize_advantages"], options["advantage_clip"])
     stability = _StabilityReport(options["max_grad_norm"], options["target_kl"])
     settings = dict(clip=clip, entropy_coef=entropy_coef, phase_ent=phase_ent, value_coef=value_coef,
+                    aux_coef=aux_coef,
                     **{k: options[k] for k in ("value_loss_type", "huber_delta", "value_clip")})
     training_model, rescale = model, None
     if bimodal is not None:
@@ -1433,6 +1521,7 @@ def update(model, episodes, *, gamma=1.0, gae_lambda=0.95, clip=0.2, entropy_coe
         "fork_baseline_count": len(forks), "fork_override_count": sum(row["applied"] for row in forks),
         "fork_overrides": forks, "before": before, "after": after,
         "pbrs": pbrs, "phase_entropy": {"before": before.pop("phase_entropy"), "after": after.pop("phase_entropy", None)},
+        **_aux_metrics(before, metrics, aux_coef, supervised_steps),
         "advantage_stats": advantage_stats, **stability.metrics(), **critic_report,
     }
     return (trained, report, adam_state) if persist_adam else (trained, report)

@@ -495,11 +495,11 @@ class _RoomInputs:
             [(step.target, step.advantage, step.old_log_probs[step.selected], step.old_value,
               step.critic_weight) for step in steps],
             dtype=self.dtype)
-        first_aux = next((s.aux_target for s in steps if s.aux_target is not None), None)
+        first_aux = next((s.aux_target for s in steps if s.aux_supervise), None)
         if first_aux is not None:
             aux = np.zeros((len(steps), 1 + len(first_aux)), dtype=self.dtype)
             for index, step in enumerate(steps):
-                if step.aux_target is not None:
+                if step.aux_supervise:
                     aux[index, 0] = 1
                     aux[index, 1:] = step.aux_target
             loss_rows = np.concatenate((loss_rows, aux), axis=1)
@@ -1138,6 +1138,54 @@ def _value_losses(torch, values, targets, loss_type, delta, *, full_precision=Fa
     return 0.5 * (values - targets).square()
 
 
+def _aux_loss(torch, params, group, actor_state, value_state, tensor, settings,
+              step_count, critic_count, critic_weights, fixed_loss):
+    if fixed_loss is None:
+        aux_mask = tensor([s.aux_supervise for s in group])[:, None]
+        zeros = np.zeros(params["aux_w"].shape[1])
+        aux_y = tensor(np.stack([s.aux_target if s.aux_supervise else zeros for s in group]))
+    else:
+        aux_mask, aux_y = fixed_loss[:, 5:6], fixed_loss[:, 6:]
+    aux_dtype = torch.float32 if settings.get("aux_fp32") else actor_state.dtype
+    amp_off = (torch.autocast(actor_state.device.type, enabled=False)
+               if actor_state.device.type in ("cpu", "cuda") else nullcontext())
+    with amp_off:
+        aux_y, supervised = aux_y.to(aux_dtype), aux_mask != 0
+        actor_aux = actor_state.to(aux_dtype) @ params["aux_w"].to(aux_dtype) + params["aux_b"].to(aux_dtype)
+        critic_aux = value_state.to(aux_dtype) @ params["critic_aux_w"].to(aux_dtype) + params["critic_aux_b"].to(aux_dtype)
+        actor_error = torch.where(supervised, actor_aux - aux_y, 0.0).square().mean(dim=1).sum()
+        critic_errors = torch.where(supervised, critic_aux - aux_y, 0.0).square().mean(dim=1)
+    coef = settings.get("aux_coef", 0.1)
+    if critic_weights is None and critic_count == step_count:
+        return coef * 0.5 * (actor_error + critic_errors.sum()) / step_count
+    if critic_weights is not None:
+        critic_errors = critic_errors * critic_weights.to(aux_dtype)
+    return coef * 0.5 * (actor_error / step_count + critic_errors.sum() / critic_count)
+
+
+def _collected_aux_loss(torch, params, steps, tensor, settings, depth, option_batch, fixed, budget,
+                        gemm, readout, padding_waste):
+    # Collected behavior carries policy/value outputs, but no auxiliary predictions.
+    supervised = [step for step in steps if step.aux_supervise]
+    step_count, critic_count = len(steps), core._critic_count(steps)
+    directml = next(iter(params.values())).device.type == "privateuseone"
+    if budget is not None:
+        option_batch = _option_budget(budget, params, supervised, depth, option_batch, 0)
+    with torch.no_grad():
+        loss = tensor(0.0)
+        for chunk, groups in _microbatches(supervised, option_batch, True, padding_waste, directml):
+            for _, width, group, hidden, ids, mask, sizes, value_state, _ in _chunk_predictions(
+                    torch, params, chunk, groups, tensor, depth, None, fixed, gemm, _residual_trunk):
+                with readout():
+                    actor_state = _candidate_mean(torch, hidden.reshape(len(group), width, -1), mask, sizes)
+                    rows = fixed._take(fixed.loss, ids)
+                    weights = rows[:, 4] if any(step.critic_weight != 1.0 for step in group) else None
+                    loss += _aux_loss(torch, params, group, actor_state,
+                                      actor_state if value_state is None else value_state,
+                                      tensor, settings, step_count, critic_count, weights, rows)
+        return float(loss.item())
+
+
 def _group_loss(torch, params, group, width, phase, hidden, residual, tensor,
                 settings, step_count, actor_total, activity, timing=None, *, fixed=None, ids=None,
                 mask=None, sizes=None, value_state=None, widths=None, ratios=None, critic_count=None,
@@ -1157,6 +1205,7 @@ def _group_loss(torch, params, group, width, phase, hidden, residual, tensor,
     values = _blend_critic(params, value_state, values, bimodal, truncated=truncated)
     if timing is not None:
         pack_start = perf_counter_ns()
+    fixed_loss = None
     if fixed is None:
         targets = tensor([s.target for s in group])
     else:
@@ -1166,7 +1215,7 @@ def _group_loss(torch, params, group, width, phase, hidden, residual, tensor,
         _record_phase(timing, "minibatch_pack_upload_host_ns", pack_start)
     if critic_count is None:
         critic_count = core._critic_count(group) if len(group) == step_count else step_count
-    aux_targets = targets
+    raw_targets = targets
     critic_weights = None
     popart_state = settings.get("popart_state")
     if popart_state is not None:
@@ -1177,7 +1226,8 @@ def _group_loss(torch, params, group, width, phase, hidden, residual, tensor,
         targets = torch.where(critic_weights != 0, targets, values.detach())
     value_type = settings.get("value_loss_type", "mse")
     value_clip = settings.get("value_clip")
-    full_precision = popart_state is not None or (bimodal is not None and bimodal.alpha > 0.0)
+    exact_aux = values.dtype == torch.float64 and settings.get("aux_fp64")
+    full_precision = exact_aux or popart_state is not None or (bimodal is not None and bimodal.alpha > 0.0)
     if value_type == "mse" and value_clip is None and critic_weights is None:
         loss = settings["value_coef"] * 0.5 * ((values - targets) ** 2).sum() / critic_count
     else:
@@ -1204,35 +1254,11 @@ def _group_loss(torch, params, group, width, phase, hidden, residual, tensor,
             value_losses = value_losses * critic_weights.to(value_losses.dtype)
         loss = settings["value_coef"] * value_losses.sum() / critic_count
     if bimodal is not None and (bimodal.fail_head_coef or bimodal.cond_value_coef):
-        loss = loss + _bimodal_aux_loss(torch, params, value_state, group, aux_targets, tensor, settings)
-    if "aux_w" in params and "critic_aux_w" in params:
-        if any(s.aux_target is not None for s in group):
-            if fixed is None:
-                aux_rows = [s.aux_target for s in group]
-                aux_dim = int(params["aux_w"].shape[1])
-                aux_mask = tensor([1.0 if row is not None else 0.0 for row in aux_rows])[:, None]
-                aux_y = tensor(np.stack([row if row is not None else np.zeros(aux_dim) for row in aux_rows]))
-            else:
-                aux_mask, aux_y = fixed_loss[:, 5:6], fixed_loss[:, 6:]
-            actor_state = _candidate_mean(torch, hidden.reshape(len(group), width, -1), mask, sizes)
-            aux_dtype = torch.float32 if settings.get("aux_fp32") else actor_state.dtype
-            amp_off = (torch.autocast(actor_state.device.type, enabled=False)
-                       if actor_state.device.type in ("cpu", "cuda") else nullcontext())
-            with amp_off:
-                aux_y, aux_mask = aux_y.to(aux_dtype), aux_mask.to(aux_dtype)
-                actor_aux = actor_state.to(aux_dtype) @ params["aux_w"].to(aux_dtype) + params["aux_b"].to(aux_dtype)
-                critic_aux = value_state.to(aux_dtype) @ params["critic_aux_w"].to(aux_dtype) + params["critic_aux_b"].to(aux_dtype)
-                actor_aux_err = (actor_aux - aux_y) * aux_mask
-                critic_aux_err = (critic_aux - aux_y) * aux_mask
-            aux_coef = float(settings.get("aux_coef", 0.1))
-            actor_error = actor_aux_err.square().mean(dim=1).sum()
-            critic_errors = critic_aux_err.square().mean(dim=1)
-            if critic_weights is None and critic_count == step_count:
-                loss = loss + aux_coef * 0.5 * (actor_error + critic_errors.sum()) / step_count
-            else:
-                if critic_weights is not None:
-                    critic_errors = critic_errors * critic_weights.to(aux_dtype)
-                loss = loss + aux_coef * 0.5 * (actor_error / step_count + critic_errors.sum() / critic_count)
+        loss = loss + _bimodal_aux_loss(torch, params, value_state, group, raw_targets, tensor, settings)
+    if settings.get("aux_coef", 0.1) and "aux_w" in params and any(s.aux_supervise for s in group):
+        actor_state = _candidate_mean(torch, hidden.reshape(len(group), width, -1), mask, sizes)
+        loss = loss + _aux_loss(torch, params, group, actor_state, value_state, tensor, settings,
+                                step_count, critic_count, critic_weights, fixed_loss)
     if width > 1 or ratios is not None:
         actor_mask = None if sizes is None else sizes > 1
         probs = log_probs.exp()
@@ -1260,7 +1286,10 @@ def _group_loss(torch, params, group, width, phase, hidden, residual, tensor,
             with torch.no_grad():
                 # Saturate only extreme positive ratios to keep FP32 telemetry
                 # finite even when a clipped actor would tolerate the ratio.
-                log_delta = log_ratio.detach().float().clamp(max=core._KL_LOG_RATIO_LIMIT)
+                log_delta = log_ratio.detach()
+                if not exact_aux:
+                    log_delta = log_delta.float()
+                log_delta = log_delta.clamp(max=core._KL_LOG_RATIO_LIMIT)
                 if log_delta.device.type == "privateuseone":
                     kl = log_delta.exp() - 1.0 - log_delta
                 else:
@@ -1452,14 +1481,15 @@ def _adam_scratch_elements(params):
     return min(max(p.numel() for p in params.values()), cap * cuda_budget.MIB // weight.element_size())
 
 
-def _clip_grad_norm(torch, params, stability, isolated=()):
-    """Reduce bounded FP32 blocks, then scale the existing gradient buffers."""
+def _clip_grad_norm(torch, params, stability, isolated=(), *, full_precision=False):
+    """Reduce bounded blocks, then scale the existing gradient buffers."""
     with torch.no_grad():
-        squared = next(iter(params.values())).new_zeros((), dtype=torch.float32)
+        dtype = torch.float64 if full_precision else torch.float32
+        squared = next(iter(params.values())).new_zeros((), dtype=dtype)
         for name, weight in params.items():
             if name not in isolated and weight.grad is not None:
                 for block in weight.grad.detach().view(-1).split(1024 * 1024):
-                    squared.add_(block.float().square().sum())
+                    squared.add_(block.to(dtype).square().sum())
         scale = stability.gradient_scale(math.sqrt(squared.item()))
         if scale < 1:
             for name, weight in params.items():
@@ -1539,7 +1569,9 @@ def _adam(torch, params, steps, tensor, *, seed, rate, epochs, batch_size, setti
                     timing["minibatches"] -= 1
                 break
             if stability is not None and stability.max_grad_norm is not None:
-                if isolated:
+                if sample.dtype == torch.float64 and settings.get("aux_fp64"):
+                    _clip_grad_norm(torch, params, stability, isolated, full_precision=True)
+                elif isolated:
                     _clip_grad_norm(torch, params, stability, isolated)
                 else:
                     _clip_grad_norm(torch, params, stability)
@@ -1727,21 +1759,20 @@ def update(model, episodes, *, device, gamma=1.0, gae_lambda=0.95, clip=0.2,
     if not 0 < clip < 1 or min(entropy_coef, value_coef) < 0:
         raise ValueError("clip must be in (0, 1) and loss coefficients must be nonnegative")
     episodes = list(episodes)
+    resolved_aux = core._resolve_aux_coef(aux_coef)
     config = core.jc_pbrs.resolve_pbrs_config(pbrs_mode=pbrs_mode, pbrs_beta=pbrs_beta,
                                               pbrs_phase_gate=pbrs_phase_gate)
     phase_ent = core._phase_entropy_vector(entropy_coef, phase_entropy_coefs)
     steps, forks, deck_credits, failures, openings, pbrs = core._prepare(
         model, episodes, gamma, gae_lambda, pbrs_config=config, rollout_blend_alpha=bimodal_blend_alpha,
-        legacy_pbrs_diagnostics=bimodal is None)
+        legacy_pbrs_diagnostics=bimodal is None, include_aux=bool(resolved_aux and model.has_aux))
+    supervised_steps = sum(step.aux_supervise for step in steps)
     options = core._stability_options(normalize_advantages=normalize_advantages, advantage_clip=advantage_clip,
                                       max_grad_norm=max_grad_norm, value_loss_type=value_loss_type,
                                       huber_delta=huber_delta, value_clip=value_clip, target_kl=target_kl)
     advantage_stats = core._normalize_advantages(steps, options["normalize_advantages"], options["advantage_clip"])
     stability = core._StabilityReport(options["max_grad_norm"], options["target_kl"])
     aux_setting = os.environ.get("UMA_PPO_AUX_COEF") if aux_coef is None else aux_coef
-    resolved_aux = 0.1 if aux_setting is None else core.v3._number(float(aux_setting), "aux_coef")
-    if resolved_aux < 0:
-        raise ValueError("aux_coef must be nonnegative")
     aux_fp32 = (model.architecture != deep.ROOM8192_ARCHITECTURE or aux_setting is not None
                 or os.environ.get("UMA_PPO_RL_STABILITY") == "1"
                 or options["normalize_advantages"] or options["value_loss_type"] == "huber"
@@ -1753,6 +1784,7 @@ def update(model, episodes, *, device, gamma=1.0, gae_lambda=0.95, clip=0.2,
            or not 0 <= step.selected < len(step.prior) for step in steps):
         raise ValueError("PPO action_index is outside the legal options")
     settings = dict(clip=clip, entropy_coef=entropy_coef, phase_ent=phase_ent, value_coef=value_coef,
+                    aux_coef=resolved_aux,
                     **{k: options[k] for k in ("value_loss_type", "huber_delta", "value_clip")})
     rescale = None
     if bimodal is not None:
@@ -1852,10 +1884,17 @@ def update(model, episodes, *, device, gamma=1.0, gae_lambda=0.95, clip=0.2,
                             phase_start += audit_end - audit_start
                     if gpu_audit["nonfinite_count"]:
                         raise ValueError(f"CUDA PPO audit has nonfinite predictions: {gpu_audit}")
+            optimizer_settings = dict(settings, aux_fp32=aux_fp32 and dtype != torch.float64,
+                                      aux_fp64=bool(supervised_steps))
+            if reused_steps and supervised_steps:
+                before["aux_loss"] = _collected_aux_loss(
+                    torch, params, steps, tensor, optimizer_settings, model.depth, option_batch,
+                    fixed, budget, gemm, readout, padding_waste)
+                before["loss"] += before["aux_loss"]
             scaler = torch.amp.GradScaler("cuda") if amp.mode == "fp16" else None
             adam_result = _adam(
                 torch, params, steps, tensor, seed=seed, rate=learning_rate, epochs=epochs,
-                batch_size=batch_size, settings=dict(settings, aux_coef=resolved_aux, aux_fp32=aux_fp32),
+                batch_size=batch_size, settings=optimizer_settings,
                 depth=model.depth, option_batch=option_batch,
                 timing=timing, persist_adam=persist_adam, adam_state=adam_state, fixed=fixed, budget=budget,
                 gemm=gemm, readout=readout, scaler=scaler, amp_active=amp_active,
@@ -1941,7 +1980,8 @@ def update(model, episodes, *, device, gamma=1.0, gae_lambda=0.95, clip=0.2,
         "torch_compile": compiler.telemetry(),
         "advantage_stats": advantage_stats, **stability.metrics(),
         "value_loss_type": options["value_loss_type"], "huber_delta": options["huber_delta"],
-        "value_clip": options["value_clip"], "aux_coef": resolved_aux,
+        "value_clip": options["value_clip"],
+        **core._aux_metrics(before, metrics, resolved_aux, supervised_steps),
         **critic_report,
     }
     if timing is not None:
