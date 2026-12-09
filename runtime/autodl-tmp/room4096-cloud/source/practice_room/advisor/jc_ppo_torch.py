@@ -856,7 +856,7 @@ def _chunk_predictions(torch, params, chunk, loss_groups, tensor, depth, timing,
 
 def _chunk_loss(torch, params, chunk, loss_groups, tensor, settings, depth, timing, fixed, gemm,
                 trunk, readout, step_count, actor_total, activity, ratios, loss_parts, critic_count, kl_rows,
-                compiler=None):
+                compiler=None, dual_rows=None):
     loss = None
     for phase, width, group, states, ids, mask, sizes, value_state, widths in _chunk_predictions(
             torch, params, chunk, loss_groups, tensor, depth, timing, fixed, gemm, trunk, compiler):
@@ -866,7 +866,8 @@ def _chunk_loss(torch, params, chunk, loss_groups, tensor, settings, depth, timi
             part = _group_loss(torch, params, group, width, phase, states, residual,
                                tensor, settings, step_count, actor_total, activity, timing,
                                fixed=fixed, ids=ids, mask=mask, sizes=sizes, value_state=value_state,
-                               widths=widths, ratios=ratios, critic_count=critic_count, kl_rows=kl_rows)
+                               widths=widths, ratios=ratios, critic_count=critic_count, kl_rows=kl_rows,
+                               dual_rows=dual_rows)
         loss = part if loss is None else loss + part
     if loss_parts is not None:
         loss_parts.append(loss.detach())
@@ -879,7 +880,7 @@ class _CompiledBackwardError(RuntimeError):
 
 def _gradient_attempt(torch, params, steps, tensor, settings, depth, option_batch, timing, fixed,
                       gemm, trunk, readout, batched_loss, padding_waste, ratios, scaler, loss_parts,
-                      kl_rows=None, compiler=None):
+                      kl_rows=None, compiler=None, dual_samples=None):
     actor_total = max(sum(len(step.prior) > 1 for step in steps), 1)
     critic_count = core._critic_count(steps)
     bimodal = settings.get("bimodal")
@@ -891,9 +892,10 @@ def _gradient_attempt(torch, params, steps, tensor, settings, depth, option_batc
     for chunk, loss_groups in _microbatches(steps, option_batch, batched_loss, padding_waste, directml):
         forward_start = perf_counter_ns() if timing is not None else 0
         compiled_before = compiler.compiled_calls if compiler is not None else 0
+        dual_rows = [] if dual_samples is not None else None
         loss = _chunk_loss(torch, params, chunk, loss_groups, tensor, settings, depth, timing, fixed,
                            gemm, trunk, readout, len(steps), actor_total, activity, ratios, loss_parts,
-                           critic_count, kl_rows, compiler)
+                           critic_count, kl_rows, compiler, dual_rows)
         finite.append(torch.isfinite(loss.detach()).to(dtype=loss.dtype))
         if timing is not None:
             backward_start = _record_phase(timing, "forward_loss_host_ns", forward_start)
@@ -917,6 +919,11 @@ def _gradient_attempt(torch, params, steps, tensor, settings, depth, option_batc
             timing["candidate_chunks"] += 1
             timing["candidate_groups"] += len(loss_groups)
             timing["candidate_rows"] += sum(width * len(group) for _, width, group in chunk)
+        if dual_rows:
+            # Keep only detached decision rows on device, for a single microbatch.
+            rows = dual_rows[0] if len(dual_rows) == 1 else torch.cat(dual_rows)
+            dual_samples.append(rows.cpu().numpy())
+            del rows, dual_rows
     return activity, finite
 
 
@@ -939,7 +946,7 @@ def _option_budget(budget, params, steps, depth, option_batch, extra_bytes):
 def _gradients(torch, params, steps, tensor, settings, depth, option_batch, timing=None, *,
                fixed=None, budget=None, extra_bytes=0, gemm=_matmul, trunk=_residual_trunk,
                readout=nullcontext, batched_loss=None, padding_waste=0.35, ratio_report=None,
-               scaler=None, loss_parts=None, kl=None, compiler=None):
+               scaler=None, loss_parts=None, kl=None, compiler=None, dual_report=None):
     """Accumulate the entire logical minibatch before advancing any Adam clock."""
     device = next(iter(params.values())).device
     if batched_loss is None:
@@ -954,6 +961,7 @@ def _gradients(torch, params, steps, tensor, settings, depth, option_batch, timi
         ratios = [] if ratio_report is not None else None
         kl_rows = [] if kl is not None else None
         attempt_losses = [] if loss_parts is not None else None
+        dual_samples = [] if dual_report is not None else None
         attempt_timing = timing.copy() if timing is not None else None
         activity = finite = None
         smaller = working_options
@@ -963,7 +971,7 @@ def _gradients(torch, params, steps, tensor, settings, depth, option_batch, timi
             activity, finite = _gradient_attempt(
                 torch, params, steps, tensor, settings, depth, working_options, attempt_timing, fixed,
                 gemm, trunk, readout, batched_loss, padding_waste, ratios, scaler, attempt_losses, kl_rows,
-                compiler)
+                compiler, dual_samples)
             ratio_metrics = _ratio_metrics(torch, ratios) if ratios is not None else None
             active, finite_gradients = _gradient_flags(torch, params, tensor, activity, finite, attempt_timing, scaler)
             if kl_rows:
@@ -996,7 +1004,7 @@ def _gradients(torch, params, steps, tensor, settings, depth, option_batch, timi
         # The failed attempt's traceback and graph have left scope.
         for weight in params.values():
             weight.grad = None
-        del ratios, attempt_losses, kl_rows, activity, finite
+        del ratios, attempt_losses, kl_rows, activity, finite, dual_samples
         if release_compile:
             compiler.close(empty_cache=False)
         if clear_cache:
@@ -1014,6 +1022,9 @@ def _gradients(torch, params, steps, tensor, settings, depth, option_batch, timi
         ratio_report.update(ratio_metrics)
     if kl_rows:
         kl[:] = attempt_kl
+    if dual_samples:
+        for rows in dual_samples:
+            dual_report.extend(rows)
     return active
 
 
@@ -1186,10 +1197,30 @@ def _collected_aux_loss(torch, params, steps, tensor, settings, depth, option_ba
         return float(loss.item())
 
 
+def _policy_surrogate(torch, log_ratio, advantages, clip, dual_clip):
+    if dual_clip is not None and log_ratio.dtype != torch.float64:
+        log_ratio, advantages = log_ratio.float(), advantages.float()
+    negative = advantages < 0
+    clipped = ((advantages > 0) & (log_ratio > math.log1p(clip))) | (
+        negative & (log_ratio < math.log1p(-clip)))
+    dual_clipped = negative & (log_ratio > math.log(dual_clip)) if dual_clip is not None else None
+    # Mask before exp so the stopped branches have finite forward and backward.
+    stopped = clipped | (advantages == 0)
+    if dual_clipped is not None:
+        stopped = stopped | dual_clipped
+    safe_ratio = torch.where(stopped, torch.zeros_like(log_ratio), log_ratio).exp()
+    if dual_clipped is None:
+        bound = torch.where(advantages > 0, 1 + clip, 1 - clip)
+        return torch.where(clipped, -bound * advantages, -safe_ratio * advantages), stopped, None
+    clipped_loss = torch.where(negative, -(1 - clip) * advantages, -(1 + clip) * advantages)
+    policy = torch.where(clipped, clipped_loss, -safe_ratio * advantages)
+    return torch.where(dual_clipped, -dual_clip * advantages, policy), stopped, dual_clipped
+
+
 def _group_loss(torch, params, group, width, phase, hidden, residual, tensor,
                 settings, step_count, actor_total, activity, timing=None, *, fixed=None, ids=None,
                 mask=None, sizes=None, value_state=None, widths=None, ratios=None, critic_count=None,
-                kl_rows=None):
+                kl_rows=None, dual_rows=None):
     if widths is None:
         widths = ((width, len(group)),)
     if timing is not None:
@@ -1315,13 +1346,10 @@ def _group_loss(torch, params, group, width, phase, hidden, residual, tensor,
         clip = settings["clip"]
         phase_ent = settings.get("phase_ent")
         phase_coef = settings["entropy_coef"] if phase_ent is None else phase_ent[phase]
-        clipped = ((advantages > 0) & (log_ratio > math.log1p(clip))) | (
-            (advantages < 0) & (log_ratio < math.log1p(-clip)))
-        # Do not exponentiate an irrelevant clipped/zero-advantage branch.
-        stopped = clipped | (advantages == 0)
-        safe_ratio = torch.where(stopped, torch.zeros_like(log_ratio), log_ratio).exp()
-        bound = torch.where(advantages > 0, 1 + clip, 1 - clip)
-        policy = torch.where(clipped, -bound * advantages, -safe_ratio * advantages)
+        dual_clip = settings.get("dual_clip")
+        if dual_clip is not None and actor_mask is not None:
+            advantages = torch.where(actor_mask, advantages, 0.0)
+        policy, stopped, dual_clipped = _policy_surrogate(torch, log_ratio, advantages, clip, dual_clip)
         if actor_mask is not None:
             policy = torch.where(actor_mask, policy, 0.0)
         loss = loss + (policy - phase_coef * entropy).sum() / actor_total
@@ -1334,6 +1362,17 @@ def _group_loss(torch, params, group, width, phase, hidden, residual, tensor,
             if actor_mask is not None:
                 derivative = torch.where(actor_mask[:, None], derivative, 0.0)
             activity[phase].append((derivative.abs().sum() > 0).to(dtype=loss.dtype))
+            if dual_rows is not None:
+                start = 0
+                for actual, count in widths:
+                    span = slice(start, start + count)
+                    if actual > 1:
+                        log_delta = log_ratio[span].detach()
+                        negative = (advantages[span] < 0).to(log_delta.dtype)
+                        clipped = (torch.zeros_like(log_delta) if dual_clipped is None
+                                   else dual_clipped[span].to(log_delta.dtype))
+                        dual_rows.append(torch.stack((log_delta, negative, clipped), dim=1))
+                    start += count
     return loss
 
 
@@ -1501,7 +1540,7 @@ def _adam(torch, params, steps, tensor, *, seed, rate, epochs, batch_size, setti
           option_batch, timing=None, persist_adam=False, adam_state=None, fixed=None,
           budget=None, gemm=_matmul, trunk=_residual_trunk, readout=nullcontext, scaler=None,
           amp_active=False, padding_waste=0.35, ratio_report=None, stability=None, parameter_tensor=None,
-          compiler=None, optimizer_step_seconds=None):
+          compiler=None, optimizer_step_seconds=None, dual_report=None):
     # Explicit Torch Adam keeps core's 0.1/0.001 arithmetic, epsilon outside
     # sqrt(bias-corrected variance), and independent *active* head clocks.
     # A shared torch.optim.Adam head parameter would advance inactive rows.
@@ -1560,7 +1599,7 @@ def _adam(torch, params, steps, tensor, *, seed, rate, epochs, batch_size, setti
                 torch, params, selection, tensor, settings, depth, option_batch, timing, fixed=fixed,
                 budget=budget, extra_bytes=weight_bytes * (1 + amp_active), gemm=gemm, trunk=trunk,
                 readout=readout, padding_waste=padding_waste, scaler=scaler, ratio_report=ratio_report, kl=kl,
-                compiler=compiler)
+                compiler=compiler, dual_report=dual_report)
             ratio_report = None
             # KL describes the policy before this Adam step. Skip the step
             # and its clocks once earlier steps have moved it too far.
@@ -1655,7 +1694,8 @@ def update(model, episodes, *, device, gamma=1.0, gae_lambda=0.95, clip=0.2,
            normalize_advantages: bool | None = None, advantage_clip: float | None = None,
            max_grad_norm: float | None = None, value_loss_type: str | None = None,
            huber_delta: float | None = None, value_clip: float | None = None, target_kl: float | None = None,
-           aux_coef: float | None = None, pbrs_mode: str | None = None, pbrs_beta: float | None = None,
+           aux_coef: float | None = None, dual_clip: float | None = None,
+           pbrs_mode: str | None = None, pbrs_beta: float | None = None,
            pbrs_phase_gate: bool | None = None, phase_entropy_coefs: dict[str, float] | None = None,
            fail_head_coef: float | None = None, cond_value_coef: float | None = None,
            bimodal_blend_alpha: float | None = None, bimodal_detach_trunk: bool | None = None,
@@ -1769,9 +1809,11 @@ def update(model, episodes, *, device, gamma=1.0, gae_lambda=0.95, clip=0.2,
     supervised_steps = sum(step.aux_supervise for step in steps)
     options = core._stability_options(normalize_advantages=normalize_advantages, advantage_clip=advantage_clip,
                                       max_grad_norm=max_grad_norm, value_loss_type=value_loss_type,
-                                      huber_delta=huber_delta, value_clip=value_clip, target_kl=target_kl)
+                                      huber_delta=huber_delta, value_clip=value_clip, target_kl=target_kl,
+                                      dual_clip=dual_clip)
     advantage_stats = core._normalize_advantages(steps, options["normalize_advantages"], options["advantage_clip"])
     stability = core._StabilityReport(options["max_grad_norm"], options["target_kl"])
+    dual_report = core._DualClipReport(options.get("dual_clip"))
     aux_setting = os.environ.get("UMA_PPO_AUX_COEF") if aux_coef is None else aux_coef
     aux_fp32 = (model.architecture != deep.ROOM8192_ARCHITECTURE or aux_setting is not None
                 or os.environ.get("UMA_PPO_RL_STABILITY") == "1"
@@ -1784,7 +1826,7 @@ def update(model, episodes, *, device, gamma=1.0, gae_lambda=0.95, clip=0.2,
            or not 0 <= step.selected < len(step.prior) for step in steps):
         raise ValueError("PPO action_index is outside the legal options")
     settings = dict(clip=clip, entropy_coef=entropy_coef, phase_ent=phase_ent, value_coef=value_coef,
-                    aux_coef=resolved_aux,
+                    aux_coef=resolved_aux, dual_clip=dual_report.coef,
                     **{k: options[k] for k in ("value_loss_type", "huber_delta", "value_clip")})
     rescale = None
     if bimodal is not None:
@@ -1900,7 +1942,7 @@ def update(model, episodes, *, device, gamma=1.0, gae_lambda=0.95, clip=0.2,
                 gemm=gemm, readout=readout, scaler=scaler, amp_active=amp_active,
                 padding_waste=padding_waste, ratio_report=ratio_report, stability=stability,
                 parameter_tensor=parameter_tensor, compiler=compiler if compile_config.enabled else None,
-                optimizer_step_seconds=optimizer_step_seconds)
+                optimizer_step_seconds=optimizer_step_seconds, dual_report=dual_report)
             if audit_call is not None:
                 _CUDA_AUDIT_CALLS[native] = audit_call
             del fixed
@@ -1978,7 +2020,7 @@ def update(model, episodes, *, device, gamma=1.0, gae_lambda=0.95, clip=0.2,
         "audit_mode": audit_mode, "audit_cpu64_replayed": cpu64_audit, "audit_gpu": gpu_audit,
         "pre_update_ratio_check": ratio_report or _ratio_metrics(torch, []),
         "torch_compile": compiler.telemetry(),
-        "advantage_stats": advantage_stats, **stability.metrics(),
+        "advantage_stats": advantage_stats, "dual_clip": dual_report.metrics(), **stability.metrics(),
         "value_loss_type": options["value_loss_type"], "huber_delta": options["huber_delta"],
         "value_clip": options["value_clip"],
         **core._aux_metrics(before, metrics, resolved_aux, supervised_steps),

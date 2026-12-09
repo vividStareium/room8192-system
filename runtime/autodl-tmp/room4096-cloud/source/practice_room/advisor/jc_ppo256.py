@@ -283,7 +283,7 @@ def gae(rewards, values, *, gamma=1.0, gae_lambda=0.95, terminated=None, bootstr
     return advantages, targets
 
 
-def _clipped_loss(log_ratio, advantage, clip):
+def _clipped_loss(log_ratio, advantage, clip, dual_clip=None):
     """Negative clipped surrogate, derivative by new selected logp, clip active."""
     clipped = ((advantage > 0 and log_ratio > math.log1p(clip))
                or (advantage < 0 and log_ratio < math.log1p(-clip)))
@@ -292,6 +292,8 @@ def _clipped_loss(log_ratio, advantage, clip):
         return -ratio * advantage, 0.0, True
     if advantage == 0:
         return 0.0, 0.0, False
+    if dual_clip and advantage < 0 and log_ratio > math.log(dual_clip):
+        return -dual_clip * advantage, 0.0, True
     loss = -math.exp(log_ratio) * advantage
     return loss, loss, False
 
@@ -634,8 +636,34 @@ class _PhaseEntropy:
         }
 
 
+def _resolve_dual_clip(dual_clip):
+    message = "UMA_PPO_DUAL_CLIP must be disabled or a finite number greater than 1"
+    if dual_clip is None:
+        setting = os.environ.get("UMA_PPO_DUAL_CLIP", "0").strip().lower()
+        if setting in ("", "0"):
+            return None
+        if setting in ("1", "true", "on"):
+            return 3.0
+        try:
+            dual_clip = float(setting)
+        except ValueError as error:
+            raise ValueError(message) from error
+    else:
+        if isinstance(dual_clip, (bool, np.bool_)) or not isinstance(dual_clip, Real):
+            raise ValueError(message)
+        if dual_clip == 0:
+            return None
+        try:
+            dual_clip = float(dual_clip)
+        except OverflowError as error:
+            raise ValueError(message) from error
+    if not math.isfinite(dual_clip) or dual_clip <= 1.0:
+        raise ValueError(message)
+    return dual_clip
+
+
 def _stability_options(*, normalize_advantages, advantage_clip, max_grad_norm,
-                       value_loss_type, huber_delta, value_clip, target_kl):
+                       value_loss_type, huber_delta, value_clip, target_kl, dual_clip=None):
     """Resolve explicit overrides, individual environment settings, then bundle defaults."""
     def option(value, env, default):
         return os.environ.get("UMA_PPO_" + env, default) if value is None else value
@@ -674,6 +702,9 @@ def _stability_options(*, normalize_advantages, advantage_clip, max_grad_norm,
                 raise ValueError(f"{name} must be nonnegative")
             if settings[name] == 0:
                 settings[name] = None
+    dual_clip = _resolve_dual_clip(dual_clip)
+    if dual_clip is not None:
+        settings["dual_clip"] = dual_clip
     return settings
 
 
@@ -973,6 +1004,36 @@ class _StabilityReport:
         )
 
 
+class _DualClipReport:
+    """Minibatch actor evaluations, including the batch that triggers TargetKL."""
+
+    def __init__(self, coef):
+        self.coef = coef
+        self.negatives = self.clipped = 0
+        self.log_ratios = []
+
+    def add(self, log_ratio, negative, dual_clipped):
+        self.log_ratios.append(log_ratio)
+        self.negatives += negative
+        self.clipped += dual_clipped
+
+    def extend(self, rows):
+        log_ratios, negatives, clipped = rows.T
+        self.log_ratios.extend(log_ratios.tolist())
+        self.negatives += int(negatives.sum())
+        self.clipped += int(clipped.sum())
+
+    def metrics(self):
+        ratios = np.exp(np.minimum(self.log_ratios, 80.0)) if self.log_ratios else np.ones(1)
+        return dict(
+            enabled=self.coef is not None, coef=self.coef,
+            dual_clip_count=int(self.clipped), neg_advantage_count=int(self.negatives),
+            dual_clip_fraction=float(self.clipped / max(self.negatives, 1)),
+            ratio_quantiles=dict(zip(("p50", "p95", "p99", "max"),
+                                     np.quantile(ratios, (0.5, 0.95, 0.99, 1.0)).tolist())),
+        )
+
+
 def _chunks(steps):
     start = count = 0
     for index, step in enumerate(steps):
@@ -1079,7 +1140,8 @@ def _aux_batch(model, params, chunk, cache, grad, coef, step_count, critic_count
 
 def _batch(model, steps, *, clip, entropy_coef, value_coef, grad=None, replay=False,
            replay_timing=None, value_loss_type="mse", huber_delta=1.0, value_clip=None, kl=None,
-           phase_ent=None, phase_entropy=False, bimodal=None, popart_state=None, aux_coef=0.1):
+           phase_ent=None, phase_entropy=False, bimodal=None, popart_state=None, aux_coef=0.1,
+           dual_clip=None, dual_report=None):
     params = model.params
     split_policy = "critic_global_w" in params
     stats = dict.fromkeys(("policy_loss", "value_loss", "entropy", "clip_fraction", "old_kl"), 0.0)
@@ -1206,7 +1268,11 @@ def _batch(model, steps, *, clip, entropy_coef, value_coef, grad=None, replay=Fa
                         log_delta = min(log_ratio, _KL_LOG_RATIO_LIMIT)
                         kl[0] += max(math.expm1(log_delta) - log_delta, 0.0)
                         kl[1] += 1
-                    loss, slope, clipped = _clipped_loss(log_ratio, step.advantage, clip)
+                    loss, slope, clipped = _clipped_loss(log_ratio, step.advantage, clip, dual_clip)
+                    if dual_report is not None:
+                        negative = step.advantage < 0
+                        # The standard negative-advantage clip is below ratio one.
+                        dual_report.add(log_ratio, negative, negative and clipped and log_ratio > 0)
                     stats["policy_loss"] += loss
                     stats["entropy"] += entropy
                     stats["clip_fraction"] += clipped
@@ -1423,7 +1489,8 @@ def update(model, episodes, *, gamma=1.0, gae_lambda=0.95, clip=0.2, entropy_coe
            normalize_advantages: bool | None = None, advantage_clip: float | None = None,
            max_grad_norm: float | None = None, value_loss_type: str | None = None,
            huber_delta: float | None = None, value_clip: float | None = None, target_kl: float | None = None,
-           aux_coef: float | None = None, pbrs_mode: str | None = None, pbrs_beta: float | None = None,
+           aux_coef: float | None = None, dual_clip: float | None = None,
+           pbrs_mode: str | None = None, pbrs_beta: float | None = None,
            pbrs_phase_gate: bool | None = None, phase_entropy_coefs: dict[str, float] | None = None,
            fail_head_coef: float | None = None, cond_value_coef: float | None = None,
            bimodal_blend_alpha: float | None = None, bimodal_detach_trunk: bool | None = None,
@@ -1443,6 +1510,7 @@ def update(model, episodes, *, gamma=1.0, gae_lambda=0.95, clip=0.2, entropy_coe
     Actor-only GRPO episodes contribute their supplied final-shop advantages.
     Finished careers may supply eight auxiliary labels for a model with aux heads.
     aux_coef overrides UMA_PPO_AUX_COEF (default 0.1). Zero skips the auxiliary objective.
+    dual_clip overrides UMA_PPO_DUAL_CLIP (default off). Zero uses standard PPO.
     Auxiliary losses are reported before and after replay. After is None when
     supervision is active and replay_after=False skips post-update metrics.
     PBRS is opt-in. Phase entropy coefficients weight raw entropy in the loss.
@@ -1484,11 +1552,13 @@ def update(model, episodes, *, gamma=1.0, gae_lambda=0.95, clip=0.2, entropy_coe
     supervised_steps = sum(step.aux_supervise for step in steps)
     options = _stability_options(normalize_advantages=normalize_advantages, advantage_clip=advantage_clip,
                                  max_grad_norm=max_grad_norm, value_loss_type=value_loss_type,
-                                 huber_delta=huber_delta, value_clip=value_clip, target_kl=target_kl)
+                                 huber_delta=huber_delta, value_clip=value_clip, target_kl=target_kl,
+                                 dual_clip=dual_clip)
     advantage_stats = _normalize_advantages(steps, options["normalize_advantages"], options["advantage_clip"])
     stability = _StabilityReport(options["max_grad_norm"], options["target_kl"])
+    dual_report = _DualClipReport(options.get("dual_clip"))
     settings = dict(clip=clip, entropy_coef=entropy_coef, phase_ent=phase_ent, value_coef=value_coef,
-                    aux_coef=aux_coef,
+                    aux_coef=aux_coef, dual_clip=dual_report.coef,
                     **{k: options[k] for k in ("value_loss_type", "huber_delta", "value_clip")})
     training_model, rescale = model, None
     if bimodal is not None:
@@ -1497,9 +1567,10 @@ def update(model, episodes, *, gamma=1.0, gae_lambda=0.95, clip=0.2, entropy_coe
         training_model, adam_state, rescale = _rescale_popart(model, steps, popart_state, adam_state)
         settings["popart_state"] = popart_state
     before, counts, _ = _batch(training_model, steps, replay=True, phase_entropy=True, **settings)
+    adam_settings = dict(settings, dual_report=dual_report)
     adam_options = dict(persist_adam=True, adam_state=adam_state) if persist_adam else {}
     result = _adam(training_model, steps, np.random.default_rng(seed), learning_rate, epochs, batch_size,
-                   settings, stability, **adam_options)
+                   adam_settings, stability, **adam_options)
     if persist_adam:
         trained, adam_state = result
     else:
@@ -1522,7 +1593,8 @@ def update(model, episodes, *, gamma=1.0, gae_lambda=0.95, clip=0.2, entropy_coe
         "fork_overrides": forks, "before": before, "after": after,
         "pbrs": pbrs, "phase_entropy": {"before": before.pop("phase_entropy"), "after": after.pop("phase_entropy", None)},
         **_aux_metrics(before, metrics, aux_coef, supervised_steps),
-        "advantage_stats": advantage_stats, **stability.metrics(), **critic_report,
+        "advantage_stats": advantage_stats, "dual_clip": dual_report.metrics(),
+        **stability.metrics(), **critic_report,
     }
     return (trained, report, adam_state) if persist_adam else (trained, report)
 
