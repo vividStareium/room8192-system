@@ -6,8 +6,10 @@ import os
 from pathlib import Path
 from statistics import fmean
 import subprocess
+import threading
+import time
 
-from practice_room.japan_cup import jc_candidate_bridge as bridge, timing
+from practice_room.japan_cup import jc_candidate_bridge as bridge, jc_release_assets as assets_module, timing
 
 
 REFERENCE_PROFILE_ENV = 'UMA_JC_REFERENCE_PROFILE_PATH'
@@ -180,34 +182,126 @@ def _paired_samples(raw, assets, manifest, catalog, player, rival):
 
 
 _RELEASE_CONTEXT = {}
+_RELEASE_CONTEXT_LOCK = threading.RLock()
 
 
-def _prepared_release(descriptor_path, descriptor_sha256, profile_path, profile_sha256):
-    """Reuse the immutable release catalog within this process.
+def _release_verify_telemetry(verification_epoch):
+    return dict(release_verify_full_calls=0, release_verify_cached_calls=0,
+                release_verify_full_seconds=0.0, release_verify_cached_seconds=0.0,
+                release_verify_epoch=verification_epoch, release_verify_files_checked=0,
+                release_verify_sha256_bytes=0)
 
-    The race invocation stays per career. Only asset hashing and the catalog
-    subprocess are cached, and a changed release still fails the asset check.
-    """
-    profile_path = Path(profile_path).absolute()
-    key = (str(profile_path), profile_sha256, str(Path(descriptor_path)), descriptor_sha256)
-    cached = _RELEASE_CONTEXT.get(key)
-    if cached is not None:
-        bridge._asset_check(descriptor_path, descriptor_sha256, cached['assets'])
+
+def _full_asset_check(descriptor_path, descriptor_sha256, telemetry, previous=None):
+    started = time.perf_counter()
+    stamps = {}
+    assets = bridge._asset_check(descriptor_path, descriptor_sha256, previous, stamps=stamps)
+    telemetry['release_verify_full_seconds'] += time.perf_counter() - started
+    telemetry['release_verify_full_calls'] += 1
+    telemetry['release_verify_files_checked'] += len(stamps)
+    # Count each verified file once per full check (file_stamp index 2 is st_size).
+    telemetry['release_verify_sha256_bytes'] += sum(stamp[2] for stamp in stamps.values())
+    return assets, stamps
+
+
+def _check_cached_stamps(cached, descriptor_path, descriptor_sha256):
+    try:
+        assets = cached['assets']
+        data_dir = assets_module._path(assets.data_dir)
+        if not data_dir.is_dir() or assets_module.file_stamp(data_dir.stat()) != cached['data_dir_stamp']:
+            raise bridge.BridgeError('cached data directory changed')
+        data_root = data_dir.resolve(strict=True)
+        descriptor = assets_module._regular(descriptor_path)
+        if (str(descriptor.resolve(strict=True)) != cached['key'][2]
+                or descriptor_sha256 != assets.descriptor_sha256
+                or frozenset(name for name, _ in assets.data_sha256) != cached['manifest_files']
+                or len(cached['stamps']) != 3 + len(cached['manifest_files'])):
+            raise bridge.BridgeError('cached release identity or stamp table changed')
+        for path_str, expected_stamp in cached['stamps']:
+            path = assets_module._regular(path_str)
+            if (path.is_relative_to(data_dir)
+                    and not path.resolve(strict=True).is_relative_to(data_root)):
+                raise bridge.BridgeError('cached data path escapes root')
+            if assets_module.file_stamp(path.stat()) != expected_stamp:
+                raise bridge.BridgeError(f'cached release file changed: {path}')
+    except Exception as exc:
+        with _RELEASE_CONTEXT_LOCK:
+            _RELEASE_CONTEXT.pop(cached['key'], None)
+        raise bridge.BridgeError(f'cached release verification failed: {exc}') from exc
+
+
+def _check_release(cached, descriptor_path, descriptor_sha256, telemetry):
+    if telemetry['release_verify_epoch'] is None:
+        try:
+            _full_asset_check(descriptor_path, descriptor_sha256, telemetry, cached['assets'])
+        except bridge.BridgeError:
+            with _RELEASE_CONTEXT_LOCK:
+                _RELEASE_CONTEXT.pop(cached['key'], None)
+            raise
+    else:
+        started = time.perf_counter()
+        _check_cached_stamps(cached, descriptor_path, descriptor_sha256)
+        telemetry['release_verify_cached_seconds'] += time.perf_counter() - started
+        telemetry['release_verify_cached_calls'] += 1
+        telemetry['release_verify_files_checked'] += len(cached['stamps'])
+
+
+def _prepared_release(descriptor_path, descriptor_sha256, profile_path, profile_sha256,
+                      verification_epoch=None, *, telemetry=None):
+    """Reuse the release catalog and verify assets once by SHA-256 per explicit epoch."""
+    if verification_epoch is not None and (not isinstance(verification_epoch, str) or not verification_epoch):
+        raise bridge.BridgeError('verification_epoch must be a non-empty string or None')
+    if telemetry is None:
+        telemetry = _release_verify_telemetry(verification_epoch)
+    with _RELEASE_CONTEXT_LOCK:
+        try:
+            # Check the supplied descriptor before resolve can erase a link or reparse point.
+            descriptor = assets_module._regular(descriptor_path)
+            profile_path = Path(profile_path).resolve(strict=True)
+            key = (str(profile_path), profile_sha256, str(descriptor.resolve(strict=True)), descriptor_sha256)
+        except (OSError, TypeError, ValueError, RuntimeError) as exc:
+            # A missing or redirected path may no longer resolve to its former key.
+            for stale in tuple(_RELEASE_CONTEXT):
+                if (stale[1], stale[3]) == (profile_sha256, descriptor_sha256):
+                    del _RELEASE_CONTEXT[stale]
+            raise bridge.BridgeError('release or reference profile path verification failed') from exc
+        cached = _RELEASE_CONTEXT.get(key)
+        if verification_epoch is not None and cached is not None and cached['full_verified_epoch'] == verification_epoch:
+            _check_release(cached, descriptor_path, descriptor_sha256, telemetry)
+            return cached
+        try:
+            assets, stamps = _full_asset_check(descriptor_path, descriptor_sha256, telemetry,
+                                               cached['assets'] if cached is not None else None)
+            data_dir = assets_module._path(assets.data_dir)
+            manifest_files = frozenset(name for name, _ in assets.data_sha256)
+            if not data_dir.is_dir() or len(stamps) != 3 + len(manifest_files):
+                raise bridge.BridgeError('incomplete verified release stamp table or invalid data directory')
+            verified = dict(key=key, assets=assets, stamps=tuple(stamps.items()),
+                            data_dir_stamp=assets_module.file_stamp(data_dir.stat()),
+                            manifest_files=manifest_files, full_verified_epoch=verification_epoch)
+            if cached is None:
+                source, assumptions, rival, rival_skill_ids = _archived_player(profile_path, profile_sha256)
+                manifest = bridge._manifest(assets)
+                try:
+                    info = bridge._invoke(assets)
+                finally:
+                    _check_release(verified, descriptor_path, descriptor_sha256, telemetry)
+                catalog = bridge._catalog(assets, manifest, info)
+                cached = dict(source=source, assumptions=assumptions, rival=rival, rival_skill_ids=rival_skill_ids,
+                              manifest=manifest, catalog=catalog, profile_path=profile_path)
+            cached = dict(cached, **verified)
+            _RELEASE_CONTEXT[key] = cached
+        except (OSError, assets_module.ReleaseError) as exc:
+            _RELEASE_CONTEXT.pop(key, None)
+            raise bridge.BridgeError('release context verification failed') from exc
+        except Exception:
+            _RELEASE_CONTEXT.pop(key, None)
+            raise
         return cached
-    source, assumptions, rival, rival_skill_ids = _archived_player(profile_path, profile_sha256)
-    assets = bridge._asset_check(descriptor_path, descriptor_sha256)
-    manifest = bridge._manifest(assets)
-    info = bridge._invoke(assets)
-    bridge._asset_check(descriptor_path, descriptor_sha256, assets)
-    catalog = bridge._catalog(assets, manifest, info)
-    cached = dict(source=source, assumptions=assumptions, rival=rival, rival_skill_ids=rival_skill_ids,
-                  assets=assets, manifest=manifest, catalog=catalog, profile_path=profile_path)
-    _RELEASE_CONTEXT[key] = cached
-    return cached
 
 
 def measure_head_to_head(*, player_input, player_input_sha256, descriptor_path, descriptor_sha256,
-                         profile_path=None, profile_sha256=REFERENCE_PROFILE_SHA256):
+                         profile_path=None, profile_sha256=REFERENCE_PROFILE_SHA256, verification_epoch=None):
     """Measure one pinned finished-player input and the reference in each of 36 heats."""
     if profile_path is None:
         profile_path = default_reference_profile_path()
@@ -223,7 +317,9 @@ def measure_head_to_head(*, player_input, player_input_sha256, descriptor_path, 
         raise
     except (KeyError, TypeError, ValueError, OverflowError, RecursionError) as exc:
         raise bridge.BridgeError('malformed finished-player native input') from exc
-    prepared = _prepared_release(descriptor_path, descriptor_sha256, profile_path, profile_sha256)
+    telemetry = _release_verify_telemetry(verification_epoch)
+    prepared = _prepared_release(descriptor_path, descriptor_sha256, profile_path, profile_sha256,
+                                 verification_epoch, telemetry=telemetry)
     source, assumptions, rival = prepared['source'], prepared['assumptions'], prepared['rival']
     rival_skill_ids, assets = prepared['rival_skill_ids'], prepared['assets']
     manifest, catalog, profile_path = prepared['manifest'], prepared['catalog'], prepared['profile_path']
@@ -233,9 +329,11 @@ def measure_head_to_head(*, player_input, player_input_sha256, descriptor_path, 
         if missing or partial:
             raise bridge.BridgeError(f'{label} skill coverage mismatch: missing {missing}, partial {partial}')
     payload = timing._json(dict(player, rival=rival))
-    bridge._asset_check(descriptor_path, descriptor_sha256, assets)
-    raw = _invoke_head_to_head(assets, payload)
-    bridge._asset_check(descriptor_path, descriptor_sha256, assets)
+    _check_release(prepared, descriptor_path, descriptor_sha256, telemetry)
+    try:
+        raw = _invoke_head_to_head(assets, payload)
+    finally:
+        _check_release(prepared, descriptor_path, descriptor_sha256, telemetry)
     try:
         samples, player_mean, rival_mean, group = _paired_samples(raw, assets, manifest, catalog, player, rival)
     except bridge.BridgeError:
@@ -260,4 +358,5 @@ def measure_head_to_head(*, player_input, player_input_sha256, descriptor_path, 
         rival_mean_raw_seconds=rival_mean, mean_gap_seconds=fmean(row['gap_seconds'] for row in samples),
         wins=sum(row['outcome'] == 'win' for row in samples), losses=sum(row['outcome'] == 'loss' for row in samples),
         ties=sum(row['outcome'] == 'tie' for row in samples), outcome_basis='raw_finish_seconds',
+        release_verify_telemetry=telemetry,
     )

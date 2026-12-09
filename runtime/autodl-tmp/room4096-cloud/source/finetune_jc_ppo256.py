@@ -30,6 +30,7 @@ from functools import partial
 import gzip
 import hashlib
 from inspect import Parameter, signature
+from itertools import count
 import json
 import math
 from math import isfinite
@@ -85,6 +86,7 @@ os.environ.update(dict.fromkeys(BLAS_ENV, str(UPDATE_BLAS_THREADS)))
 
 ROOT = Path(__file__).resolve().parent
 WORKER_HEAD_TO_HEAD_RELEASE = None
+_COLLECTION_ROUND_IDS = count(1)
 _ROOM256_ITEM_ROWS = '_room256_item_rows_v1'
 _ROOM256_WORKER_PROFILE = {
     'rollout_worker_simulation': 'engine_progression',
@@ -759,7 +761,7 @@ def worker_init(snapshot, new_card, expected_spaces, checkpoint, checksum, train
     WORKER_HEAD_TO_HEAD_RELEASE = installed if head_to_head else None
 
 
-def _head_to_head(row, release):
+def _head_to_head(row, release, verification_epoch=None):
     # Include the game only long enough to retrieve the already calculated native input.
     row.pop('game', None)
     row.pop('opening_game', None)
@@ -781,7 +783,8 @@ def _head_to_head(row, release):
     receipt = measure_head_to_head(player_input=player_input,
                                    player_input_sha256=terminal['native_input_sha256'],
                                    descriptor_path=release['descriptor_path'],
-                                   descriptor_sha256=release['descriptor_sha256'])
+                                   descriptor_sha256=release['descriptor_sha256'],
+                                   verification_epoch=verification_epoch)
     train.require(receipt.get('status') == 'ok' and receipt.get('player_input_sha256') == terminal['native_input_sha256']
                   and all(receipt.get(key) == release[key] for key in terminal['release'].keys()
                           | {'native_catalog_sha256', 'engine_revision'}),
@@ -1043,18 +1046,20 @@ class AsyncArchiveWriter:
             return dict(sorted(self._results.items()))
 
 
-def worker_play(job, *, archive_timing=False, prepare_ppo=False, archive_raw=False, rollout_blend_alpha=None):
+def worker_play(job, *, archive_timing=False, prepare_ppo=False, archive_raw=False,
+                rollout_blend_alpha=None, verification_epoch=None):
     inputs = [] if prepare_ppo else None
     token = core._room256_input_capture.set(inputs)
     blend_token = core._rollout_blend_alpha.set(rollout_blend_alpha)
     try:
-        return _worker_play(job, archive_timing=archive_timing, inputs=inputs, archive_raw=archive_raw)
+        return _worker_play(job, archive_timing=archive_timing, inputs=inputs, archive_raw=archive_raw,
+                            verification_epoch=verification_epoch)
     finally:
         core._rollout_blend_alpha.reset(blend_token)
         core._room256_input_capture.reset(token)
 
 
-def _worker_play(job, *, archive_timing, inputs=None, archive_raw=False):
+def _worker_play(job, *, archive_timing, inputs=None, archive_raw=False, verification_epoch=None):
     current, old, model, checksum = WORKER
     alpha = core._rollout_blend_alpha.get()
     if alpha and core._rollout_client() is None:
@@ -1065,7 +1070,7 @@ def _worker_play(job, *, archive_timing, inputs=None, archive_raw=False):
         row = train._play(job['seed'], model, current, deck_mode='open' if is_open else 'fixed',
                           fixed_deck=None if is_open else job['deck'], include_game=True,
                           policy_seed=job['policy_seed'], checkpoint_sha=checksum)
-        _head_to_head(row, WORKER_HEAD_TO_HEAD_RELEASE)
+        _head_to_head(row, WORKER_HEAD_TO_HEAD_RELEASE, verification_epoch=verification_epoch)
     elif job['group'] == 'OPEN':
         row = train._play(job['seed'], model, current, deck_mode='open',
                           policy_seed=job['policy_seed'], checkpoint_sha=checksum)
@@ -1110,7 +1115,8 @@ def _worker_play(job, *, archive_timing, inputs=None, archive_raw=False):
     return row
 
 
-def worker_play_group(indexed_jobs, *, concurrency=1, expected_round_id=None, expected_checkpoint_sha=None):
+def worker_play_group(indexed_jobs, *, concurrency=1, expected_round_id=None, expected_checkpoint_sha=None,
+                      verification_epoch=None):
     global WORKER
     rollout = sys.modules.get('practice_room.advisor.jc_rollout_inference')
     client = rollout.active_client() if rollout is not None else None
@@ -1128,7 +1134,7 @@ def worker_play_group(indexed_jobs, *, concurrency=1, expected_round_id=None, ex
     def play(item):
         index, job, options = item
         with rollout.use_client(client) if client is not None else nullcontext():
-            return index, worker_play(job, **options)
+            return index, worker_play(job, verification_epoch=verification_epoch, **options)
 
     if concurrency <= 1 or len(indexed_jobs) <= 1:
         results = [Context().run(play, item) for item in indexed_jobs]
@@ -1284,12 +1290,12 @@ def _collect(jobs, checkpoint, frozen, workers, output, *, concurrency, persiste
     release = frozen.get('training_release')
     release_binding = jc_training_release.worker_binding(release)
     sources = frozen['sources']
+    if release is not None:
+        from practice_room.advisor import jc_auto_reference
     if head_to_head:
         train.require(frozen.get('architecture') in train.ROOM_ARCHITECTURES and release is not None
                       and all(job['group'] in ('FIXED', 'OPEN') for job in jobs),
                       'Head-to-head collection is reserved for room FIXED/OPEN holdout jobs and an explicit release')
-        from practice_room.advisor import jc_auto_reference
-
         source = Path(jc_auto_reference.__file__).resolve()
         name = source.relative_to(ROOT).as_posix()
         # Honor a caller's source pin and otherwise freeze the exact helper loaded for this collection.
@@ -1335,9 +1341,15 @@ def _collect(jobs, checkpoint, frozen, workers, output, *, concurrency, persiste
         else:
             persistent_pool.configure(initargs, worker_count=worker_count, worker_concurrency=concurrency,
                                       mp_context=mp_ctx)
-            rollout_server, persistent_executor, round_id = persistent_pool.begin_round(
+            rollout_server, persistent_executor, pool_round_id = persistent_pool.begin_round(
                 server_model, active_rollout, checkpoint_sha=checksum, round_id=persistent_pool.next_round_id)
-            binding = dict(expected_round_id=round_id, expected_checkpoint_sha=checksum)
+            binding = dict(expected_round_id=pool_round_id, expected_checkpoint_sha=checksum)
+
+    release_verify = None
+    if release is not None:
+        epoch_round = pool_round_id if persistent_pool is not None else next(_COLLECTION_ROUND_IDS)
+        verification_epoch = f"{epoch_round}:{release_binding.assets.release_id}:{release['descriptor_sha256']}"
+        release_verify = jc_auto_reference._release_verify_telemetry(verification_epoch)
 
     archive_seconds = 0.0
     archive_bytes = 0
@@ -1374,7 +1386,10 @@ def _collect(jobs, checkpoint, frozen, workers, output, *, concurrency, persiste
                 worker_options['archive_raw'] = True
             if blend_alpha is not None:
                 worker_options['rollout_blend_alpha'] = blend_alpha
-            if concurrency > 1 or persistent_executor is not None:
+            grouped_workers = concurrency > 1 or persistent_executor is not None
+            if release_verify is not None:
+                (binding if grouped_workers else worker_options)['verification_epoch'] = verification_epoch
+            if grouped_workers:
                 indexed = [(index, job, dict(worker_options, prepare_ppo=True)
                             if reuse_room256_inputs and index != 0 else worker_options)
                            for index, job in enumerate(jobs)]
@@ -1453,6 +1468,12 @@ def _collect(jobs, checkpoint, frozen, workers, output, *, concurrency, persiste
                                   and isinstance(player, (int, float)) and isinstance(rival, (int, float))
                                   and isfinite(player) and isfinite(rival) and player > 0 and rival > 0,
                                   'Finished training career lacks verified same-race means')
+                    telemetry = receipt.get('release_verify_telemetry', {})
+                    train.require(telemetry.get('release_verify_epoch') == verification_epoch,
+                                  'Head-to-head verification epoch differs from the collection round')
+                    for field in release_verify:
+                        if field != 'release_verify_epoch':
+                            release_verify[field] += telemetry[field]
                     entry.update(player_mean_raw_seconds=float(player), rival_mean_raw_seconds=float(rival))
                 entries[index] = entry
                 del archive, payload
@@ -1505,6 +1526,8 @@ def _collect(jobs, checkpoint, frozen, workers, output, *, concurrency, persiste
     if head_to_head:
         manifest['head_to_head'] = True
         manifest['head_to_head_source_sha256'] = sources[name]
+    if release_verify is not None:
+        manifest['release_verify'] = release_verify
     if blend_alpha is not None:
         manifest['blend_alpha'] = blend_alpha
     if rollout_telemetry is not None:
@@ -1514,6 +1537,11 @@ def _collect(jobs, checkpoint, frozen, workers, output, *, concurrency, persiste
     if phase_timing is not None:
         phase_timing.update(rollout_archive_seconds=archive_seconds, rollout_archive_files=len(entries),
                             rollout_archive_bytes=archive_bytes)
+        if release_verify is not None:
+            phase_timing.update(
+                release_verify_full_seconds=release_verify['release_verify_full_seconds'],
+                release_verify_cached_seconds=release_verify['release_verify_cached_seconds'],
+            )
         if rollout_telemetry is not None:
             phase_timing.update(
                 rollout_inference=rollout_telemetry,
