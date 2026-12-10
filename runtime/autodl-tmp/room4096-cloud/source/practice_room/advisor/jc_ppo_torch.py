@@ -468,12 +468,33 @@ def _packed_field(steps, index, tensor, timing=None):
     return packed
 
 
+@dataclass
+class _RoomStagingSlot:
+    event: object
+    buf: object = None
+    pending: bool = False
+    record_succeeded: bool = False
+    pending_stream: object = None
+
+    def wait(self):
+        if not self.pending:
+            return
+        if self.record_succeeded:
+            self.event.synchronize()
+        else:
+            self.pending_stream.synchronize()
+        self.pending = False
+        self.record_succeeded = False
+        self.pending_stream = None
+
+
 class _RoomInputs:
     """One typed copy of the rollout fields, reused by each shuffled epoch."""
 
     def __init__(self, torch, steps, tensor, device, dtype, *, cuda_cache_bytes=None):
         self.torch, self.tensor, self.device = torch, tensor, device
         self.dtype = np.dtype(dtype)
+        self._staging = {}
         self.rows = {id(step): i for i, step in enumerate(steps)}
         if device.type == "cuda" and cuda_cache_bytes is None:
             cuda_cache_bytes = cuda_budget.CudaMemoryBudget(device, torch=torch).input_cache_budget_bytes()
@@ -513,17 +534,21 @@ class _RoomInputs:
         rows = np.concatenate(row_tables, axis=0, dtype=self.dtype)
         self.item_rows = self._store(rows)
         self.item_offsets = self._offsets(item_indices)
-        self.item_indices = np.concatenate(item_indices)
+        self.item_indices = np.concatenate(item_indices) if item_indices else np.empty(0, dtype=np.intp)
         self.counts = np.diff(self.item_offsets)
 
-        self.fields = tuple(self._field([step.pack[j] for step in steps]) for j in range(7))
-        priors = []
-        for step in steps:
-            prior = np.zeros((len(step.prior), 2), dtype=self.dtype)
-            prior[:, 0] = step.prior
-            prior[step.selected, 1] = 1
-            priors.append(prior)
-        self.policy = self._field(priors)
+        self.fields = tuple(self._field([step.pack[j] for step in steps]) for j in range(7)) if steps else ()
+        priors = [step.prior for step in steps]
+        offsets = self._offsets(priors)
+        selected = [step.selected for step in steps]
+        if any(isinstance(index, (bool, np.bool_)) or not isinstance(index, (int, np.integer))
+               or not 0 <= index < len(prior) for index, prior in zip(selected, priors)):
+            raise ValueError("PPO action_index is outside the legal options")
+        prior_buf = np.zeros((offsets[-1], 2), dtype=self.dtype)
+        if priors:
+            np.concatenate(priors, out=prior_buf[:, 0], casting="unsafe")
+            prior_buf[offsets[:-1] + np.asarray(selected, dtype=np.intp), 1] = 1.0
+        self.policy = self._store(prior_buf), offsets
         loss_rows = np.asarray(
             [(step.target, step.advantage, step.old_log_probs[step.selected], step.old_value,
               step.critic_weight) for step in steps],
@@ -551,15 +576,51 @@ class _RoomInputs:
     def _field(self, rows):
         return self._store(np.concatenate(rows, axis=0, dtype=self.dtype)), self._offsets(rows)
 
-    def _take(self, data, indices):
+    def close(self):
+        # Try every slot even if one synchronization fails. Keep the buffers
+        # alive on failure so a later close can retry any still-pending copy.
+        with ExitStack() as pending:
+            for slot in self._staging.values():
+                if slot.pending:
+                    pending.callback(slot.wait)
+        self._staging.clear()
+        self.fields = ()
+        self.item_rows = self.policy = self.loss = None
+
+    def _take(self, data, indices, *, logical_field):
         if isinstance(data, np.ndarray):
             if self.device.type == "cuda":
-                # Gather directly into a pinned chunk. The pageable round
-                # buffer can be much larger than the pinned working set.
-                host = self.torch.empty((len(indices), *data.shape[1:]),
-                                        dtype=self.torch.from_numpy(data).dtype, pin_memory=True)
-                np.take(data, indices, axis=0, out=host.numpy(), mode="clip")
-                return host.to(self.device, non_blocking=True)
+                if indices.size and int(indices.min()) < 0:
+                    raise IndexError("Room input indices must be nonnegative")
+                n, tail_shape = len(indices), data.shape[1:]
+                key = (logical_field, data.dtype, tail_shape)
+                slot = self._staging.get(key)
+                if slot is None:
+                    slot = self._staging[key] = _RoomStagingSlot(self.torch.cuda.Event())
+                slot.wait()
+                if slot.buf is None or slot.buf.shape[0] < n:
+                    slot.buf = self.torch.empty((n, *tail_shape),
+                                                dtype=self.torch.from_numpy(data).dtype, pin_memory=True)
+                view = slot.buf[:n]
+                np.take(data, indices, axis=0, out=view.numpy(), mode="raise")
+                stream = self.torch.cuda.current_stream(self.device)
+                slot.pending = True
+                slot.record_succeeded = False
+                slot.pending_stream = stream
+                try:
+                    dst = view.to(self.device, non_blocking=True)
+                    slot.event.record(stream)
+                    slot.record_succeeded = True
+                except Exception as transfer_error:
+                    # The event may still refer to an earlier copy.
+                    try:
+                        stream.synchronize()
+                    except Exception as sync_error:
+                        raise transfer_error from sync_error
+                    slot.pending = False
+                    slot.pending_stream = None
+                    raise
+                return dst
             return self.tensor(data[indices])
         device_indices = self.device_indices(indices) if isinstance(indices, np.ndarray) else indices
         return data.index_select(0, device_indices)
@@ -580,9 +641,9 @@ class _RoomInputs:
     def ids(self, steps):
         return np.fromiter((self.rows[id(step)] for step in steps), dtype=np.intp, count=len(steps))
 
-    def gather(self, field, ids):
-        data, offsets = field
-        return self._take(data, self._indices(offsets, ids))
+    def gather(self, logical_field, ids):
+        data, offsets = self.policy if logical_field == "policy" else self.fields[logical_field]
+        return self._take(data, self._indices(offsets, ids), logical_field=logical_field)
 
     def trunk_inputs(self, ids):
         option_offsets = self.fields[0][1]
@@ -614,7 +675,8 @@ class _RoomInputs:
                     card_idx = index_map[id(compact)]
         elif compact is not None and self.device.type != "privateuseone":
             card_idx = self.device_indices(compact)
-        return tuple(self._take(data, index) for data, index in zip(fields, selections)), compact, card_idx
+        return tuple(self._take(data, index, logical_field=field)
+                     for field, (data, index) in enumerate(zip(fields, selections))), compact, card_idx
 
     def items(self, ids, *, pad_to=0):
         indices = self.item_indices[self._indices(self.item_offsets, ids)]
@@ -623,7 +685,7 @@ class _RoomInputs:
             padded = np.full((len(ids), pad_to), self.padding_item, dtype=np.intp)
             padded[np.arange(pad_to) < counts[:, None]] = indices
             indices = padded.ravel()
-        return self._take(self.item_rows, indices)
+        return self._take(self.item_rows, indices, logical_field="items")
 
 
 def _visible_contexts(torch, params, group, tensor, timing=None, *, fixed=None, ids=None,
@@ -637,7 +699,7 @@ def _visible_contexts(torch, params, group, tensor, timing=None, *, fixed=None, 
             raise ValueError("visible item count differs from this decision's item rows")
     else:
         pack_start = perf_counter_ns() if timing is not None else 0
-        globals_ = fixed.gather(fixed.fields[6], ids)
+        globals_ = fixed.gather(6, ids)
         counts = fixed.counts[ids].tolist()
         if timing is not None:
             _record_phase(timing, "minibatch_pack_upload_host_ns", pack_start)
@@ -836,7 +898,7 @@ def _chunk_predictions(torch, params, chunk, loss_groups, tensor, depth, timing,
                 side = _packed_field(specialized, 5, tensor, timing)
             else:
                 pack_start = perf_counter_ns() if timing is not None else 0
-                side = fixed.gather(fixed.fields[5], fixed.ids(specialized))
+                side = fixed.gather(5, fixed.ids(specialized))
                 if timing is not None:
                     _record_phase(timing, "minibatch_pack_upload_host_ns", pack_start)
     offset = state_offset = side_offset = 0
@@ -1188,7 +1250,7 @@ def _policy_predictions(torch, group, width, residual, tensor, fixed, ids, mask,
         policy_rows = None
     else:
         policy_rows = _padded_candidates(
-            torch, fixed.gather(fixed.policy, ids), widths, width).reshape(len(group), width, 2)
+            torch, fixed.gather("policy", ids), widths, width).reshape(len(group), width, 2)
         prior = policy_rows[:, :, 0]
     logits = logits + prior
     valid = None if mask is None else mask != 0
@@ -1222,7 +1284,7 @@ def _critic_readout(params, features, prefix):
 
 def _split_critic_features(torch, params, phase, width, group, tensor, fixed, gemm):
     ids = None if fixed is None else fixed.ids(group)
-    cards = (_packed_field(group, 1, tensor) if fixed is None else fixed.gather(fixed.fields[1], ids))
+    cards = (_packed_field(group, 1, tensor) if fixed is None else fixed.gather(1, ids))
     card_rows = cards.mean(dim=1)
     compact = core._joined_card_indices(group)
     if compact is not None:
@@ -1414,7 +1476,7 @@ def _collected_aux_loss(torch, params, steps, tensor, settings, depth, option_ba
                     torch, params, chunk, groups, tensor, depth, None, fixed, gemm, _residual_trunk):
                 with readout():
                     actor_state = _candidate_mean(torch, hidden.reshape(len(group), width, -1), mask, sizes)
-                    rows = fixed._take(fixed.loss, ids)
+                    rows = fixed._take(fixed.loss, ids, logical_field="loss")
                     weights = rows[:, 4] if any(step.critic_weight != 1.0 for step in group) else None
                     loss += _aux_loss(torch, params, group, actor_state,
                                       actor_state if value_state is None else value_state,
@@ -1465,7 +1527,7 @@ def _group_loss(torch, params, group, width, phase, hidden, residual, tensor,
     if fixed is None:
         targets = tensor([s.target for s in group])
     else:
-        fixed_loss = fixed._take(fixed.loss, ids)
+        fixed_loss = fixed._take(fixed.loss, ids, logical_field="loss")
         targets = fixed_loss[:, 0]
     if timing is not None:
         _record_phase(timing, "minibatch_pack_upload_host_ns", pack_start)
@@ -2124,72 +2186,75 @@ def update(model, episodes, *, device, gamma=1.0, gae_lambda=0.95, clip=0.2,
             params = {name: parameter_tensor(weight).requires_grad_() for name, weight in model.params.items()}
             if timing is not None:
                 finish_phase("parameter_upload_host_ns", "parameter_upload")
-            fixed = None
-            if steps and model.architecture in deep.ROOM_ARCHITECTURES:
-                pack_start = perf_counter_ns() if timing is not None else 0
-                cache_bytes = 0
+            # Drop the input cleanup callback and resident tables before readback.
+            with ExitStack() as input_resources:
+                fixed = None
+                if steps and model.architecture in deep.ROOM_ARCHITECTURES:
+                    pack_start = perf_counter_ns() if timing is not None else 0
+                    cache_bytes = 0
+                    if budget is not None:
+                        scratch_bytes = _adam_scratch_elements(params) * 4
+                        cache_bytes = budget.input_cache_budget_bytes(
+                            reserved_for_training=(3 + amp_active) * weight_bytes + scratch_bytes)
+                    fixed = _RoomInputs(torch, steps, tensor, native, resolved.dtype, cuda_cache_bytes=cache_bytes)
+                    input_resources.callback(fixed.close)
+                    if timing is not None:
+                        _record_phase(timing, "minibatch_pack_upload_host_ns", pack_start)
+                audit_call = None
+                if audit_mode in ("hybrid", "gpu"):
+                    critic_audit_settings = {name: settings[name] for name in ("bimodal", "popart_state")
+                                             if name in settings}
+                    gpu_audit = _gpu_audit(torch, params, audit, tensor, model.depth, option_batch,
+                                           fixed, budget, gemm, _residual_trunk, readout, amp, padding_waste,
+                                           **critic_audit_settings)
+                    if audit_mode == "gpu":
+                        if not gpu_audit["passed"]:
+                            raise ValueError(f"CUDA PPO audit drift: {gpu_audit}")
+                    else:
+                        interval = cuda_budget._env_int("UMA_PPO_CPU64_AUDIT_INTERVAL", 20)
+                        audit_call = _CUDA_AUDIT_CALLS.get(native, 0) + 1
+                        fresh_adam = adam_state is None or adam_state["adam_iteration"].item() == 0
+                        cpu64_audit = (audit_call == 1 or audit_call % interval == 0
+                                       or (persist_adam and fresh_adam) or not gpu_audit["passed"])
+                        if cpu64_audit:
+                            audit_start = perf_counter_ns() if timing is not None else 0
+                            core._batch(model, audit, replay=True, replay_timing=timing, **settings)
+                            if timing is not None:
+                                audit_end = _record_phase(timing, "old_cpu64_replay_ns", audit_start)
+                                phase_start += audit_end - audit_start
+                        if gpu_audit["nonfinite_count"]:
+                            raise ValueError(f"CUDA PPO audit has nonfinite predictions: {gpu_audit}")
+                optimizer_settings = dict(settings, aux_fp32=aux_fp32 and dtype != torch.float64,
+                                          aux_fp64=bool(supervised_steps))
+                if reused_steps and supervised_steps:
+                    before["aux_loss"] = _collected_aux_loss(
+                        torch, params, steps, tensor, optimizer_settings, model.depth, option_batch,
+                        fixed, budget, gemm, readout, padding_waste)
+                    before["loss"] += before["aux_loss"]
+                scaler = _FP16LossScaler() if amp.mode == "fp16" else None
+                adam_result = _adam(
+                    torch, params, steps, tensor, seed=seed, rate=learning_rate, epochs=epochs,
+                    batch_size=batch_size, settings=optimizer_settings,
+                    depth=model.depth, option_batch=option_batch,
+                    timing=timing, persist_adam=persist_adam, adam_state=adam_state, fixed=fixed, budget=budget,
+                    gemm=gemm, gemm_scope=gemm_scope, readout=readout, scaler=scaler, amp_active=amp_active,
+                    padding_waste=padding_waste, ratio_report=ratio_report, stability=stability,
+                    parameter_tensor=parameter_tensor, compiler=compiler if compile_config.enabled else None,
+                    optimizer_step_seconds=optimizer_step_seconds, dual_report=dual_report)
+                for name in params:
+                    params[name].grad = None
+                if not replay_after and (bimodal is not None or popart_state is not None):
+                    # With zero Adam steps, these are still the uploaded parameters of
+                    # the model we return. Restored inactive float32 rows likewise
+                    # equal their original checkpoint values rounded to device dtype.
+                    metrics = _post_update_critic_metrics(
+                        torch, params, steps, tensor, settings, model.depth, option_batch,
+                        fixed=fixed, budget=budget, readout=readout)
                 if budget is not None:
-                    scratch_bytes = _adam_scratch_elements(params) * 4
-                    cache_bytes = budget.input_cache_budget_bytes(
-                        reserved_for_training=(3 + amp_active) * weight_bytes + scratch_bytes)
-                fixed = _RoomInputs(torch, steps, tensor, native, resolved.dtype, cuda_cache_bytes=cache_bytes)
-                if timing is not None:
-                    _record_phase(timing, "minibatch_pack_upload_host_ns", pack_start)
-            audit_call = None
-            if audit_mode in ("hybrid", "gpu"):
-                critic_audit_settings = {name: settings[name] for name in ("bimodal", "popart_state")
-                                         if name in settings}
-                gpu_audit = _gpu_audit(torch, params, audit, tensor, model.depth, option_batch,
-                                       fixed, budget, gemm, _residual_trunk, readout, amp, padding_waste,
-                                       **critic_audit_settings)
-                if audit_mode == "gpu":
-                    if not gpu_audit["passed"]:
-                        raise ValueError(f"CUDA PPO audit drift: {gpu_audit}")
-                else:
-                    interval = cuda_budget._env_int("UMA_PPO_CPU64_AUDIT_INTERVAL", 20)
-                    audit_call = _CUDA_AUDIT_CALLS.get(native, 0) + 1
-                    fresh_adam = adam_state is None or adam_state["adam_iteration"].item() == 0
-                    cpu64_audit = (audit_call == 1 or audit_call % interval == 0
-                                   or (persist_adam and fresh_adam) or not gpu_audit["passed"])
-                    if cpu64_audit:
-                        audit_start = perf_counter_ns() if timing is not None else 0
-                        core._batch(model, audit, replay=True, replay_timing=timing, **settings)
-                        if timing is not None:
-                            audit_end = _record_phase(timing, "old_cpu64_replay_ns", audit_start)
-                            phase_start += audit_end - audit_start
-                    if gpu_audit["nonfinite_count"]:
-                        raise ValueError(f"CUDA PPO audit has nonfinite predictions: {gpu_audit}")
-            optimizer_settings = dict(settings, aux_fp32=aux_fp32 and dtype != torch.float64,
-                                      aux_fp64=bool(supervised_steps))
-            if reused_steps and supervised_steps:
-                before["aux_loss"] = _collected_aux_loss(
-                    torch, params, steps, tensor, optimizer_settings, model.depth, option_batch,
-                    fixed, budget, gemm, readout, padding_waste)
-                before["loss"] += before["aux_loss"]
-            scaler = _FP16LossScaler() if amp.mode == "fp16" else None
-            adam_result = _adam(
-                torch, params, steps, tensor, seed=seed, rate=learning_rate, epochs=epochs,
-                batch_size=batch_size, settings=optimizer_settings,
-                depth=model.depth, option_batch=option_batch,
-                timing=timing, persist_adam=persist_adam, adam_state=adam_state, fixed=fixed, budget=budget,
-                gemm=gemm, gemm_scope=gemm_scope, readout=readout, scaler=scaler, amp_active=amp_active,
-                padding_waste=padding_waste, ratio_report=ratio_report, stability=stability,
-                parameter_tensor=parameter_tensor, compiler=compiler if compile_config.enabled else None,
-                optimizer_step_seconds=optimizer_step_seconds, dual_report=dual_report)
-            for name in params:
-                params[name].grad = None
-            if not replay_after and (bimodal is not None or popart_state is not None):
-                # With zero Adam steps, these are still the uploaded parameters of
-                # the model we return. Restored inactive float32 rows likewise
-                # equal their original checkpoint values rounded to device dtype.
-                metrics = _post_update_critic_metrics(
-                    torch, params, steps, tensor, settings, model.depth, option_batch,
-                    fixed=fixed, budget=budget, readout=readout)
-            if budget is not None:
-                amp_cache_peak_allocated_bytes = int(torch.cuda.max_memory_allocated(native))
-                amp_cache_peak_reserved_bytes = int(torch.cuda.max_memory_reserved(native))
-            if audit_call is not None:
-                _CUDA_AUDIT_CALLS[native] = audit_call
+                    amp_cache_peak_allocated_bytes = int(torch.cuda.max_memory_allocated(native))
+                    amp_cache_peak_reserved_bytes = int(torch.cuda.max_memory_reserved(native))
+                if audit_call is not None:
+                    _CUDA_AUDIT_CALLS[native] = audit_call
             del fixed
             del scaler
         if timing is not None:
