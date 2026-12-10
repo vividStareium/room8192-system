@@ -18,9 +18,11 @@ from __future__ import annotations
 
 import atexit
 from collections import Counter, OrderedDict, deque
+from concurrent.futures import ThreadPoolExecutor, wait
 from contextlib import contextmanager, nullcontext, suppress
 from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
+from functools import partial
 import hashlib
 import importlib
 import logging
@@ -33,7 +35,7 @@ import re
 import struct
 import sys
 import threading
-from time import perf_counter
+from time import monotonic, perf_counter
 from typing import Any
 
 import numpy as np
@@ -101,6 +103,9 @@ _DTYPE_ALIASES = {
 }
 _OPTION_LIMIT = 65536
 _NUMERICAL_PREFIX = "numerical rollout error: "
+_SHADOW_MAX_INFLIGHT_BATCHES = 8
+_SHADOW_MAX_INFLIGHT_BYTES = 64 * 1024 * 1024
+_SHADOW_DRAIN_TIMEOUT_S = 30.0
 _LOG = logging.getLogger(__name__)
 _DECK_PHASE = v3.KINDS.index("deck")
 _CONTEXT_BRANCH = deep._CONTEXT_BRANCH
@@ -1518,7 +1523,9 @@ class BatchedTorchEngine:
 
 def _precision_metrics(dtype):
     return dict(fp64_audit_requests=0, fp32_requests=0, fast_requests=0, fast_dtype=dtype,
-                shadow_requests=0, shadow_warnings=0, precision_degraded=False,
+                shadow_submitted=0, shadow_requests=0, shadow_pending=0,
+                shadow_async_active=False, shadow_async_fallback_reason=None,
+                shadow_warnings=0, precision_degraded=False,
                 max_abs_residual_error=0.0, max_abs_value_error=0.0,
                 shadow_last_sample=None, shadow_last_warning=None,
                 audit_tier_events=dict(contract_fatal=0, numerical_rejected=0, precision_warning=0,
@@ -1596,6 +1603,107 @@ class _PrecisionDivergence(RuntimeError):
     pass
 
 
+class _ShadowDrainTimeout(RuntimeError):
+    pass
+
+
+def _blas_threads(controller):
+    return {lib["filepath"]: lib["num_threads"] for lib in controller.threadpool_info()
+            if lib["user_api"] == "blas"}
+
+
+@contextmanager
+def _single_thread_blas(controller):
+    before = _blas_threads(controller)
+    if not before:
+        raise RuntimeError("threadpoolctl detected no controllable BLAS libraries")
+    try:
+        with controller.threadpool_limits(limits=1, user_api="blas"):
+            if _blas_threads(controller) != dict.fromkeys(before, 1):
+                raise RuntimeError("threadpoolctl could not verify single-thread BLAS limits")
+            yield
+    finally:
+        if _blas_threads(controller) != before:
+            raise RuntimeError("threadpoolctl could not restore the original BLAS thread limits")
+
+
+def _probe_threadpoolctl():
+    controller = importlib.import_module("threadpoolctl")
+    with _single_thread_blas(controller):
+        pass
+    return controller
+
+
+@dataclass(frozen=True)
+class _ShadowPolicy:
+    dtype: str
+    warn_tol: float
+    degrade_tol: float
+    fatal_tol: float
+    deterministic: bool
+    round_id: int
+    checkpoint_sha: str | None
+    generation: int
+
+
+@dataclass(frozen=True)
+class _ShadowRequest:
+    req_id: int
+    episode_id: int
+    phase: int
+    n_opts: int
+    m_cards: int
+    features: np.ndarray
+    cards: np.ndarray
+    peer_weights: np.ndarray
+    pool_weights: np.ndarray
+    occupancy: np.ndarray
+    card_indices: np.ndarray | None
+    side: np.ndarray | None
+    visible_global: np.ndarray | None
+    visible_items: np.ndarray | None
+    item_delta = item_cache_entry = None
+
+
+def _shadow_arrays(req):
+    return (*_dense_fields(req), req.card_indices, req.side, req.visible_global, req.visible_items)
+
+
+def _readonly_copy(array, dtype=None):
+    if array is None:
+        return None
+    result = np.array(array, dtype=dtype, copy=True)
+    result.flags.writeable = False
+    return result
+
+
+def _compare_shadow(reference, samples):
+    rows, packing, forward = reference.infer_batch(tuple(req for req, *_ in samples))
+    errors = tuple(
+        (req.req_id, req.episode_id, req.phase, index,
+         float(np.max(np.abs(logits - ref_logits))), abs(float(value) - ref_value))
+        for (req, index, logits, value), (ref_logits, ref_value) in zip(samples, rows, strict=True)
+    )
+    return errors, packing, forward
+
+
+def _run_shadow(reference, reference_lock, controller, policy, samples):
+    with reference_lock, _single_thread_blas(controller):
+        errors, _, _ = _compare_shadow(reference, samples)
+    return policy, errors
+
+
+def _mark_shadow_completed(ready, notify, _future):
+    ready.set()
+    if notify is not None:
+        notify()
+
+
+def _notify_shadow_done(cond):
+    with cond:
+        cond.notify_all()
+
+
 class AuditedRolloutEngine:
     """Audit designated episodes and sampled fast requests against the CPU FP64 policy."""
 
@@ -1603,7 +1711,7 @@ class AuditedRolloutEngine:
     _SHADOW_WARMUP = 8
     _SHADOW_STRIDE = 200
 
-    def __init__(self, model, config):
+    def __init__(self, model, config, *, _async_shadow=False, _on_shadow_done=None):
         self.audit_id = config.audit_episode_id
         self._model = model
         self._fast_config = config
@@ -1612,6 +1720,24 @@ class AuditedRolloutEngine:
         self._set_thresholds(config.dtype)
         self.fast = BatchedTorchEngine(model, config)
         self.reference = _CpuReferenceEngine(model, config)
+        self._reference_lock = threading.Lock()
+        self._shadow_executor = None
+        self._shadow_futures = deque()
+        self._shadow_bytes = 0
+        self._shadow_ready = threading.Event()
+        self._round_id, self._checkpoint_sha, self._generation = 0, None, 0
+        if _async_shadow:
+            try:
+                with self._reference_lock:
+                    self._threadpoolctl = _probe_threadpoolctl()
+            except Exception as exc:
+                reason = f"{type(exc).__name__}: {exc}"
+                self.metrics["shadow_async_fallback_reason"] = reason
+                _LOG.warning("Async rollout shadow unavailable, using synchronous shadow: %s", reason)
+            else:
+                self._shadow_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="jc-shadow")
+                self._shadow_done = partial(_mark_shadow_completed, self._shadow_ready, _on_shadow_done)
+                self.metrics["shadow_async_active"] = True
 
     @property
     def max_batch_options(self):
@@ -1644,6 +1770,7 @@ class AuditedRolloutEngine:
         self.metrics["fast_dtype"] = "float32"
         self.metrics["precision_degraded"] = True
         self.metrics["audit_tier_events"]["precision_degrade"] += 1
+        self._generation += 1
         self._set_thresholds("float32")
         return True
 
@@ -1665,7 +1792,12 @@ class AuditedRolloutEngine:
 
         for indices, engine in ((fast_indices, self.fast), (audit_indices, self.reference)):
             if indices:
-                rows, pack_s, fwd_s = engine.infer_batch([requests[i] for i in indices])
+                lane = [requests[i] for i in indices]
+                if engine is self.reference:
+                    with self._reference_lock:
+                        rows, pack_s, fwd_s = engine.infer_batch(lane)
+                else:
+                    rows, pack_s, fwd_s = engine.infer_batch(lane)
                 for index, row in zip(indices, rows, strict=True):
                     outputs[index] = row
                 packing += pack_s
@@ -1673,7 +1805,7 @@ class AuditedRolloutEngine:
 
         sample = []
         next_shadow = self._next_shadow_at
-        sample_count = self.metrics["shadow_requests"]
+        sample_count = self.metrics["shadow_submitted"]
         fast_start = self.metrics["fast_requests"]
         for offset, index in enumerate(fast_indices):
             fast_index = fast_start + offset
@@ -1689,53 +1821,125 @@ class AuditedRolloutEngine:
                 else:
                     stride = self._SHADOW_STRIDE << ((sample_count - self._SHADOW_WARMUP) // 8)
                     next_shadow = stride if sample_count == self._SHADOW_WARMUP else fast_index + stride
-        promote = False
         if sample:
-            rows, pack_s, fwd_s = self.reference.infer_batch([requests[i] for i, _ in sample])
-            packing += pack_s
-            forward += fwd_s
-            for (i, fast_index), (ref_logits, ref_value) in zip(sample, rows, strict=True):
-                logits, value = outputs[i]
-                logit_error = float(np.max(np.abs(logits - ref_logits)))
-                value_error = abs(value - ref_value)
-                req = requests[i]
-                metadata = dict(req_id=req.req_id, episode_id=req.episode_id, phase=v3.KINDS[req.phase],
-                                fast_index=fast_index, dtype=self.metrics["fast_dtype"],
-                                logit_error=logit_error, value_error=value_error)
-                self.metrics["shadow_last_sample"] = metadata
-                self.metrics["shadow_requests"] += 1
-                self.metrics["max_abs_residual_error"] = max(self.metrics["max_abs_residual_error"], logit_error)
-                self.metrics["max_abs_value_error"] = max(self.metrics["max_abs_value_error"], value_error)
-                error = max(logit_error, value_error)
-                if error > self._fatal_tol:
-                    self.metrics["audit_tier_events"]["precision_fatal"] += 1
-                    raise _PrecisionDivergence(f"catastrophic rollout shadow divergence (tol={self._fatal_tol}): {metadata}")
-                if error > self._warn_tol:
+            policy = _ShadowPolicy(self._fast_config.dtype, self._warn_tol, self._degrade_tol, self._fatal_tol,
+                                   self._fast_config.deterministic, self._round_id, self._checkpoint_sha,
+                                   self._generation)
+            samples = tuple((requests[i], fast_index, *outputs[i]) for i, fast_index in sample)
+            if self._shadow_executor is None:
+                with self._reference_lock:
+                    errors, pack_s, fwd_s = _compare_shadow(self.reference, samples)
+                packing += pack_s
+                forward += fwd_s
+            self._next_shadow_at = next_shadow
+            self.metrics["shadow_submitted"] = sample_count
+            self.metrics["shadow_pending"] = sample_count - self.metrics["shadow_requests"]
+        self.metrics["fp64_audit_requests"] += len(audit_indices)
+        self.metrics["fast_requests"] += len(fast_indices)
+        # Existing consumers used this name for the whole fast lane.
+        self.metrics["fp32_requests"] = self.metrics["fast_requests"]
+        if sample:
+            if self._shadow_executor is None:
+                self._count_shadow(len(errors))
+                self._record_shadow(policy, errors)
+            else:
+                self._submit_shadow(policy, samples)
+        return outputs, packing, forward
+
+    def _submit_shadow(self, policy, samples):
+        dtype = np.dtype("float64" if policy.dtype == "float64" else "float32")
+        batch_bytes = sum(sum(a.nbytes for a in _shadow_arrays(req) if a is not None)
+                          + (logits.size + 1) * dtype.itemsize for req, _, logits, _ in samples)
+        self.harvest_shadow()
+        while self._shadow_futures and (
+            len(self._shadow_futures) >= _SHADOW_MAX_INFLIGHT_BATCHES
+            or self._shadow_bytes + batch_bytes > _SHADOW_MAX_INFLIGHT_BYTES
+        ):
+            self._wait_for_shadow(_SHADOW_DRAIN_TIMEOUT_S)
+            self.harvest_shadow()
+        snapshots = tuple(
+            (_ShadowRequest(req.req_id, req.episode_id, req.phase, req.n_opts, req.m_cards,
+                            *(_readonly_copy(a) for a in _shadow_arrays(req))),
+             index, _readonly_copy(logits, dtype), _readonly_copy(value, dtype))
+            for req, index, logits, value in samples
+        )
+        future = self._shadow_executor.submit(_run_shadow, self.reference, self._reference_lock,
+                                              self._threadpoolctl, policy, snapshots)
+        self._shadow_futures.append((future, len(snapshots), batch_bytes))
+        self._shadow_bytes += batch_bytes
+        future.add_done_callback(self._shadow_done)
+
+    def has_completed_shadow(self):
+        return self._shadow_ready.is_set()
+
+    def harvest_shadow(self):
+        self._shadow_ready.clear()
+        while self._shadow_futures and self._shadow_futures[0][0].done():
+            future, count, batch_bytes = self._shadow_futures.popleft()
+            self._shadow_bytes -= batch_bytes
+            # Reference errors here are round failures. Replies may already have been sent.
+            try:
+                self._record_shadow(*future.result())
+            finally:
+                self._count_shadow(count)
+
+    def _count_shadow(self, count):
+        self.metrics["shadow_requests"] += count
+        self.metrics["shadow_pending"] -= count
+
+    def _record_shadow(self, policy, errors):
+        fatal = None
+        promote = False
+        for req_id, episode_id, phase, fast_index, logit_error, value_error in errors:
+            metadata = dict(req_id=req_id, episode_id=episode_id, phase=v3.KINDS[phase], fast_index=fast_index,
+                            dtype=policy.dtype, round_id=policy.round_id, checkpoint_sha=policy.checkpoint_sha,
+                            generation=policy.generation, logit_error=logit_error, value_error=value_error)
+            self.metrics["shadow_last_sample"] = metadata
+            self.metrics["max_abs_residual_error"] = max(self.metrics["max_abs_residual_error"], logit_error)
+            self.metrics["max_abs_value_error"] = max(self.metrics["max_abs_value_error"], value_error)
+            error = max(logit_error, value_error)
+            if error > policy.fatal_tol:
+                fatal = fatal or f"catastrophic rollout shadow divergence (tol={policy.fatal_tol}): {metadata}"
+            elif error > policy.degrade_tol and policy.deterministic:
+                fatal = fatal or "deterministic rollout cannot change precision mid-round"
+            else:
+                if error > policy.warn_tol and (error <= policy.degrade_tol or self._shadow_executor is None):
                     self.metrics["shadow_warnings"] += 1
                     self.metrics["audit_tier_events"]["precision_warning"] += 1
                     self.metrics["shadow_last_warning"] = metadata
                     _LOG.warning("Rollout precision shadow exceeded warning tolerance: %s", metadata,
                                  extra={"rollout_shadow": metadata})
-                promote |= error > self._degrade_tol
-        self._next_shadow_at = next_shadow
-        self.metrics["fp64_audit_requests"] += len(audit_indices)
-        self.metrics["fast_requests"] += len(fast_indices)
-        # Existing consumers used this name for the whole fast lane.
-        self.metrics["fp32_requests"] = self.metrics["fast_requests"]
-        if promote and self._fast_config.deterministic:
-            # A schedule-dependent precision switch would change later decisions.
+                promote |= error > policy.degrade_tol
+        if fatal is not None:
             self.metrics["audit_tier_events"]["precision_fatal"] += 1
-            raise _PrecisionDivergence("deterministic rollout cannot change precision mid-round")
-        if promote and self._promote():
+            raise _PrecisionDivergence(fatal)
+        if promote and policy.generation == self._generation and self._promote():
             _LOG.warning("Rollout precision promoted to IEEE FP32 after shadow divergence")
-        return outputs, packing, forward
+
+    def _wait_for_shadow(self, timeout_s):
+        done, _ = wait((self._shadow_futures[0][0],), timeout=timeout_s)
+        if not done:
+            raise _ShadowDrainTimeout("rollout shadow verification did not drain before its deadline")
+
+    def drain_shadow(self, timeout_s=30.0):
+        deadline = monotonic() + timeout_s
+        while True:
+            self.harvest_shadow()
+            if not self._shadow_futures:
+                return
+            self._wait_for_shadow(max(0.0, deadline - monotonic()))
 
     def close(self):
         try:
-            self.reference.close()
+            if self._shadow_executor is not None:
+                self._shadow_executor.shutdown(wait=not self._shadow_futures)
+            if not self._shadow_futures:
+                self.reference.close()
         finally:
-            self.fast.close()
-            self._model = None
+            try:
+                self.fast.close()
+            finally:
+                self._model = None
 
 
 @dataclass
@@ -2239,6 +2443,7 @@ class BatchedRolloutServer:
         self._lifecycle_lock = threading.Lock()
         self._engine_requested = True
         self._engine_active = False
+        self._drain_requested = None
         self._queue: deque[_InferRequest] = deque()
         self._connected_slots: set[int] = set()
         self._active_slots: set[int] = set()
@@ -2248,6 +2453,7 @@ class BatchedRolloutServer:
         self._in_flight_requests = 0
         self._executing_batch = 0
         self._fatal_error: str | None = None
+        self._fatal_reported = False
         self._started = False
         self._closed = False
         self._started_at = 0.0
@@ -2306,34 +2512,54 @@ class BatchedRolloutServer:
             return (*endpoint, self._initial_round, self.worker_concurrency)
         return endpoint
 
-    def _wait_drained(self, timeout_s):
-        deadline = perf_counter() + timeout_s
+    def _requests_drained(self):
+        return not (self._queue or self._executing_batch or self._active_slots or self._in_flight_requests)
+
+    def _wait_drained(self, timeout_s, *, deadline=None):
+        if deadline is None:
+            deadline = monotonic() + timeout_s
         while True:
             self._check_running()
-            if not (self._queue or self._executing_batch or self._active_slots):
-                if self._in_flight_requests:
-                    raise RuntimeError("rollout drain found unaccounted in-flight requests")
+            if self._requests_drained():
                 return
-            remaining = deadline - perf_counter()
+            remaining = deadline - monotonic()
             if remaining <= 0:
                 raise RuntimeError(f"rollout round {self._round_id} did not drain after {timeout_s}s")
             self._cond.wait(remaining)
 
     def _check_running(self):
         if self._fatal_error is not None:
-            raise RuntimeError(self._fatal_error)
+            self._fatal_reported = True
+            error_type = _PrecisionDivergence if self._fatal_tier == "precision_fatal" else RuntimeError
+            raise error_type(self._fatal_error)
         if not self._started or self._closed:
             raise RuntimeError("rollout server is not running")
 
     def drain_round(self, timeout_s=30.0):
-        with self._cond:
-            self._wait_drained(timeout_s)
-            if self._item_cache is not None:
-                self._item_cache.discard()
+        deadline = monotonic() + timeout_s
+        with self._lifecycle_lock, self._cond:
+            self._wait_drained(timeout_s, deadline=deadline)
+            if not self._engine_active or not self._precision_metrics.get("shadow_async_active"):
+                if self._item_cache is not None:
+                    self._item_cache.discard()
+                return self.telemetry()
+            # Hold new request admissions until the owner clears the cache
+            # after harvesting. Readers still handle episode-end messages.
+            self._drain_requested = deadline
+            self._cond.notify_all()
+            self._cond.wait_for(lambda: self._drain_requested is None or self._fatal_error is not None
+                                or self._closed, timeout=max(0.0, deadline - monotonic()))
+            self._check_running()
+            if self._drain_requested is None:
+                return self.telemetry()
+            detail = "rollout shadow verification did not drain before its deadline"
+            recipients = self._latch_failure(detail, "engine_fatal")
+        self._broadcast_failure(detail, recipients)
+        self._check_running()
 
     def release_engine(self):
         with self._lifecycle_lock, self._cond:
-            self._wait_drained(30.0)
+            self._wait_drained(_SHADOW_DRAIN_TIMEOUT_S)
             # Close admissions under the same lock as the drain check.
             self._engine_requested = False
             self._cond.notify_all()
@@ -2398,8 +2624,10 @@ class BatchedRolloutServer:
         self._gpu_thread.start()
         self._ready_event.wait()
         if self._init_error is not None:
-            self.close()
-            raise RuntimeError(self._init_error)
+            try:
+                self._check_running()
+            finally:
+                self.close()
 
         for slot in range(self.max_workers):
             thread = threading.Thread(
@@ -2416,7 +2644,11 @@ class BatchedRolloutServer:
         return self.start()
 
     def __exit__(self, exc_type, exc_val, exc_tb) -> None:
-        self.close()
+        if exc_type is None:
+            self.close()
+        else:
+            with suppress(BaseException):
+                self.close()
 
     def _send_reply(self, slot: int, payload: bytes) -> None:
         with self._send_locks[slot]:
@@ -2427,17 +2659,24 @@ class BatchedRolloutServer:
 
     def _fail(self, detail, tier, *, slot=None):
         with self._cond:
-            if self._fatal_error is not None:
-                return
-            self._fatal_error = detail
-            self._fatal_tier = tier
-            self._errors += 1
-            self._finish_requests(self._queue)
-            self._queue.clear()
-            if self._item_cache is not None:
-                self._item_cache.discard()
-            recipients = self._connected_slots | ({slot} if slot is not None else set())
-            self._cond.notify_all()
+            recipients = self._latch_failure(detail, tier, slot=slot)
+        self._broadcast_failure(detail, recipients)
+
+    def _latch_failure(self, detail, tier, *, slot=None):
+        # Called under _cond so a drain deadline closes admissions atomically.
+        if self._fatal_error is not None:
+            return ()
+        self._fatal_error = detail
+        self._fatal_tier = tier
+        self._errors += 1
+        self._finish_requests(self._queue)
+        self._queue.clear()
+        self._cond.notify_all()
+        if self._item_cache is not None:
+            self._item_cache.discard()
+        return self._connected_slots | ({slot} if slot is not None else set())
+
+    def _broadcast_failure(self, detail, recipients):
         for recipient in recipients:
             self._send_reply(recipient, _encode_error(0, detail))
 
@@ -2490,6 +2729,8 @@ class BatchedRolloutServer:
                 except (EOFError, OSError, ValueError):
                     break
                 try:
+                    if self._stop_event.is_set():
+                        break
                     if not raw:
                         raise _RolloutContractError("empty rollout message")
                     msg_type = raw[0]
@@ -2538,9 +2779,12 @@ class BatchedRolloutServer:
                         ):
                             raise _RolloutContractError("invalid protocol version or rollout worker state")
                         with self._cond:
-                            if flag == _STATE_ACTIVE and self._fatal_error is None:
-                                self._require_slot_bound(slot)
-                                self._active_slots.add(slot)
+                            if flag == _STATE_ACTIVE:
+                                self._cond.wait_for(lambda: self._drain_requested is None
+                                                    or self._fatal_error is not None or self._stop_event.is_set())
+                                if self._fatal_error is None and not self._stop_event.is_set():
+                                    self._require_slot_bound(slot)
+                                    self._active_slots.add(slot)
                             else:
                                 self._active_slots.discard(slot)
                             self._cond.notify_all()
@@ -2551,7 +2795,7 @@ class BatchedRolloutServer:
                     elif msg_type == _MSG_INFER:
                         with self._cond:
                             fatal = self._fatal_error
-                            if fatal is None:
+                            if fatal is None and not self._stop_event.is_set():
                                 self._require_slot_bound(slot)
                         if fatal is not None:
                             self._send_reply(slot, _encode_error(0, fatal))
@@ -2562,10 +2806,11 @@ class BatchedRolloutServer:
                         _check_contract(req, has_context=self._has_context, has_visible=self._has_visible)
                         with self._cond:
                             # Other readers can fill the queue while this request is decoded.
-                            self._cond.wait_for(lambda: self._in_flight_requests < self.config.max_in_flight
+                            self._cond.wait_for(lambda: (self._drain_requested is None
+                                                        and self._in_flight_requests < self.config.max_in_flight)
                                                 or self._fatal_error is not None or self._stop_event.is_set())
                             fatal = self._fatal_error
-                            if fatal is None:
+                            if fatal is None and not self._stop_event.is_set():
                                 self._require_slot_bound(slot)
                                 if version in (PROTOCOL_VERSION_V2, PROTOCOL_VERSION_V3):
                                     dtype_code = 0 if req.episode_id == self.config.audit_episode_id else self._dtype_code
@@ -2586,7 +2831,8 @@ class BatchedRolloutServer:
                     else:
                         raise _RolloutContractError(f"unknown message type {msg_type}")
                 except _RolloutContractError as exc:
-                    self._fail(f"fatal rollout contract error: {exc}", "contract_fatal", slot=slot)
+                    if not self._stop_event.is_set():
+                        self._fail(f"fatal rollout contract error: {exc}", "contract_fatal", slot=slot)
                 finally:
                     raw = b""
         finally:
@@ -2602,55 +2848,75 @@ class BatchedRolloutServer:
                         self._item_cache.discard(slot=slot)
                 self._cond.notify_all()
 
-    def _next_batch(self) -> list[_InferRequest]:
+    def _next_batch(self, shadow=None) -> list[_InferRequest]:
+        while True:
+            with self._cond:
+                self._cond.wait_for(lambda: self._queue or not self._engine_requested
+                                    or self._stop_event.is_set() or self._fatal_error is not None
+                                    or self._drain_requested is not None
+                                    or (shadow is not None and shadow.has_completed_shadow()))
+                if self._fatal_error is not None or self._stop_event.is_set() or not self._engine_requested:
+                    return []
+                drain_deadline = self._drain_requested
+                if drain_deadline is None and (shadow is None or not shadow.has_completed_shadow()):
+                    return self._take_batch()
+            # The completion callback takes _cond. Keep it free while waiting or
+            # promoting, and never wake the idle owner for an unfinished future.
+            if shadow is not None:
+                if drain_deadline is None:
+                    shadow.harvest_shadow()
+                else:
+                    shadow.drain_shadow(timeout_s=max(0.0, drain_deadline - monotonic()))
+                self._admitted_options = shadow.max_batch_options
+            if drain_deadline is not None:
+                with self._cond:
+                    if self._fatal_error is None and self._item_cache is not None:
+                        self._item_cache.discard()
+                    self._drain_requested = None
+                    self._cond.notify_all()
+
+    def _take_batch(self) -> list[_InferRequest]:
         wait_s = self.config.batch_wait_ms / 1000.0
         max_decisions = 1 if self.config.deterministic else self.config.max_batch_decisions
-        with self._cond:
-            self._cond.wait_for(lambda: self._queue or not self._engine_requested
-                                or self._stop_event.is_set() or self._fatal_error is not None)
-            if (self._fatal_error is not None or self._stop_event.is_set()
-                    or not self._queue or not self._engine_requested):
-                return []
-
-            self._executing_batch = 1
-            first = self._queue.popleft()
-            batch = [first]
-            delta_episodes = {(first.slot, first.episode_id)} if first.item_delta is not None else set()
-            total_opts = max(first.n_opts, first.m_cards)
-            deadline = first.enqueued_at + (wait_s if max_decisions > 1 else 0)
-            while total_opts < self._admitted_options:
-                expected_active = max(1, len(self._active_slots) * self.worker_concurrency)
-                target = min(max_decisions, max(expected_active, len(batch) + len(self._queue)))
-                now = perf_counter()
-                if len(batch) >= target or (wait_s and now >= deadline) or self._fatal_error is not None:
-                    break
-                if self._queue:
-                    available = self._admitted_options - total_opts
-                    index = 0
-                    if self.config.prefer_phase and wait_s:
-                        for i, req in enumerate(self._queue):
-                            if req.phase == first.phase and max(req.n_opts, req.m_cards) <= available:
-                                index = i
-                                break
-                            if now - req.enqueued_at >= wait_s * 0.75:
-                                break
-                    nxt = self._queue[index]
-                    if nxt.item_delta is not None:
-                        key = (nxt.slot, nxt.episode_id)
-                        if key in delta_episodes:
+        self._executing_batch = 1
+        first = self._queue.popleft()
+        batch = [first]
+        delta_episodes = {(first.slot, first.episode_id)} if first.item_delta is not None else set()
+        total_opts = max(first.n_opts, first.m_cards)
+        deadline = first.enqueued_at + (wait_s if max_decisions > 1 else 0)
+        while total_opts < self._admitted_options:
+            expected_active = max(1, len(self._active_slots) * self.worker_concurrency)
+            target = min(max_decisions, max(expected_active, len(batch) + len(self._queue)))
+            now = perf_counter()
+            if len(batch) >= target or (wait_s and now >= deadline) or self._fatal_error is not None:
+                break
+            if self._queue:
+                available = self._admitted_options - total_opts
+                index = 0
+                if self.config.prefer_phase and wait_s:
+                    for i, req in enumerate(self._queue):
+                        if req.phase == first.phase and max(req.n_opts, req.m_cards) <= available:
+                            index = i
                             break
-                        delta_episodes.add(key)
-                    cost = max(nxt.n_opts, nxt.m_cards)
-                    if cost > available:
+                        if now - req.enqueued_at >= wait_s * 0.75:
+                            break
+                nxt = self._queue[index]
+                if nxt.item_delta is not None:
+                    key = (nxt.slot, nxt.episode_id)
+                    if key in delta_episodes:
                         break
-                    del self._queue[index]
-                    batch.append(nxt)
-                    total_opts += cost
-                elif wait_s and not self._stop_event.is_set():
-                    self._cond.wait(timeout=deadline - now)
-                else:
+                    delta_episodes.add(key)
+                cost = max(nxt.n_opts, nxt.m_cards)
+                if cost > available:
                     break
-            return batch
+                del self._queue[index]
+                batch.append(nxt)
+                total_opts += cost
+            elif wait_s and not self._stop_event.is_set():
+                self._cond.wait(timeout=deadline - now)
+            else:
+                break
+        return batch
 
     def _retry_numerical_batch(self, engine, batch):
         """Retry individually to keep healthy requests moving after a numerical failure."""
@@ -2669,7 +2935,7 @@ class BatchedRolloutServer:
             return engine.fast
         return engine if isinstance(engine, BatchedTorchEngine) else None
 
-    def _execute_delta_batch(self, engine, batch):
+    def _execute_delta_batch(self, engine, batch, replies):
         cache = self._item_cache
         with self._cond:
             if self._fatal_error is not None:
@@ -2699,9 +2965,9 @@ class BatchedRolloutServer:
                 if reply is None:
                     ready.append(req)
                 else:
-                    self._send_reply(req.slot, reply)
+                    replies.append((req, reply))
             if ready:
-                self._execute_batch(engine, ready)
+                self._execute_batch(engine, ready, replies)
         finally:
             cache.unpin(keys)
 
@@ -2712,14 +2978,21 @@ class BatchedRolloutServer:
                                     or self._fatal_error is not None)
                 if self._stop_event.is_set() or self._fatal_error is not None:
                     return
-            engine = None
+            engine = shadow = None
+            initialized = False
+            shadow_timed_out = False
             try:
                 factory = self._engine_factory
-                if factory is None:
-                    audited = (self.config.audit_episode_id is not None or
-                               (self.config.backend == "cuda" and self.config.dtype != "float64"))
-                    factory = AuditedRolloutEngine if audited else BatchedTorchEngine
-                engine = factory(self.model, self.config)
+                audited = (self.config.audit_episode_id is not None or
+                           (self.config.backend == "cuda" and self.config.dtype != "float64"))
+                if factory is None and audited:
+                    engine = AuditedRolloutEngine(self.model, self.config, _async_shadow=True,
+                                                  _on_shadow_done=partial(_notify_shadow_done, self._cond))
+                    engine._round_id, engine._checkpoint_sha = self._round_id, self.checkpoint_sha
+                else:
+                    engine = (factory or BatchedTorchEngine)(self.model, self.config)
+                if isinstance(engine, AuditedRolloutEngine):
+                    shadow = engine
                 with self._cond:
                     if self.config.item_delta:
                         projection = self._projection_engine(engine)
@@ -2730,51 +3003,93 @@ class BatchedRolloutServer:
                     self._precision_metrics = getattr(engine, "metrics", {})
                     self._engine_active = True
                     self._cond.notify_all()
+                initialized = True
                 self._ready_event.set()
-                while batch := self._next_batch():
+                while batch := self._next_batch(shadow):
                     try:
-                        self._forward_concurrency += 1
-                        self._peak_forward_concurrency = max(self._peak_forward_concurrency,
-                                                             self._forward_concurrency)
-                        if self._item_cache is None:
-                            self._execute_batch(engine, batch)
-                        else:
-                            self._execute_delta_batch(engine, batch)
-                    except BaseException as exc:
-                        tier = ("contract_fatal" if isinstance(exc, _RolloutContractError) else
-                                "precision_fatal" if isinstance(exc, _PrecisionDivergence) else "engine_fatal")
-                        self._fail(f"fatal rollout engine error: {type(exc).__name__}: {exc}", tier)
+                        self._run_batch(engine, batch)
                     finally:
-                        self._forward_concurrency -= 1
                         with self._cond:
                             self._executing_batch = 0
-                            self._finish_requests(batch)
                             self._cond.notify_all()
                         del batch
             except BaseException as exc:
-                self._init_error = f"failed to initialize rollout inference engine: {type(exc).__name__}: {exc}"
-                self._fail(self._init_error, "engine_fatal")
+                shadow_timed_out = isinstance(exc, _ShadowDrainTimeout)
+                if not initialized:
+                    self._init_error = f"failed to initialize rollout inference engine: {type(exc).__name__}: {exc}"
+                self._fail_engine(exc, self._init_error)
             finally:
                 try:
+                    if shadow is not None and not shadow_timed_out:
+                        self._drain_engine_shadow(shadow)
                     with self._cond:
                         if self._item_cache is not None:
                             self._item_cache.release()
                             self._item_metrics = self._item_cache.telemetry()
                             self._item_cache = None
-                    if engine is not None:
-                        self._precision_metrics = dict(getattr(engine, "metrics", {}))
-                        engine.close()
                 except BaseException as exc:
-                    self._fail(f"failed to release rollout inference engine: {type(exc).__name__}: {exc}",
-                               "engine_fatal")
+                    self._fail_engine(exc)
                 finally:
-                    engine = None
+                    if engine is not None:
+                        try:
+                            engine.close()
+                        except BaseException as exc:
+                            self._fail_engine(exc)
+                        self._precision_metrics = dict(getattr(engine, "metrics", {}))
+                    engine = shadow = None
                     with self._cond:
                         self._engine_active = False
                         self._cond.notify_all()
                     self._ready_event.set()
 
-    def _execute_batch(self, engine, batch):
+    def _fail_engine(self, exc, detail=None):
+        tier = ("precision_fatal" if isinstance(exc, _PrecisionDivergence) else
+                "contract_fatal" if isinstance(exc, _RolloutContractError) else "engine_fatal")
+        self._fail(detail or f"fatal rollout engine error: {type(exc).__name__}: {exc}", tier)
+
+    def _run_batch(self, engine, batch):
+        replies = []
+        self._forward_concurrency += 1
+        self._peak_forward_concurrency = max(self._peak_forward_concurrency, self._forward_concurrency)
+        try:
+            if self._item_cache is None:
+                self._execute_batch(engine, batch, replies)
+            else:
+                self._execute_delta_batch(engine, batch, replies)
+        finally:
+            self._forward_concurrency -= 1
+            with self._cond:
+                # A final reply may wake a caller that immediately closes the
+                # server. Unpin the cache and retire its request before sending.
+                self._finish_requests(batch)
+                self._cond.notify_all()
+        for req, result in replies:
+            if isinstance(result, bytes):
+                self._send_reply(req.slot, result)
+            else:
+                residuals, value = result
+                self._send_result(req, value, residuals)
+
+    def _drain_engine_shadow(self, shadow):
+        deadline = self._drain_requested
+        if deadline is None:
+            deadline = monotonic() + _SHADOW_DRAIN_TIMEOUT_S
+        while True:
+            pending = shadow.metrics["shadow_pending"]
+            try:
+                shadow.drain_shadow(timeout_s=max(0.0, deadline - monotonic()))
+                return
+            except _ShadowDrainTimeout as exc:
+                self._fail_engine(exc)
+                return
+            except BaseException as exc:
+                # Each failed completion has been harvested. Latch the first
+                # failure and finish the remaining shadows within this deadline.
+                self._fail_engine(exc)
+                if shadow.metrics["shadow_pending"] >= pending:
+                    return
+
+    def _execute_batch(self, engine, batch, replies):
         if max(batch[0].n_opts, batch[0].m_cards) > self._admitted_options:
             raise _RolloutContractError("rollout decision exceeds the admitted option budget")
         dispatched_at = perf_counter()
@@ -2794,19 +3109,18 @@ class BatchedRolloutServer:
                 return
         if rows is None:
             self._record_batch_metrics(batch, pack_s, fwd_s, queue_wait)
-            for req, (residuals, value) in zip(batch, outputs, strict=True):
-                self._send_result(req, value, residuals)
+            replies.extend(zip(batch, outputs, strict=True))
         else:
             for req, row in zip(batch, rows, strict=True):
                 if isinstance(row, _NumericalError):
                     with self._cond:
                         self._errors += 1
                         self._numerical_errors += 1
-                    self._send_reply(req.slot, _encode_error(req.req_id, _NUMERICAL_PREFIX + str(row)))
+                    replies.append((req, _encode_error(req.req_id, _NUMERICAL_PREFIX + str(row))))
                 else:
                     (residuals, value), pack_s, fwd_s = row
                     self._record_batch_metrics([req], pack_s, fwd_s, dispatched_at - req.enqueued_at)
-                    self._send_result(req, value, residuals)
+                    replies.append((req, (residuals, value)))
 
     def _send_result(self, req, value, residuals):
         if req.item_delta is not None:
@@ -2853,7 +3167,7 @@ class BatchedRolloutServer:
             if self._closed:
                 return
             self._closed = True
-            interrupted = self._in_flight_requests > 0
+            interrupted = bool(self._queue or self._in_flight_requests)
             self._stop_event.set()
             self._engine_requested = False
             self._cond.notify_all()
@@ -2879,12 +3193,15 @@ class BatchedRolloutServer:
             with suppress(OSError):
                 conn.close()
         self._finished_at = perf_counter()
+        if self._fatal_tier in ("precision_fatal", "engine_fatal") and not self._fatal_reported:
+            self._check_running()
 
     def telemetry(self) -> dict[str, Any]:
         wall = (self._finished_at or perf_counter()) - self._started_at if self._started_at else 0.0
         batches = self._total_batches
         precision = _precision_metrics(self.config.dtype)
         precision.update(self._precision_metrics)
+        precision["shadow_pending"] = precision["shadow_submitted"] - precision["shadow_requests"]
         if not self._precision_metrics:
             precision.update(fast_requests=self._total_requests, fp32_requests=self._total_requests)
         events = dict(precision["audit_tier_events"])
@@ -2908,8 +3225,8 @@ class BatchedRolloutServer:
             "peak_in_flight": self._peak_in_flight,
             "peak_gpu_forward_concurrency": self._peak_forward_concurrency,
             "engine_released": (not self._engine_requested and not self._engine_active),
-            "round_drained": (not self._in_flight_requests and not self._active_slots
-                              and not self._executing_batch and not self._queue and self._fatal_error is None),
+            "round_drained": (self._requests_drained() and not precision["shadow_pending"]
+                              and self._fatal_error is None),
             "connected_workers": len(self._connected_slots),
             "total_requests": self._total_requests,
             "total_batches": batches,
@@ -2932,7 +3249,9 @@ class BatchedRolloutServer:
             "errors": self._errors,
             "numerical_errors": self._numerical_errors,
             "fatal_error": self._fatal_error if self._fatal_tier is not None else None,
-            "clean_shutdown": self._closed and (
+            "fatal_tier": self._fatal_tier,
+            "clean_shutdown": self._closed and not precision["shadow_pending"]
+            and not (self._fatal_error and self._fatal_tier is None) and (
                 self._gpu_thread is None or not self._gpu_thread.is_alive()
             ) and all(not t.is_alive() for t in self._reader_threads),
         }
