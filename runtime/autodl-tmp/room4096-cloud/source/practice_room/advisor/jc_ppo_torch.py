@@ -858,6 +858,14 @@ def _padded_candidates(torch, rows, widths, width):
     return torch.cat(blocks, dim=0)
 
 
+def _route_critic_cards(torch, rows, card_idx, card_route):
+    if card_idx is not None:
+        return rows.index_select(0, card_idx)
+    if card_route is not None:
+        return _matmul_without_autocast(torch, card_route, rows)
+    return rows
+
+
 def _chunk_predictions(torch, params, chunk, loss_groups, tensor, depth, timing, fixed, gemm, trunk,
                        compiler=None):
     split_policy = "critic_global_w" in params
@@ -865,6 +873,7 @@ def _chunk_predictions(torch, params, chunk, loss_groups, tensor, depth, timing,
     candidate_up = params.get("candidate_up")
     critic_residual = params.get("critic_residual_w")
     critic_bias = params.get("critic_residual_b")
+    critic_card_max_w = params.get("critic_card_max_w")
     if compiler is not None and depth > 1:
         trunk = compiler.trunk
     if timing is not None:
@@ -873,13 +882,16 @@ def _chunk_predictions(torch, params, chunk, loss_groups, tensor, depth, timing,
     card_route = card_idx = None
     if fixed is None:
         pack = tuple(_packed_field(all_steps, i, tensor) for i in range(5))
+        compact = core._joined_card_indices(all_steps)
+        if compact is not None and pack[1].device.type != "privateuseone":
+            card_idx = torch.as_tensor(compact, dtype=torch.int64, device=pack[1].device)
     else:
         ids = fixed.ids(all_steps)
         pack, compact, card_idx = fixed.trunk_inputs(ids)
-        if compact is not None and card_idx is None:
-            route = np.zeros((len(compact), len(pack[1])), dtype=fixed.dtype)
-            route[np.arange(len(compact)), compact] = 1
-            card_route = tensor(route)
+    if compact is not None and card_idx is None:
+        route = np.zeros((len(compact), len(pack[1])), dtype=np.float32 if fixed is None else fixed.dtype)
+        route[np.arange(len(compact)), compact] = 1
+        card_route = tensor(route)
     if timing is not None:
         _record_phase(timing, "minibatch_pack_upload_host_ns", forward_start)
     if split_policy:
@@ -889,11 +901,9 @@ def _chunk_predictions(torch, params, chunk, loss_groups, tensor, depth, timing,
             shared_projection = gemm(shared_projection, candidate_up)
         first_hidden = torch.tanh(shared_projection + params["trunk_b"])
         hidden = trunk(torch, params, depth, first_hidden, gemm)
-        critic_cards = pack[1].mean(dim=1)
-        if card_idx is not None:
-            critic_cards = critic_cards.index_select(0, card_idx)
-        elif card_route is not None:
-            critic_cards = _matmul_without_autocast(torch, card_route, critic_cards)
+        critic_cards = _route_critic_cards(torch, pack[1].mean(dim=1), card_idx, card_route)
+        if critic_card_max_w is not None:
+            critic_card_max = _route_critic_cards(torch, torch.amax(pack[1], dim=1), card_idx, card_route)
     else:
         hidden = _forward(torch, params, depth, pack, card_route, card_idx=card_idx, gemm=gemm, trunk=trunk)
     # One side-input transfer per chunk, containing only rows that use it.
@@ -946,6 +956,10 @@ def _chunk_predictions(torch, params, chunk, loss_groups, tensor, depth, timing,
             critic_input = gemm(cards, params["critic_card_w"]) + params["critic_phase_b"][phase]
             if critic_context is not None:
                 critic_input = critic_input + critic_context
+            if critic_card_max_w is not None:
+                maxima = _padded_candidates(torch, critic_card_max[offset:offset + rows], widths, width)
+                card_max_mean = _candidate_mean(torch, maxima.reshape(len(group), width, -1), mask, sizes)
+                critic_input = critic_input + gemm(card_max_mean, critic_card_max_w)
             if compiler is None:
                 value_state = _critic_mlp(critic_input, critic_residual, critic_bias, torch=torch, gemm=gemm)
             else:
@@ -1062,6 +1076,7 @@ def _option_budget(budget, params, steps, depth, option_batch, extra_bytes,
     context = params.get("ctx_up")
     turn_context = context is not None and len(context) == 3
     context_width = int(context.shape[1]) if context is not None else 0
+    critic_card_max = "critic_card_max_w" in params
 
     def estimate(options):
         peak = 0
@@ -1076,7 +1091,7 @@ def _option_budget(budget, params, steps, depth, option_batch, extra_bytes,
                 trunk_rows=trunk_rows, padded_option_rows=padded_rows, card_rows=card_rows,
                 card_tokens=card_tokens, visible_item_rows=item_rows, hidden=hidden, token=token,
                 item_width=item_width, depth=depth, turn_context=turn_context, context_width=context_width,
-                item_gate="obs_item_gate_w" in params))
+                item_gate="obs_item_gate_w" in params, critic_card_max=critic_card_max))
         return peak
 
     return budget.admit_estimated_options(min(requested, sum(widths)), max(widths), estimate, extra_bytes)
@@ -1298,21 +1313,25 @@ def _critic_readout(params, features, prefix):
 def _split_critic_features(torch, params, phase, width, group, tensor, fixed, gemm):
     ids = None if fixed is None else fixed.ids(group)
     cards = (_packed_field(group, 1, tensor) if fixed is None else fixed.gather(1, ids))
-    card_rows = cards.mean(dim=1)
+    index = route = None
     compact = core._joined_card_indices(group)
     if compact is not None:
         if cards.device.type == "privateuseone":
-            card_rows = tensor(compact[:, None] == np.arange(len(cards))) @ card_rows
+            route = tensor(compact[:, None] == np.arange(len(cards)))
         else:
             index = (torch.as_tensor(compact, dtype=torch.int64, device=cards.device)
                      if fixed is None else fixed.device_indices(compact))
-            card_rows = card_rows.index_select(0, index)
+    card_rows = _route_critic_cards(torch, cards.mean(dim=1), index, route)
     card_state = card_rows.reshape(len(group), width, -1).mean(dim=1)
     critic_input = gemm(card_state, params["critic_card_w"]) + params["critic_phase_b"][phase]
     if phase != core._DECK_PHASE:
         _, context = _visible_contexts(torch, params, group, tensor, fixed=fixed, ids=ids,
                                        gemm=gemm, critic_only=True)
         critic_input = critic_input + context
+    if "critic_card_max_w" in params:
+        card_max = _route_critic_cards(torch, torch.amax(cards, dim=1), index, route)
+        card_max_mean = card_max.reshape(len(group), width, -1).mean(dim=1)
+        critic_input = critic_input + gemm(card_max_mean, params["critic_card_max_w"])
     return _critic_mlp(critic_input, params.get("critic_residual_w"), params.get("critic_residual_b"),
                        torch=torch, gemm=gemm)
 

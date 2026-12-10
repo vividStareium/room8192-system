@@ -401,7 +401,8 @@ def checked_model(model, architecture):
         expected = deep_api()._shapes(architecture, model.token_dim, model.visible_dim,
                                       model.split_policy, model.residual_rank, model.candidate_dim, model.critic_depth,
                                       has_aux=model.has_aux, has_bimodal_critic=model.has_bimodal_critic,
-                                      turn_context=model.turn_context, item_gate=model.item_gate)
+                                      turn_context=model.turn_context, item_gate=model.item_gate,
+                                      critic_card_max=model.critic_card_max)
         train.require({name: weight.shape for name, weight in model.params.items()} == expected,
                       f'Unexpected {architecture} parameter layout')
     return model

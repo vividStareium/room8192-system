@@ -778,6 +778,8 @@ def _rollout_working_set(engine, options, decisions):
         compute_bytes = 2 if engine.config.dtype in ("bfloat16", "float16") else state_bytes
         working += _rollout_context_bytes(options, min(options, decisions), engine.hidden_size,
                                           engine.context_width, state_bytes, compute_bytes)
+    if getattr(engine, "has_critic_card_max", False):
+        working += v3.CARD_DIM * state_bytes * max(2 * options, options + 2 * decisions)
     return working
 
 
@@ -1168,6 +1170,7 @@ class BatchedTorchEngine:
         self.has_visible = self.architecture in deep.VISIBLE_ARCHITECTURES
         self.split_policy = "critic_global_w" in model.params
         self.has_item_gate = "obs_item_gate_w" in model.params
+        self.has_critic_card_max = "critic_card_max_w" in model.params
         self._item_width = sum(model.params[name].shape[1] for name in ("obs_item_w", "critic_item_w")
                                if name in model.params)
         self.blend_alpha = config.blend_alpha if getattr(model, "has_bimodal_critic", False) else 0.0
@@ -1629,6 +1632,14 @@ class BatchedTorchEngine:
                 critic_in = gemm(card_state, params["critic_card_w"]) + phase_bias
                 if critic_ctx is not None:
                     critic_in = critic_in + critic_ctx
+                if self.has_critic_card_max:
+                    card_max = torch.amax(cards, dim=1)
+                    if card_indices_t is not None:
+                        card_max = card_max.index_select(0, card_indices_t)
+                    card_max_mean = self._decision_mean(card_max, opt_decision_idx_t, sizes_t, batch_size)
+                    del card_max
+                    critic_in = critic_in + gemm(card_max_mean, params["critic_card_max_w"])
+                    del card_max_mean
                 critic_h = torch.tanh(critic_in)
                 if self.has_critic_residual:
                     critic_h = critic_h + torch.tanh(

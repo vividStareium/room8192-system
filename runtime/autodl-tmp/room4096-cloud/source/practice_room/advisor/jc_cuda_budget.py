@@ -8,6 +8,8 @@ import os
 
 import numpy as np
 
+from .jc_joint_v3_model import CARD_DIM
+
 
 MIB = 1024 ** 2
 TARGET_GPU_BYTES = 20_000_000_000
@@ -332,7 +334,7 @@ class CudaMemoryBudget:
     @staticmethod
     def estimate_row_working_set(*, trunk_rows, padded_option_rows, card_rows, card_tokens,
                                  visible_item_rows, hidden, token, item_width, depth, dtype_bytes=4,
-                                 turn_context=False, context_width=0, item_gate=False):
+                                 turn_context=False, context_width=0, item_gate=False, critic_card_max=False):
         activations = dtype_bytes * (
             (4 + 8 * depth) * trunk_rows * hidden
             + 12 * padded_option_rows * hidden
@@ -343,6 +345,8 @@ class CudaMemoryBudget:
             if context_width <= 0:
                 raise ValueError("turn context requires a positive context width")
             activations += dtype_bytes * padded_option_rows * (2 * hidden + 4 * context_width)
+        if critic_card_max:
+            activations += dtype_bytes * CARD_DIM * (card_rows + 4 * padded_option_rows + 2 * trunk_rows)
         return activations + max(64 * MIB, int(0.15 * activations))
 
     def require_capacity(self, extra_bytes):
