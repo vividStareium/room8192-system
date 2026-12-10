@@ -122,8 +122,14 @@ _ROOM_LEGACY_SHAPES = {
 }
 
 
-def _room_context_shapes(width):
-    return {name: tuple(width if i in axes else axis
+def _context_branch_map(params):
+    if params is not None and "ctx_up" in params and params["ctx_up"].shape[0] == 3:
+        return {**_CONTEXT_BRANCH, _TURN_PHASE: 2}
+    return _CONTEXT_BRANCH
+
+
+def _room_context_shapes(width, branches=2):
+    return {name: tuple(branches if i == 0 else width if i in axes else axis
                         for i, axis in enumerate(_ROOM_LEGACY_SHAPES[name]))
             for name, axes in (("ctx_down", (2,)), ("ctx_side", (2,)), ("ctx_b1", (1,)),
                                ("ctx_self", (1, 2)), ("ctx_peer", (1, 2)), ("ctx_b2", (1,)),
@@ -171,8 +177,12 @@ def _bimodal_shapes(critic_dim):
 
 def _shapes(architecture=ARCHITECTURE, token_dim=None, visible_dim=None, split_policy=False,
             residual_rank=None, candidate_dim=None, critic_depth=1, has_aux=None,
-            has_bimodal_critic: bool = False):
+            has_bimodal_critic: bool = False, turn_context: bool = False):
     hidden, depth, token, _ = _config(architecture, token_dim)
+    if type(turn_context) is not bool or (turn_context and (architecture not in ROOM_ARCHITECTURES
+                                                            or not split_policy)):
+        raise ValueError("turn context requires a split-policy Room architecture")
+    ctx_branches = 3 if turn_context else 2
     has_aux = architecture == ROOM8192_ARCHITECTURE if has_aux is None else has_aux
     if has_aux and architecture not in ROOM_ARCHITECTURES:
         raise ValueError("auxiliary heads require a Room policy")
@@ -192,9 +202,9 @@ def _shapes(architecture=ARCHITECTURE, token_dim=None, visible_dim=None, split_p
                       critic_global_w=(_GLOBAL_DIM, token), critic_item_w=(_ITEM_DIM, token),
                       critic_card_w=(v3.CARD_DIM, token), critic_phase_b=(len(v3.KINDS), token),
                       critic_residual_w=(token, token), critic_residual_b=(token,),
-                      ctx_down=(2, hidden, token), ctx_side=(2, CONTEXT_DIM, token),
-                      ctx_self=(2, token, token), ctx_peer=(2, token, token),
-                      ctx_b1=(2, token), ctx_b2=(2, token), ctx_up=(2, token, hidden))
+                      ctx_down=(ctx_branches, hidden, token), ctx_side=(ctx_branches, CONTEXT_DIM, token),
+                      ctx_self=(ctx_branches, token, token), ctx_peer=(ctx_branches, token, token),
+                      ctx_b1=(ctx_branches, token), ctx_b2=(ctx_branches, token), ctx_up=(ctx_branches, token, hidden))
         for index in range(1, depth):
             shapes[f"residual_{index}_w"] = (hidden, residual_rank)
             shapes[f"residual_{index}_right"] = (residual_rank, hidden)
@@ -222,7 +232,7 @@ def _shapes(architecture=ARCHITECTURE, token_dim=None, visible_dim=None, split_p
             if (visible == ROOM_QUARTER_WIDTH) != quarter_width:
                 raise ValueError("Room256 quarter-width projections must use the same bottleneck width")
             context_dim = ROOM_QUARTER_WIDTH if quarter_width else _ROOM_COMPACT_CONTEXT_DIM
-            shapes = _ROOM_LEGACY_SHAPES | _room_context_shapes(context_dim) | {
+            shapes = _ROOM_LEGACY_SHAPES | _room_context_shapes(context_dim, ctx_branches) | {
                 "token_w": (v3.CARD_DIM, token), "token_b": (token,),
                 "self_w": (token, token), "peer_w": (token, token), "interaction_b": (token,),
                 "trunk_w": (v3.FEATURE_DIM + v3.POOL_COUNT * (token + 1), hidden),
@@ -263,8 +273,23 @@ def _shapes(architecture=ARCHITECTURE, token_dim=None, visible_dim=None, split_p
     return _SHAPES if architecture == ARCHITECTURE else _SHAPES_4096
 
 
+def _max_checkpoint_bytes(architecture, *, turn_context=False, shapes=None):
+    limit = _config(architecture)[3]
+    if not turn_context:
+        return limit
+    if architecture not in ROOM_ARCHITECTURES:
+        raise ValueError("turn context requires a Room architecture")
+    if shapes is None:
+        width = _WIDE_TOKEN.get(architecture, ROOM_QUARTER_WIDTH)
+        shapes = _shapes(architecture, width, width, True, width, width, 2, turn_context=True)
+    extra_params = sum(math.prod(shapes[name][1:]) for name in _CONTEXT256_SHAPES)
+    alignment = 16 * 1024**2
+    extra_bytes = 16 * extra_params  # FP64 weights and two FP32 moments.
+    return ((limit + extra_bytes + alignment - 1) // alignment + 4) * alignment
+
+
 def _metadata(architecture=ARCHITECTURE, token_dim=None, visible_dim=None, split_policy=False,
-              residual_rank=None, candidate_dim=None, critic_depth=1, has_bimodal_critic=False):
+              residual_rank=None, candidate_dim=None, critic_depth=1, has_bimodal_critic=False, turn_context=False):
     hidden, depth, token, _ = _config(architecture, token_dim)
     compact = architecture == ROOM_ARCHITECTURE and token in ROOM_COMPACT_TOKEN_DIMS
     context_dim = (ROOM_QUARTER_WIDTH if residual_rank == ROOM_QUARTER_WIDTH else _ROOM_COMPACT_CONTEXT_DIM
@@ -284,6 +309,7 @@ def _metadata(architecture=ARCHITECTURE, token_dim=None, visible_dim=None, split
             "critic_hidden_dim": _room_critic_width(token)} if split_policy else {}),
         **({"critic_depth": critic_depth} if critic_depth == 2 else {}),
         **({"has_bimodal_critic": True} if has_bimodal_critic else {}),
+        **({"turn_context": True} if turn_context else {}),
         **({"residual_rank": residual_rank} if residual_rank is not None else {}),
         **({"candidate_hidden_dim": candidate_dim} if candidate_dim is not None else {}),
         "hidden_size": hidden, "depth": depth, "token_dim": token,
@@ -295,9 +321,9 @@ def _metadata(architecture=ARCHITECTURE, token_dim=None, visible_dim=None, split
 
 
 def _metadata_bytes(architecture=ARCHITECTURE, token_dim=None, visible_dim=None, split_policy=False,
-                    residual_rank=None, candidate_dim=None, critic_depth=1, has_bimodal_critic=False):
+                    residual_rank=None, candidate_dim=None, critic_depth=1, has_bimodal_critic=False, turn_context=False):
     return json.dumps(_metadata(architecture, token_dim, visible_dim, split_policy, residual_rank,
-                                candidate_dim, critic_depth, has_bimodal_critic),
+                                candidate_dim, critic_depth, has_bimodal_critic, turn_context),
                       sort_keys=True, separators=(",", ":")).encode("utf-8")
 
 
@@ -434,6 +460,7 @@ class DeepModel(RoomInputEncoder):
     card_fields: MappingProxyType
     params: MappingProxyType
     architecture: str = ARCHITECTURE
+    turn_context: bool = False
 
     @property
     def visible_dim(self):
@@ -538,7 +565,7 @@ class DeepModel(RoomInputEncoder):
     def _layout(self):
         return dict(token_dim=self.token_dim, visible_dim=self.visible_dim, split_policy=self.split_policy,
                     residual_rank=self.residual_rank, candidate_dim=self.candidate_dim, critic_depth=self.critic_depth,
-                    has_aux=self.has_aux, has_bimodal_critic=self.has_bimodal_critic)
+                    has_aux=self.has_aux, has_bimodal_critic=self.has_bimodal_critic, turn_context=self.turn_context)
 
     def with_params(self, params):
         return _model(params, architecture=self.architecture, **self._layout())
@@ -546,10 +573,10 @@ class DeepModel(RoomInputEncoder):
 
 def _model(params, *, architecture=ARCHITECTURE, token_dim=None, visible_dim=None,
            split_policy=False, residual_rank=None, candidate_dim=None, critic_depth=1, has_aux=None,
-           has_bimodal_critic: bool = False):
+           has_bimodal_critic: bool = False, turn_context: bool = False):
     hidden, depth, token, _ = _config(architecture, token_dim)
     shapes = _shapes(architecture, token, visible_dim, split_policy, residual_rank, candidate_dim,
-                     critic_depth, has_aux, has_bimodal_critic)
+                     critic_depth, has_aux, has_bimodal_critic, turn_context)
     if not isinstance(params, Mapping) or params.keys() != shapes.keys():
         raise ValueError("unexpected deep parameter keys")
     frozen = {}
@@ -561,7 +588,7 @@ def _model(params, *, architecture=ARCHITECTURE, token_dim=None, visible_dim=Non
         weight.setflags(write=False)
         frozen[name] = weight
     return DeepModel(hidden, depth, token, v3.FEATURE_SCHEMA,
-                     v3.DEFAULT_CARD_FIELDS, MappingProxyType(frozen), architecture)
+                     v3.DEFAULT_CARD_FIELDS, MappingProxyType(frozen), architecture, turn_context)
 
 
 def add_aux_heads(parent, adam_state=None):
@@ -610,6 +637,36 @@ def add_bimodal_critic_heads(parent, adam_state=None):
         for moment in ("first", "second"):
             moments[f"adam_{moment}_{name}"] = np.zeros(array.shape, dtype="<f4")
     return model, moments
+
+
+def add_turn_context(parent, adam_state=None, *, seed=0):
+    """Add a zero-output turn adapter and, when supplied, migrate its Adam state."""
+    _validate_model(parent)
+    if parent.architecture not in ROOM_ARCHITECTURES or not parent.split_policy or parent.turn_context:
+        raise ValueError("turn context requires a two-branch split-policy Room model")
+    layout = parent._layout()
+    if adam_state is not None:
+        _validate_adam_state(adam_state, **layout)
+    layout["turn_context"] = True
+    params = dict(parent.params)
+    rng = np.random.default_rng(seed)
+    for name in _CONTEXT256_SHAPES:
+        weight = parent.params[name]
+        expanded = _expand_weight(weight, (3, *weight.shape[1:]))
+        if name in ("ctx_down", "ctx_side", "ctx_self", "ctx_peer"):
+            expanded[2] = rng.standard_normal(weight.shape[1:]) / math.sqrt(weight.shape[1])
+        params[name] = expanded
+    model = _model(params, architecture=parent.architecture, **layout)
+    if adam_state is None:
+        return model
+    state = dict(adam_state)
+    for name in _CONTEXT256_SHAPES:
+        for moment in ("first", "second"):
+            key = f"adam_{moment}_{name}"
+            state[key] = _expand_weight(adam_state[key], params[name].shape)
+    state["adam_branch_times"] = np.array([*adam_state["adam_branch_times"], 0], dtype="<i8")
+    _validate_adam_state(state, **layout)
+    return model, state
 
 
 def _strongest_channels(count, *connections):
@@ -699,7 +756,8 @@ def factor_room_policy(parent):
         params[f"residual_{index}_right"] = np.ascontiguousarray(scale[:, None] * right[:ROOM_RESIDUAL_RANK])
     return _model(params, architecture=ROOM_ARCHITECTURE, token_dim=parent.token_dim,
                   visible_dim=parent.visible_dim, split_policy=True, residual_rank=ROOM_RESIDUAL_RANK,
-                  has_aux=parent.has_aux, has_bimodal_critic=parent.has_bimodal_critic)
+                  has_aux=parent.has_aux, has_bimodal_critic=parent.has_bimodal_critic,
+                  turn_context=parent.turn_context)
 
 
 def compact_room_candidates(parent):
@@ -715,7 +773,8 @@ def compact_room_candidates(parent):
                   candidate_up=np.ascontiguousarray(scale[:, None] * right[:width]))
     return _model(params, architecture=ROOM_ARCHITECTURE, token_dim=parent.token_dim,
                   visible_dim=parent.visible_dim, split_policy=True, residual_rank=parent.residual_rank,
-                  candidate_dim=width, has_aux=parent.has_aux, has_bimodal_critic=parent.has_bimodal_critic)
+                  candidate_dim=width, has_aux=parent.has_aux, has_bimodal_critic=parent.has_bimodal_critic,
+                  turn_context=parent.turn_context)
 
 
 def _expand_weight(array, shape):
@@ -735,7 +794,8 @@ def widen_room_bottlenecks(parent, adam_state=None, *, seed=0):
 
     width = ROOM_QUARTER_WIDTH
     layout = dict(token_dim=parent.token_dim, visible_dim=width, split_policy=True,
-                  residual_rank=width, candidate_dim=width, has_aux=parent.has_aux, has_bimodal_critic=parent.has_bimodal_critic)
+                  residual_rank=width, candidate_dim=width, has_aux=parent.has_aux, has_bimodal_critic=parent.has_bimodal_critic,
+                  turn_context=parent.turn_context)
     shapes = _shapes(ROOM_ARCHITECTURE, **layout)
 
     params = {name: _expand_weight(array, shapes[name]) for name, array in parent.params.items()}
@@ -770,7 +830,8 @@ def widen_room_cards_and_critic(parent, adam_state=None, *, seed=0):
 
     old_token = parent.token_dim
     layout = dict(token_dim=width, visible_dim=width, split_policy=True, residual_rank=width, candidate_dim=width,
-                  has_aux=parent.has_aux, has_bimodal_critic=parent.has_bimodal_critic)
+                  has_aux=parent.has_aux, has_bimodal_critic=parent.has_bimodal_critic,
+                  turn_context=parent.turn_context)
     shapes = _shapes(ROOM_ARCHITECTURE, **layout)
     first_pool = v3.FEATURE_DIM
     new_pool_end = first_pool + v3.POOL_COUNT * width
@@ -814,7 +875,8 @@ def deepen_room_critic(parent, adam_state=None):
         raise ValueError("expected quarter-width Room256 with one 64-wide critic layer")
 
     layout = dict(token_dim=width, visible_dim=width, split_policy=True, residual_rank=width, candidate_dim=width,
-                  has_aux=parent.has_aux, has_bimodal_critic=parent.has_bimodal_critic)
+                  has_aux=parent.has_aux, has_bimodal_critic=parent.has_bimodal_critic,
+                  turn_context=parent.turn_context)
     params = dict(parent.params, critic_residual_w=np.zeros((width, width)), critic_residual_b=np.zeros(width))
     model = _model(params, architecture=ROOM_ARCHITECTURE, **layout, critic_depth=2)
     if adam_state is None:
@@ -847,7 +909,8 @@ def _widen_room(parent, adam_state, seed, source, destination):
             (parent.token_dim, parent.visible_dim, parent.residual_rank, parent.candidate_dim) != (_WIDE_TOKEN.get(source, ROOM_QUARTER_WIDTH),) * 4):
         raise ValueError("Expected the preceding fully factored Room checkpoint")
     layout = dict(token_dim=width, visible_dim=width, split_policy=True,
-                  residual_rank=width, candidate_dim=width, critic_depth=2, has_aux=parent.has_aux, has_bimodal_critic=parent.has_bimodal_critic)
+                  residual_rank=width, candidate_dim=width, critic_depth=2, has_aux=parent.has_aux, has_bimodal_critic=parent.has_bimodal_critic,
+                  turn_context=parent.turn_context)
     shapes = _shapes(destination, **layout)
     start = v3.FEATURE_DIM
     end = start + v3.POOL_COUNT * layout["token_dim"]
@@ -1256,9 +1319,10 @@ def _forward(params, phase, pack, *, architecture=ARCHITECTURE, decision_sizes=N
         action_hidden = hidden
     if architecture in CONTEXT_ARCHITECTURES:
         context = None
-        if phase in _CONTEXT_BRANCH:
+        branch = _context_branch_map(params).get(phase)
+        if branch is not None:
             forward = _context_forward if architecture == CONTEXT_ARCHITECTURE else _context256_forward
-            hidden, context = forward(params, _CONTEXT_BRANCH[phase], hidden, side, groups)
+            hidden, context = forward(params, branch, hidden, side, groups)
     if split_policy:
         cache += ((groups if shared_state else None, critic, action_hidden,
                    projection if candidate_up is not None else None),)
@@ -1358,7 +1422,7 @@ def parameter_sha(model) -> str:
     _validate_model(model)
     metadata = _metadata_bytes(model.architecture, model.token_dim, model.visible_dim,
                                model.split_policy, model.residual_rank, model.candidate_dim, model.critic_depth,
-                               model.has_bimodal_critic)
+                               model.has_bimodal_critic, model.turn_context)
     digest = hashlib.sha256(metadata)
     for name in sorted(model.params):
         digest.update(b"\0" + name.encode("ascii") + b"\0")
@@ -1392,15 +1456,16 @@ _ROOM_ADAM_OBSERVATIONS = tuple(sorted(_OBS_SHAPES))
 
 
 def _room_adam_layout(token_dim=None, visible_dim=None, split_policy=False, residual_rank=None,
-                      candidate_dim=None, critic_depth=1, has_aux=None, has_bimodal_critic=False):
+                      candidate_dim=None, critic_depth=1, has_aux=None, has_bimodal_critic=False,
+                      turn_context=False):
     architecture = _ROOM_BY_TOKEN.get(token_dim, ROOM_ARCHITECTURE)
     shapes = _shapes(architecture, token_dim, visible_dim, split_policy, residual_rank, candidate_dim,
-                     critic_depth, has_aux, has_bimodal_critic)
+                     critic_depth, has_aux, has_bimodal_critic, turn_context)
     return {
         "adam_version": ((), "|u1"),
         "adam_iteration": ((), "<i8"),
         "adam_head_times": ((len(v3.KINDS),), "<i8"),
-        "adam_branch_times": ((2,), "<i8"),
+        "adam_branch_times": ((3 if turn_context else 2,), "<i8"),
         "adam_obs_times": ((len(_ROOM_ADAM_OBSERVATIONS),), "<i8"),
         **{f"adam_{moment}_{name}": (shape, "<f4")
            for moment in ("first", "second") for name, shape in shapes.items()},
@@ -1423,9 +1488,10 @@ def _adam_clocks(iteration, head_times, branch_times, obs_times):
 
 
 def _validate_adam_state(state, token_dim=None, visible_dim=None, split_policy=False, residual_rank=None,
-                         candidate_dim=None, critic_depth=1, has_aux=None, has_bimodal_critic=False):
+                         candidate_dim=None, critic_depth=1, has_aux=None, has_bimodal_critic=False,
+                         turn_context=False):
     layout = _room_adam_layout(token_dim, visible_dim, split_policy, residual_rank, candidate_dim, critic_depth,
-                              has_aux, has_bimodal_critic)
+                              has_aux, has_bimodal_critic, turn_context)
     if not isinstance(state, Mapping) or state.keys() != layout.keys():
         raise ValueError("unexpected Room256 Adam keys")
     for name, (shape, dtype) in layout.items():
@@ -1555,19 +1621,22 @@ def _inspect_stream(source, *, build, with_adam):
     """Preflight all headers, then load arrays or stream their canonical hash."""
     source.seek(0, 2)
     length = source.tell()
-    if not 22 <= length <= max(layout[3] for layout in _CONFIGS.values()):
+    maximum = max(_max_checkpoint_bytes(arch, turn_context=arch in ROOM_ARCHITECTURES)
+                  for arch in DEEP_ARCHITECTURES)
+    if not 22 <= length <= maximum:
         raise ValueError("checkpoint exceeds bounded request size or is truncated")
-    contracts = {(arch, False, None, None, None, 1, False, False): _shapes(arch)
+    contracts = {(arch, False, None, None, None, 1, False, False, False): _shapes(arch)
                  for arch in DEEP_ARCHITECTURES if arch not in ROOM_ARCHITECTURES}
     room_adam = {}
 
     def room_contract(arch, token, visible, split=False, rank=None, candidate=None, depth=1):
         for has_aux in (False, True):
             for has_bimodal in (False, True):
-                key = (arch, split, rank, candidate, token, depth, has_aux, has_bimodal)
-                layout = (token, visible, split, rank, candidate, depth, has_aux, has_bimodal)
-                contracts[key] = _shapes(arch, *layout)
-                room_adam[key] = _room_adam_layout(*layout)
+                for turn_context in ((False, True) if split else (False,)):
+                    key = (arch, split, rank, candidate, token, depth, has_aux, has_bimodal, turn_context)
+                    layout = (token, visible, split, rank, candidate, depth, has_aux, has_bimodal, turn_context)
+                    contracts[key] = _shapes(arch, *layout)
+                    room_adam[key] = _room_adam_layout(*layout)
 
     room_contract(ROOM_ARCHITECTURE, _CONFIGS[ROOM_ARCHITECTURE][2], None)
     room_contract(ROOM_ARCHITECTURE, ROOM_COMPACT_TOKEN_DIM, None)
@@ -1614,9 +1683,8 @@ def _inspect_stream(source, *, build, with_adam):
         # larger physical bounds until metadata identifies the architecture.
         shapes = {name: max((contracts[key][name] for key in candidates), key=math.prod)
                   for name in contracts[candidates[0]]}
-        limit = max(_config(key[0])[3] for key in candidates)
-        if length > limit or min(info.header_offset for info in members) != 0:
-            raise ValueError("checkpoint architecture size or prefix mismatch")
+        if min(info.header_offset for info in members) != 0:
+            raise ValueError("checkpoint prefix mismatch")
         total = 0
         for info in members:
             name = info.filename[:-4]
@@ -1633,8 +1701,8 @@ def _inspect_stream(source, *, build, with_adam):
                     or info.compress_type not in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED)):
                 raise ValueError("unsafe NPZ member")
             total += info.file_size
-        if total > limit:
-            raise ValueError("decompressed checkpoint exceeds architecture limit")
+        if total > maximum:
+            raise ValueError("decompressed checkpoint exceeds maximum size")
         metadata = _read_npy(archive, archive.getinfo("metadata.npy")).tobytes()
         actual = json.loads(metadata.decode("utf-8"), object_pairs_hook=v3._unique_keys)
         if not isinstance(actual, dict):
@@ -1645,32 +1713,38 @@ def _inspect_stream(source, *, build, with_adam):
         candidate_dim = actual.get("candidate_hidden_dim")
         token_dim = actual.get("token_dim")
         critic_depth = actual.get("critic_depth", 1)
+        turn_context = actual.get("turn_context", False)
+        if type(turn_context) is not bool:
+            raise ValueError("invalid turn context metadata")
         # The complete parameter key set already identifies auxiliary layouts.
         # Keep canonical metadata and legacy parameter hashes byte-identical.
         has_aux = "aux_w" in member_keys
         has_bimodal = "fail_w" in member_keys
         key = (architecture, split_policy, residual_rank, candidate_dim,
-               token_dim if architecture in ROOM_ARCHITECTURES else None, critic_depth, has_aux, has_bimodal)
+               token_dim if architecture in ROOM_ARCHITECTURES else None, critic_depth, has_aux, has_bimodal,
+               turn_context)
         if key not in candidates:
             raise ValueError("deep checkpoint metadata mismatch")
         visible_dim = actual.get("visible_hidden_dim")
         canonical = _metadata_bytes(architecture, token_dim, visible_dim, split_policy, residual_rank, candidate_dim,
-                                    critic_depth, has_bimodal)
+                                    critic_depth, has_bimodal, turn_context)
         if json.dumps(actual, sort_keys=True, separators=(",", ":"), allow_nan=False).encode() != canonical:
             raise ValueError("deep checkpoint metadata mismatch")
         shapes = _shapes(architecture, token_dim, visible_dim, split_policy, residual_rank, candidate_dim,
-                         critic_depth, has_aux, has_bimodal)
-        limit = _config(architecture)[3]
+                         critic_depth, has_aux, has_bimodal, turn_context)
+        limit = _max_checkpoint_bytes(architecture, turn_context=turn_context, shapes=shapes)
         if length > limit or total > limit:
             raise ValueError("checkpoint exceeds metadata-selected architecture limit")
         # Validate every header before allocating either weights or moments.
         layout = {name: (shape, "<f8") for name, shape in shapes.items()}
         if has_adam:
             adam_layout = _room_adam_layout(token_dim, visible_dim, split_policy, residual_rank, candidate_dim,
-                                            critic_depth, has_aux, has_bimodal)
+                                            critic_depth, has_aux, has_bimodal, turn_context)
             layout.update(adam_layout)
         for name, (shape, dtype) in layout.items():
             info = archive.getinfo(name + ".npy")
+            if info.file_size > min(limit, math.prod(shape) * np.dtype(dtype).itemsize + _HEADER_LIMIT):
+                raise ValueError("NPZ member exceeds metadata-selected bounds")
             with archive.open(info) as member:
                 _npy_header(member, info, shape, dtype)
         adam_state = None
@@ -1681,7 +1755,7 @@ def _inspect_stream(source, *, build, with_adam):
                     for name, (shape, dtype) in adam_layout.items()
                 }
                 _validate_adam_state(adam_state, token_dim, visible_dim, split_policy, residual_rank, candidate_dim,
-                                     critic_depth, has_aux, has_bimodal)
+                                     critic_depth, has_aux, has_bimodal, turn_context)
             else:
                 # Weights-only readers check the extension structure and
                 # version without decoding optimizer arrays.
@@ -1693,7 +1767,7 @@ def _inspect_stream(source, *, build, with_adam):
             model = _model(params, architecture=architecture, token_dim=token_dim,
                            visible_dim=visible_dim, split_policy=split_policy, residual_rank=residual_rank,
                            candidate_dim=candidate_dim, critic_depth=critic_depth, has_aux=has_aux,
-                           has_bimodal_critic=has_bimodal)
+                           has_bimodal_critic=has_bimodal, turn_context=turn_context)
             return (model, adam_state) if with_adam else model
         digest = hashlib.sha256(canonical)
         for name in sorted(shapes):
@@ -1932,14 +2006,15 @@ def save_model(model, path, *, adam_state=None) -> str:
             temporary = Path(output.name)
             metadata = _metadata_bytes(model.architecture, model.token_dim, model.visible_dim,
                                        model.split_policy, model.residual_rank, model.candidate_dim, model.critic_depth,
-                                       model.has_bimodal_critic)
+                                       model.has_bimodal_critic, model.turn_context)
             np.savez(output, metadata=np.frombuffer(metadata, dtype=np.uint8),
                      **model.params, **(adam_state if adam_state is not None else {}))
             output.flush()
             os.fsync(output.fileno())
         sealed_info = temporary.stat()
         sealed = _file_identity(sealed_info)
-        if sealed[2] > _config(model.architecture)[3]:
+        shapes = {name: weight.shape for name, weight in model.params.items()}
+        if sealed[2] > _max_checkpoint_bytes(model.architecture, turn_context=model.turn_context, shapes=shapes):
             raise ValueError("checkpoint exceeds byte limit")
         with temporary.open("rb", buffering=0) as source:
             opened = os.fstat(source.fileno())

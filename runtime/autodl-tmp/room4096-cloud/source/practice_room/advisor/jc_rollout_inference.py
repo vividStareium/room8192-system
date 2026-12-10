@@ -752,23 +752,46 @@ class _CachedItemEpisode:
         return len(self.cpu_rows) * deep._ITEM_DIM * self.dtype.itemsize
 
 
+def _rollout_context_bytes(options, decisions, hidden, context, state_bytes, compute_bytes):
+    """Bound additional storage with one branch's temporaries live at a time."""
+    # All branch routing views share a single int64 upload. A mixed-phase
+    # option can have both an option gather index and a local decision index.
+    routing = 2 * options * 8 + decisions * state_bytes
+    gather_down = options * (hidden + context) * (state_bytes + compute_bytes)
+    side_projection = options * (
+        2 * context * state_bytes + (deep.CONTEXT_DIM + context) * compute_bytes
+        + deep.CONTEXT_DIM * state_bytes)
+    # The reduction can hold totals and their quotient. Peer projection,
+    # broadcast gather and self projection can hold two option-width buffers.
+    peer_and_self = context * (
+        (2 * options + 2 * decisions) * state_bytes
+        + (2 * decisions + 2 * options) * compute_bytes)
+    up = options * (hidden + context) * (state_bytes + compute_bytes)
+    return routing + max(gather_down, side_projection, peer_and_self, up)
+
+
+def _rollout_working_set(engine, options, decisions):
+    state_bytes = np.dtype(engine.numpy_dtype).itemsize
+    working = cuda_budget.CudaMemoryBudget.estimate_working_set(
+        engine._width, options, decisions, state_bytes, 16)
+    if getattr(engine, "context_branch_count", 0) == 3:
+        compute_bytes = 2 if engine.config.dtype in ("bfloat16", "float16") else state_bytes
+        working += _rollout_context_bytes(options, min(options, decisions), engine.hidden_size,
+                                          engine.context_width, state_bytes, compute_bytes)
+    return working
+
+
 def _item_slab_rows(engine, byte_limit, row_bytes):
     budget = engine._budget
     if budget is not None:
         memory = budget.snapshot()
-        working = budget.estimate_working_set(
-            engine._width, engine.max_batch_options, engine.config.max_batch_decisions,
-            np.dtype(engine.numpy_dtype).itemsize, 16,
-        )
+        working = _rollout_working_set(engine, engine.max_batch_options, engine.config.max_batch_decisions)
         headroom = budget.headroom(budget.target, memory) - working
         byte_limit = min(byte_limit, max(0, headroom))
         if byte_limit >= row_bytes:
             budget.require_capacity(byte_limit + working)
-            budget.admit_option_budget(
-                engine.max_batch_options, engine.max_batch_options, hidden_size=engine._width,
-                decision_rows=engine.config.max_batch_decisions, dtype_bytes=np.dtype(engine.numpy_dtype).itemsize,
-                extra_bytes=byte_limit,
-            )
+            budget.admit_estimated_options(engine.max_batch_options, engine.max_batch_options,
+                                           lambda _: working, byte_limit)
     return byte_limit // row_bytes
 
 
@@ -1149,6 +1172,10 @@ class BatchedTorchEngine:
         self.blend_alpha = config.blend_alpha if getattr(model, "has_bimodal_critic", False) else 0.0
         self.popart_state = config.popart_state
         self.shared_phases = frozenset(deep._shared_phases(model.params)) if self.is_deep else frozenset()
+        self.context_branches = deep._context_branch_map(model.params) if self.has_context else {}
+        context = model.params.get("ctx_up")
+        self.context_branch_count = len(context) if context is not None else 0
+        self.context_width = int(context.shape[1]) if context is not None else 0
         self.has_ctx_self = "ctx_self" in model.params
         self.has_critic_residual = "critic_residual_w" in model.params
         self.max_batch_options = config.max_batch_options
@@ -1170,14 +1197,23 @@ class BatchedTorchEngine:
             self._item_width = sum(model.params[name].shape[1] for name in
                                    ("obs_item_w", "critic_item_w") if name in model.params)
             self._budget.require_capacity(resident_bytes)
-            self.max_batch_options = self._budget.admit_option_budget(
-                config.max_batch_options, 1, hidden_size=self._width,
-                decision_rows=config.max_batch_decisions, dtype_bytes=s_bytes, extra_bytes=resident_bytes)
+            def estimate(options):
+                return _rollout_working_set(self, options, min(options, config.max_batch_decisions))
+
+            self.max_batch_options = self._budget.admit_estimated_options(
+                config.max_batch_options, 1, estimate, resident_bytes)
             memory = self._budget.snapshot()
-            target_options = ((self._budget.headroom(self._budget.target, memory) - resident_bytes)
-                              // (self._width * s_bytes * 16)) - config.max_batch_decisions
-            if target_options > 0:
-                self.max_batch_options = min(self.max_batch_options, target_options)
+            target = self._budget.headroom(self._budget.target, memory) - resident_bytes
+            # Keep the full configured decision allowance when sizing to target.
+            low, high = 0, self.max_batch_options
+            while low < high:
+                mid = (low + high + 1) // 2
+                if _rollout_working_set(self, mid, config.max_batch_decisions) <= target:
+                    low = mid
+                else:
+                    high = mid - 1
+            if low:
+                self.max_batch_options = low
 
         with self.torch.inference_mode(), self._cuda_limits():
             self.params = {
@@ -1256,6 +1292,43 @@ class BatchedTorchEngine:
             totals.index_add_(0, indices, rows)
         return totals / sizes[:, None]
 
+    def _apply_context(self, opt_hidden, indices, ctx_batch, gemm):
+        branch, count, full_batch, side_np, sizes_np = ctx_batch
+        params = self.params
+        option_indices = indices.get(f"context_opt_{branch}")
+        decision_indices = indices[f"context_dec_{branch}"]
+        rows = opt_hidden if full_batch else opt_hidden.index_select(0, option_indices)
+        a = gemm(rows, params["ctx_down"][branch] if self.has_ctx_self else params["ctx_down"])
+        del rows
+        if side_np is not None:
+            side = self._to_f(side_np)
+            a.add_(gemm(side, params["ctx_side"][branch] if self.has_ctx_self else params["ctx_side"]))
+            del side
+        if self.has_ctx_self:
+            a.add_(params["ctx_b1"][branch])
+        a.tanh_()
+        sizes = self._to_f(sizes_np)
+        mean_a = self._decision_mean(a, decision_indices, sizes, count)
+        del sizes
+        peer_w = params["ctx_peer"][branch] if self.has_ctx_self else params["ctx_peer"]
+        peer_projection = gemm(mean_a, peer_w)
+        del mean_a
+        peers = peer_projection.index_select(0, decision_indices)
+        del peer_projection
+        f = gemm(a, params["ctx_self"][branch]) if self.has_ctx_self else a
+        del a
+        f.add_(peers)
+        del peers
+        if self.has_ctx_self:
+            f.add_(params["ctx_b2"][branch])
+        f.tanh_()
+        delta = gemm(f, params["ctx_up"][branch])
+        del f
+        if full_batch:
+            opt_hidden.add_(delta)
+        else:
+            opt_hidden.index_add_(0, option_indices, delta)
+
     def infer_batch(self, requests: list[_InferRequest]) -> tuple[list[tuple[np.ndarray, float]], float, float]:
         """Run one fused Torch forward pass across mixed-career, variable-candidate requests.
 
@@ -1281,10 +1354,9 @@ class BatchedTorchEngine:
                 raise _RolloutContractError("rollout batch exceeds the admitted option budget")
             item_rows = sum(len(r.visible_items) for r in requests if r.visible_items is not None)
             item_bytes = item_rows * (deep._ITEM_DIM + 4 * self._item_width) * np.dtype(self.numpy_dtype).itemsize
-            self._budget.admit_option_budget(
-                max(total_opts, total_cards), max(total_opts, total_cards),
-                hidden_size=self._width, decision_rows=batch_size,
-                dtype_bytes=np.dtype(self.numpy_dtype).itemsize, extra_bytes=item_bytes)
+            rows = max(total_opts, total_cards)
+            self._budget.admit_estimated_options(
+                rows, rows, lambda options: _rollout_working_set(self, options, batch_size), item_bytes)
 
         dense_shapes = _dense_shapes(total_opts, total_cards)
         # One contiguous host buffer serves both the finite check and the upload.
@@ -1397,13 +1469,13 @@ class BatchedTorchEngine:
                 _require_finite(r.visible_global, "visible_state globals")
                 _require_finite(r.visible_items, "visible_state items")
 
-        # Context adapter inputs per branch (0: event, 1: shop_mid/shop_final)
+        # Context adapter inputs grouped by branch without changing the wire contract.
         ctx_batches = []
         for r in requests:
-            if not self.has_context or r.phase not in _CONTEXT_BRANCH:
+            if r.phase not in self.context_branches:
                 _require_finite(r.side, "decision_features")
         if self.has_context:
-            for branch in (0, 1):
+            for branch in range(self.context_branch_count):
                 b_opt_idx = []
                 b_sides = []
                 b_local_dec = []
@@ -1411,7 +1483,7 @@ class BatchedTorchEngine:
                 opt_cursor = 0
                 local_d = 0
                 for r in requests:
-                    if _CONTEXT_BRANCH.get(r.phase) == branch:
+                    if self.context_branches.get(r.phase) == branch:
                         b_opt_idx.append(np.arange(opt_cursor, opt_cursor + r.n_opts, dtype=np.int64))
                         b_sides.append(r.side)
                         b_local_dec.append(np.full(r.n_opts, local_d, dtype=np.int64))
@@ -1423,7 +1495,13 @@ class BatchedTorchEngine:
                     if not full_batch:
                         index_arrays[f"context_opt_{branch}"] = np.concatenate(b_opt_idx)
                     index_arrays[f"context_dec_{branch}"] = np.concatenate(b_local_dec)
-                    ctx_batches.append((branch, local_d, full_batch, self._pack_finite(b_sides, "decision_features"),
+                    side = None
+                    if any(block is not None for block in b_sides):
+                        side = self._pack_finite([
+                            np.zeros((size, deep.CONTEXT_DIM), dtype=self.numpy_dtype) if block is None else block
+                            for block, size in zip(b_sides, b_sizes, strict=True)
+                        ], "decision_features")
+                    ctx_batches.append((branch, local_d, full_batch, side,
                                         np.array(b_sizes, dtype=self.numpy_dtype)))
 
         same_phase = bool(np.all(phases_np == phases_np[0]))
@@ -1567,40 +1645,13 @@ class BatchedTorchEngine:
                     action_proj = gemm(action_proj, self.candidate_up)
                 opt_hidden.index_copy_(0, shared_opt_t, torch.tanh(action_proj + params["trunk_b"] + correction))
 
-            # 7. Decision context adapter (event / shop_mid / shop_final)
-            if ctx_batches:
-                cloned = False
-                for branch, b_count, full_batch, b_side_np, b_sizes_np in ctx_batches:
-                    b_opt_t = indices.get(f"context_opt_{branch}")
-                    h_b = opt_hidden if full_batch else opt_hidden.index_select(0, b_opt_t)
-                    side_b = self._to_f(b_side_np)
-                    b_local_t = indices[f"context_dec_{branch}"]
-                    b_sizes_t = self._to_f(b_sizes_np)
-                    if self.has_ctx_self:
-                        a = torch.tanh(
-                            gemm(h_b, params["ctx_down"][branch])
-                            + gemm(side_b, params["ctx_side"][branch])
-                            + params["ctx_b1"][branch]
-                        )
-                        mean_a = self._decision_mean(a, b_local_t, b_sizes_t, b_count)
-                        peers_b = gemm(mean_a, params["ctx_peer"][branch]).index_select(0, b_local_t)
-                        f = torch.tanh(
-                            gemm(a, params["ctx_self"][branch]) + peers_b + params["ctx_b2"][branch]
-                        )
-                        delta_b = gemm(f, params["ctx_up"][branch])
-                    else:
-                        a = torch.tanh(gemm(h_b, params["ctx_down"]) + gemm(side_b, params["ctx_side"]))
-                        mean_a = self._decision_mean(a, b_local_t, b_sizes_t, b_count)
-                        peers_b = gemm(mean_a, params["ctx_peer"]).index_select(0, b_local_t)
-                        f = torch.tanh(a + peers_b)
-                        delta_b = gemm(f, params["ctx_up"][branch])
-                    if full_batch:
-                        opt_hidden = opt_hidden + delta_b
-                    else:
-                        if not cloned:
-                            opt_hidden = opt_hidden.clone()
-                            cloned = True
-                        opt_hidden.index_add_(0, b_opt_t, delta_b)
+            # 7. Option hidden is private to this batch. Apply each disjoint
+            # branch in place, with no gather or projection surviving into the next.
+            del hidden, first_hidden, trunk_projection, projection
+            if any_shared:
+                del correction, action_proj
+            for ctx_batch in ctx_batches:
+                self._apply_context(opt_hidden, indices, ctx_batch, gemm)
 
             # 8. Actor heads + non-split critic readout
             # Elementwise dot products keep the readouts in IEEE FP32 even
@@ -1664,6 +1715,8 @@ class _CpuReferenceEngine:
         architecture = getattr(model, "architecture", "ppo256")
         self.has_context = architecture in deep.CONTEXT_ARCHITECTURES
         self.has_visible = architecture in deep.VISIBLE_ARCHITECTURES
+        self.context_branches = deep._context_branch_map(model.params) if self.has_context else {}
+        self.context_branch_count = len(model.params.get("ctx_up", ()))
 
     def infer_batch(self, requests):
         packing = forward = 0.0

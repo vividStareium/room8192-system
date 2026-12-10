@@ -28,7 +28,6 @@ from . import jc_cuda_budget as cuda_budget
 from .jc_popart import PopArtState
 
 
-_CONTEXT_BRANCH = core._CONTEXT_BRANCH
 _CUDA_POLICY_LOCK = RLock()
 _CUDA_AUDIT_CALLS = {}
 
@@ -890,8 +889,9 @@ def _chunk_predictions(torch, params, chunk, loss_groups, tensor, depth, timing,
         hidden = _forward(torch, params, depth, pack, card_route, card_idx=card_idx, gemm=gemm, trunk=trunk)
     # One side-input transfer per chunk, containing only rows that use it.
     side = None
+    context_branches = deep._context_branch_map(params)
     if "ctx_up" in params:
-        specialized = [step for phase, _, group in chunk if phase in _CONTEXT_BRANCH
+        specialized = [step for phase, _, group in chunk if phase in context_branches
                        for step in group]
         if specialized:
             if fixed is None:
@@ -941,9 +941,9 @@ def _chunk_predictions(torch, params, chunk, loss_groups, tensor, depth, timing,
                 value_state = _critic_mlp(critic_input, critic_residual, critic_bias, torch=torch, gemm=gemm)
             else:
                 value_state = compiler.critic(critic_input, critic_residual, critic_bias)
-        if side is not None and phase in _CONTEXT_BRANCH:
+        if side is not None and phase in context_branches:
             side_rows = _padded_candidates(torch, side[side_offset:side_offset + rows], widths, width)
-            states = _context_hidden(torch, params, states, side_rows, _CONTEXT_BRANCH[phase],
+            states = _context_hidden(torch, params, states, side_rows, context_branches[phase],
                                      len(group), width, mask=mask, sizes=sizes, gemm=gemm)
             side_offset += rows
         yield phase, width, group, states, ids, mask, sizes, value_state, widths
@@ -1050,6 +1050,9 @@ def _option_budget(budget, params, steps, depth, option_batch, extra_bytes,
     item_width = sum(params[name].shape[1] for name in ("obs_item_w", "critic_item_w") if name in params)
     shared_phases = deep._shared_phases(params)
     widths = [len(step.prior) for step in steps]
+    context = params.get("ctx_up")
+    turn_context = context is not None and len(context) == 3
+    context_width = int(context.shape[1]) if context is not None else 0
 
     def estimate(options):
         peak = 0
@@ -1063,7 +1066,7 @@ def _option_budget(budget, params, steps, depth, option_batch, extra_bytes,
             peak = max(peak, budget.estimate_row_working_set(
                 trunk_rows=trunk_rows, padded_option_rows=padded_rows, card_rows=card_rows,
                 card_tokens=card_tokens, visible_item_rows=item_rows, hidden=hidden, token=token,
-                item_width=item_width, depth=depth))
+                item_width=item_width, depth=depth, turn_context=turn_context, context_width=context_width))
         return peak
 
     return budget.admit_estimated_options(min(requested, sum(widths)), max(widths), estimate, extra_bytes)
@@ -1834,7 +1837,7 @@ def _adam(torch, params, steps, tensor, *, seed, rate, epochs, batch_size, setti
         first = {name: torch.zeros_like(weight) for name, weight in params.items()}
         second = {name: torch.zeros_like(weight) for name, weight in params.items()}
         times = np.zeros(len(core.KINDS), dtype=np.int64 if persist_adam else int)
-        branch_times = [0, 0]
+        branch_times = [0] * len(params.get("ctx_up", (0, 0)))
         obs_times = {}
         iteration = 0
     else:
@@ -1899,7 +1902,7 @@ def _adam(torch, params, steps, tensor, *, seed, rate, epochs, batch_size, setti
                 adam_start = perf_counter_ns()
             iteration += 1
             times[active] += 1
-            branches = core._context_branches(selection) if "ctx_self" in params else []
+            branches = core._context_branches(selection, params) if "ctx_self" in params else []
             for branch in branches:
                 branch_times[branch] += 1
             observations = core._observation_params(selection) if "obs_up" in params else ()
@@ -2290,13 +2293,13 @@ def update(model, episodes, *, device, gamma=1.0, gae_lambda=0.95, clip=0.2,
     if "ctx_self" in output and resolved.dtype == "float32":
         # Adam skips unsupported rows. Carry their original CPU64 bytes across
         # the device conversion, including the two bias tensors.
-        unused = set(range(2)).difference(core._context_branches(steps))
+        unused = set(range(len(output["ctx_up"]))).difference(core._context_branches(steps, output))
         for name, weight in output.items():
             if name.startswith("ctx_"):
                 for branch in unused:
                     weight[branch] = model.params[name][branch]
     elif "ctx_up" in output and resolved.dtype == "float32":
-        used = {_CONTEXT_BRANCH[s.phase] for s in steps if s.phase in _CONTEXT_BRANCH}
+        used = core._context_branches(steps, output)
         for branch in range(len(output["ctx_up"])):
             if branch not in used:
                 output["ctx_up"][branch] = model.params["ctx_up"][branch]

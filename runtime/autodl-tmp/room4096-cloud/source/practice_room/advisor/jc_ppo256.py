@@ -47,9 +47,12 @@ _rollout_blend_alpha = ContextVar("rollout_blend_alpha", default=None)
 _rollout_popart_state = ContextVar("rollout_popart_state", default=None)
 
 
-def _context_branches(steps):
+def _context_branches(steps, params=None):
     """Adapter rows supported by this minibatch, including forced critic decisions."""
-    return sorted({_CONTEXT_BRANCH[s.phase] for s in steps if s.phase in _CONTEXT_BRANCH})
+    from . import jc_ppo_deep as deep
+
+    branches = deep._context_branch_map(params)
+    return sorted({branches[s.phase] for s in steps if s.phase in branches})
 
 
 def _observation_params(steps):
@@ -1430,7 +1433,7 @@ def _adam(model, steps, rng, rate, epochs, batch_size, settings, stability, *,
         first = {name: np.zeros_like(weight) for name, weight in model.params.items()}
         second = {name: np.zeros_like(weight) for name, weight in model.params.items()}
         head_times = np.zeros(len(KINDS), dtype="<i8" if persist_adam else int)
-        branch_times = [0, 0]
+        branch_times = [0] * len(model.params.get("ctx_up", (0, 0)))
         obs_times = {}
         iteration = 0
     else:
@@ -1472,7 +1475,7 @@ def _adam(model, steps, rng, rate, epochs, batch_size, settings, stability, *,
             params = {name: weight.copy() for name, weight in model.params.items()}
             iteration += 1
             head_times[active] += 1
-            branches = _context_branches(selection) if "ctx_self" in params else []
+            branches = _context_branches(selection, params) if "ctx_self" in params else []
             for branch in branches:
                 branch_times[branch] += 1
             observations = _observation_params(selection) if "obs_up" in params else ()

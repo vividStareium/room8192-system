@@ -346,7 +346,8 @@ def decision_context_contract(architecture, token_dim=None, *, model=None):
         contract.update(adapter_hidden_size=shapes['ctx_b1'][1], adapter_layers=2,
                         adapter_parameter_count=sum(math.prod(shape) for name, shape in shapes.items()
                                                     if name.startswith('ctx_')),
-                        branch_by_head=dict(event=0, shop_mid=1, shop_final=1))
+                        branch_by_head={deep_api().v3.KINDS[phase]: branch for phase, branch in
+                                        deep_api()._context_branch_map(None if model is None else model.params).items()})
     return contract
 
 
@@ -399,7 +400,8 @@ def checked_model(model, architecture):
     if architecture in train.WIDE_CONTEXT_ARCHITECTURES:
         expected = deep_api()._shapes(architecture, model.token_dim, model.visible_dim,
                                       model.split_policy, model.residual_rank, model.candidate_dim, model.critic_depth,
-                                      has_aux=model.has_aux, has_bimodal_critic=model.has_bimodal_critic)
+                                      has_aux=model.has_aux, has_bimodal_critic=model.has_bimodal_critic,
+                                      turn_context=model.turn_context)
         train.require({name: weight.shape for name, weight in model.params.items()} == expected,
                       f'Unexpected {architecture} parameter layout')
     return model
