@@ -331,8 +331,11 @@ def main():
     subparsers = parser.add_subparsers(dest='command', required=True)
     subparsers.add_parser('status')
     subparsers.add_parser('preflight')
-    migrate = subparsers.add_parser('migrate-turn-context')
-    migrate.add_argument('--seed', type=int, default=0)
+    for target in ('turn_context', 'item_gate', 'critic_card_max'):
+        migrate = subparsers.add_parser('migrate-' + target.replace('_', '-'))
+        migrate.set_defaults(migration=target, seed=None)
+        if target == 'turn_context':
+            migrate.add_argument('--seed', type=int, default=0)
     resume = subparsers.add_parser('resume')
     resume.add_argument('--init-rl-state', action='store_true', help='explicitly initialize legacy resident RL state')
     limit = resume.add_mutually_exclusive_group()
@@ -340,11 +343,11 @@ def main():
     limit.add_argument('--continuous', action='store_true')
     args = parser.parse_args()
 
-    if args.command == 'migrate-turn-context':
+    if getattr(args, 'migration', None):
         coordinator = import_coordinator()
         verify_current = install_system_only_checks(coordinator)
-        migrated = coordinator.publish_turn_context_migration(
-            ROOM, seed=args.seed, checkpoint_base=SYSTEM / 'checkpoints', verify_fn=verify_current)
+        migrated = coordinator.publish_migration(
+            ROOM, args.migration, seed=args.seed, checkpoint_base=SYSTEM / 'checkpoints', verify_fn=verify_current)
         print(json.dumps(migrated['migration'], indent=2))
         return 0
 
