@@ -53,7 +53,7 @@ def _training(game):
         return panel
 
     normal = []
-    for action, preview in enumerate(cached_previews(game, cache=False)):
+    for action, preview in enumerate(cached_previews(game, cache=False, _borrow=True)):
         rule = preview.get('laziness')
         if rule is not None:
             normal.append(dict(action=action, status=rule['status'],

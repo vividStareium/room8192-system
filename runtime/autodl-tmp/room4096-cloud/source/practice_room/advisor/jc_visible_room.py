@@ -192,7 +192,7 @@ def _previews(game, visible):
                 for cap, old, gain in zip(caps, game.stats, values)]
 
     normal = []
-    for i, p in enumerate(cached_previews(game, cache=False)):
+    for i, p in enumerate(cached_previews(game, cache=False, _borrow=True)):
         values = p['trainValue']
         normal.append(dict(action=i, gains=gains(values), skill=values[5], hp=p['trainVitalChange'],
                            fail=p['failRate'], pioneer=p['mj_trainPioneerPt'],
@@ -457,7 +457,7 @@ def _project_score(score):
 
 def _shop(game, pending):
     rows = []
-    for item in cached_skill_shop(game):
+    for item in cached_skill_shop(game, _borrow=True):
         row = _fields(item, ('name', 'hint', 'cost', 'prerequisite', 'prerequisite_met', 'learned',
                              'awakening_assumption', 'implied_by', 'source_note'))
         row['enabled'] = bool(not (game.done or pending or game.turn_in_progress or item['learned'])
@@ -671,7 +671,7 @@ def room_items(game, kind, *, room=False, room_draft=None, room_policy=None):
     from .jc_visible_panels import supplemental_panels
 
     visible = not game.pending_events
-    legal = cached_legal_actions(game)
+    legal = cached_legal_actions(game, _borrow=True)
     legacies = [dict(name=parent['name'], factors=[_fields(f, ('kind', 'name', 'stars'))
                     for f in parent['factors']]) for parent in game._runtime_value('LEGACIES', LEGACIES)]
     facility = dict(levels=game.facilities,

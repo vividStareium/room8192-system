@@ -71,21 +71,22 @@ class _DecisionReadCache:
         self.values = {}
         self.hits = self.misses = 0
 
-    def read(self, method_name, args=(), kwargs=()):
+    def read(self, method_name, args=(), kwargs=(), *, borrow=False):
+        """Borrowed snapshots are for audited read-only callers within this scope."""
         guard = _state_guard(self.game)
         if guard != self.guard:
             self.values.clear()
             self.guard = guard
         key = (id(self.game), guard, method_name, args, kwargs)
-        value = self.values.get(key, _MISSING)
-        if value is not _MISSING:
+        snapshot = self.values.get(key, _MISSING)
+        if snapshot is _MISSING:
+            self.misses += 1
+            value = getattr(self.game, method_name)(*args, **dict(kwargs))
+            snapshot = _copy_value(value)
+            self.values[key] = snapshot
+        else:
             self.hits += 1
-            return _copy_value(value)
-        self.misses += 1
-        value = getattr(self.game, method_name)(*args, **dict(kwargs))
-        snapshot = _copy_value(value)
-        self.values[key] = snapshot
-        return _copy_value(snapshot)
+        return snapshot if borrow else _copy_value(snapshot)
 
 
 _DECISION_CACHE: ContextVar[_DecisionReadCache | None] = ContextVar(
@@ -107,25 +108,25 @@ def decision_read_scope(game, *, enabled=None):
         _DECISION_CACHE.reset(token)
 
 
-def cached_previews(game, *, cache=False):
+def cached_previews(game, *, cache=False, _borrow=False):
     scope = _DECISION_CACHE.get()
     if scope is None or scope.game is not game or type(cache) is not bool:
         return game.previews(cache=cache)
-    return scope.read('previews', kwargs=(('cache', cache),))
+    return scope.read('previews', kwargs=(('cache', cache),), borrow=_borrow)
 
 
-def cached_skill_shop(game):
+def cached_skill_shop(game, *, _borrow=False):
     scope = _DECISION_CACHE.get()
     if scope is None or scope.game is not game:
         return game.skill_shop()
-    return scope.read('skill_shop')
+    return scope.read('skill_shop', borrow=_borrow)
 
 
-def cached_legal_actions(game):
+def cached_legal_actions(game, *, _borrow=False):
     scope = _DECISION_CACHE.get()
     if scope is None or scope.game is not game:
         return game.legal_actions()
-    return scope.read('legal_actions')
+    return scope.read('legal_actions', borrow=_borrow)
 
 
 def decision_cache_stats():

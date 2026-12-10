@@ -187,6 +187,15 @@ def _whole_rows(cache, namespace, section, value):
     return _cached_rows(cache, (namespace, 'fact', section, fingerprint), fact_rows, section, value)
 
 
+def _field_rows(cache, namespace, section, key, child):
+    try:
+        fingerprint = _fingerprint(child)
+    except _UnsupportedFingerprint:
+        return fact_rows_at(section, child, (key,), ())
+    return _cached_rows(cache, (namespace, 'field', section, key, fingerprint),
+                        fact_rows_at, section, child, (key,), ())
+
+
 def fact_rows_cached(owner, section, value):
     cache = _cache(owner)
     if cache is None:
@@ -234,7 +243,7 @@ def split_fact_rows(owner, section, value):
             if isinstance(child, (list, tuple)) and child and not _small_numeric_list(child):
                 rows.extend(_sequence_rows(cache, namespace, section, child, (key, None)))
             else:
-                rows.extend(_whole_rows(cache, namespace, section, {key: child}))
+                rows.extend(_field_rows(cache, namespace, section, key, child))
         return rows
     if isinstance(value, (list, tuple)) and value and not _small_numeric_list(value):
         return list(_sequence_rows(cache, namespace, section, value, (None,)))

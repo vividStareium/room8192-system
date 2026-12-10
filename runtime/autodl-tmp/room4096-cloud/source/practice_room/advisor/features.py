@@ -145,7 +145,7 @@ def encode(game):
     if not legal:
         return obs
 
-    previews = cached_previews(game, cache=False) if any(a < 5 for a in legal) else ()
+    previews = cached_previews(game, cache=False, _borrow=True) if any(a < 5 for a in legal) else ()
     for action in legal:
         features = [float(action == a) for a in range(11)]
         guests = 0
