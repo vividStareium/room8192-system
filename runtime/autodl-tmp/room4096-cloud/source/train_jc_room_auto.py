@@ -47,7 +47,7 @@ if str(REPO) not in sys.path:
     sys.path.insert(0, str(REPO))
 
 from practice_room.advisor import jc_opt_profiles
-from practice_room.advisor.jc_popart import rl_state_digest, validate_rl_state
+from practice_room.advisor.jc_popart import build_rl_state, resolve_popart_config, rl_state_digest, validate_rl_state
 
 WORK_BASE = Path('D:/Uma-Training-Ops/room-auto-20261128')
 INITIAL = REPO / 'seed/room256-seed.npz'
@@ -92,6 +92,8 @@ BEST_OF_THREE_OBJECTIVE = 'jc_best_of_three_careers_v1'
 BEST_OF_THREE_TRANSITION = 'best_of_three_evaluation_transition'
 BEST_OF_THREE_TRANSITION_SCHEMA = 'jc-room-best-of-three-evaluation-transition/v1'
 COMPACT_TRANSITION_SCHEMA = 'jc-room256-compact-checkpoint/v1'
+TURN_CONTEXT_MIGRATION_SCHEMA = 'jc-turn-context-migration/v1'
+TURN_CONTEXT_MIGRATION = 'add_turn_context/v1'
 LAUNCHER_LOAD_SHA = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
 RELEASE_ENV = ('UMA_JC_TRAINING_RELEASE_MANIFEST', 'UMA_JC_TRAINING_RELEASE_SHA256')
 BOOTSTRAP = ('import runpy,sys; sys.dont_write_bytecode=True; sys.path.insert(0,sys.argv[1]); '
@@ -472,7 +474,7 @@ def validate_plan(config):
 
 
 @contextmanager
-def writer_lock(root=None):
+def writer_lock(root=None, *, record_owner=True):
     """Serialize auto-training writers per work root on Linux (flock) and Windows (mutex)."""
     if IS_WINDOWS:
         import ctypes
@@ -519,12 +521,13 @@ def writer_lock(root=None):
             raise RuntimeError('Another room auto-training writer is active') from exc
         info = lock_path.lstat()
         require(stat.S_ISREG(info.st_mode), f'Writer lock must be an ordinary file: {lock_path}')
-        payload = json.dumps(dict(pid=os.getpid(), host=socket.gethostname(),
-                                  root=str(root), acquired_utc=utc()), separators=(',', ':')) + '\n'
-        os.ftruncate(fd, 0)
-        os.lseek(fd, 0, os.SEEK_SET)
-        os.write(fd, payload.encode('utf-8'))
-        os.fsync(fd)
+        if record_owner:
+            payload = json.dumps(dict(pid=os.getpid(), host=socket.gethostname(),
+                                      root=str(root), acquired_utc=utc()), separators=(',', ':')) + '\n'
+            os.ftruncate(fd, 0)
+            os.lseek(fd, 0, os.SEEK_SET)
+            os.write(fd, payload.encode('utf-8'))
+            os.fsync(fd)
         yield
     finally:
         try:
@@ -963,7 +966,7 @@ def checkpoint_base(value, *, create=False):
 
 
 def checkpoint_generation(path, base, number):
-    """Recognize only this round's imported flat file or trainer-owned generation."""
+    """Recognize this round's imported, trained, or migrated checkpoint."""
     path = local_path(path)
     if path == base / f'round-{number:06d}-checkpoint.npz':
         return 'flat'
@@ -973,6 +976,8 @@ def checkpoint_generation(path, base, number):
             return 'resident'
         if re.fullmatch(rf'round-{number:06d}-train-[a-zA-Z0-9_-]+', name):
             return 'attempt'
+        if re.fullmatch(rf'round-{number:06d}-migrate-turn-context-[0-9]{{8}}T[0-9]{{12}}Z-[0-9a-f]{{12}}', name):
+            return 'migration'
     return None
 
 
@@ -1234,9 +1239,219 @@ def _sync_checkpoint_dir(path):
             os.close(fd)
 
 
+def _read_migration_receipt(state):
+    record = state.get('migration')
+    if record is None:
+        return None
+    require(isinstance(record, dict) and record.keys() == {'path', 'sha256'} and
+            isinstance(record['path'], str) and local_path(record['path']).is_file(),
+            'Missing or invalid migration receipt pin')
+    pin(record['path'], record['sha256'])
+    receipt = read_json(record['path'])
+    require(isinstance(receipt, dict), 'Invalid migration receipt')
+    return receipt
+
+
+def _verify_migration_checkpoint(binding, *, turn_context, iteration):
+    from practice_room.advisor import jc_ppo_deep as deep
+
+    require(isinstance(binding, dict) and binding.keys() == {'path', 'file_sha256', 'parameter_sha256'} and
+            isinstance(binding['path'], str) and Path(binding['path']).is_absolute(),
+            'Invalid migration checkpoint binding')
+    path = local_path(binding['path'])
+    require(path.is_file(), f'Missing migration checkpoint: {path}')
+    pin(path, binding['file_sha256'])
+    require(deep.checkpoint_parameter_sha(path) == binding['parameter_sha256'],
+            'Migration checkpoint parameter SHA-256 differs')
+    info = inspect_room_npz(path)
+    require(info['metadata'].get('turn_context', False) is turn_context and
+            info['adam_present'] and info['adam_iteration'] == iteration,
+            'Migration checkpoint turn context or Adam iteration differs')
+    return info['metadata']['architecture']
+
+
+def _rebind_rl_state(rl_state, checkpoint):
+    rebound = dict(rl_state, source_parameter_sha256=checkpoint['parameter_sha256'],
+                   source_checkpoint_file_sha256=checkpoint['file_sha256'])
+    rebound['state_sha256'] = rl_state_digest(rebound)
+    return validate_rl_state(rebound, require_committed=True)
+
+
+def _verify_migration_trainer(state, receipt, trainer_receipt, parent_pin):
+    binding = receipt.get('trainer_receipt')
+    if trainer_receipt is None and binding == parent_pin:
+        # The system wrapper pins its committed parent directly.
+        if state.get('report') is None and state['rounds_completed'] == 0 and state.get('baseline'):
+            require(parent_pin == {key: state['baseline'][key] for key in parent_pin},
+                    'Migration parent differs from the initial baseline')
+        return
+
+    continuation = state.get('continuation')
+    if trainer_receipt is None:
+        report = state.get('report')
+        require(isinstance(report, dict) and local_path(report['path']).is_file(),
+                'Migration lacks a committed trainer receipt')
+        pin(report['path'], report['sha256'])
+        round_report = read_json(report['path'])
+        require(round_report.get('round') == receipt['round'], 'Migration trainer report round differs')
+        trainer_receipt = relocate_artifact(round_report['trainer_success'], continuation)
+    require(binding == trainer_receipt and isinstance(binding, dict) and
+            binding.keys() == {'path', 'sha256'} and local_path(binding['path']).is_file(),
+            'Migration trainer receipt pin differs')
+    pin(binding['path'], binding['sha256'])
+    trainer = read_json(binding['path'])
+    original = relocate_artifact(trainer['checkpoint'], continuation)
+    config = state['config']
+    base = configured_checkpoint_root(config)
+    flat_import = base and checkpoint_generation(parent_pin['path'], checkpoint_base(base), receipt['round']) == 'flat'
+    require(trainer.get('exit_code') == 0 and original['sha256'] == parent_pin['sha256'] and
+            (original['path'] == parent_pin['path'] or flat_import),
+            'Migration parent differs from the trainer success receipt')
+    if trainer.get('rl_state_sha256') is not None:
+        require(trainer['rl_state_sha256'] == receipt['parent_rl_state_sha256'],
+                'Migration parent RL state differs from the trainer success receipt')
+
+
+def verify_migration_binding(state, *, trainer_receipt=None, checkpoint_root=None):
+    """Verify the same-round turn-context receipt and both committed bindings."""
+    receipt = _read_migration_receipt(state)
+    if receipt is None:
+        return None
+    fields = {'schema', 'migration', 'seed', 'round', 'next_seed', 'source_adam_iteration', 'parent', 'child',
+              'parent_rl_state_sha256', 'child_rl_state_sha256', 'trainer_receipt'}
+    require(receipt.keys() == fields and receipt['schema'] == TURN_CONTEXT_MIGRATION_SCHEMA and
+            receipt['migration'] == TURN_CONTEXT_MIGRATION and type(receipt['seed']) is int and receipt['seed'] >= 0,
+            'Invalid turn-context migration receipt schema')
+    for key, state_key in (('round', 'rounds_completed'), ('next_seed', 'next_seed')):
+        require(type(receipt[key]) is type(state.get(state_key)) is int and receipt[key] == state[state_key],
+                f'Migration {key} differs from the committed state')
+    iteration = receipt['source_adam_iteration']
+    state_iteration = state.get('source_adam_iteration', iteration)
+    require(type(iteration) is int and iteration >= 0 and type(state_iteration) is int and state_iteration == iteration,
+            'Migration source Adam iteration differs')
+    parent, child = receipt['parent'], receipt['child']
+    current = state['current']
+    require(isinstance(child, dict) and child.get('path') == current['path'] and
+            child.get('file_sha256') == current['sha256'] and current.get('evaluation') is None and
+            current.get('measurement_status') == 'unmeasured',
+            'Migration child differs from the unmeasured committed checkpoint')
+    child_path = local_path(child['path'])
+    receipt_path = local_path(state['migration']['path'])
+    base = checkpoint_base(checkpoint_root) if checkpoint_root is not None else child_path.parent.parent
+    require(checkpoint_generation(child_path, base, receipt['round']) == 'migration' and
+            receipt_path == child_path.with_name('migration.json'), 'Migration files are outside their checkpoint generation')
+    rl_state = validate_rl_state(
+        state.get('rl_state'), require_committed=True, expected_round_id=receipt['round'],
+        expected_file_sha256=child['file_sha256'], expected_parameter_sha256=child.get('parameter_sha256'),
+        expected_adam_iteration=iteration)
+    require(rl_state['state_sha256'] == receipt['child_rl_state_sha256'], 'Migration child RL state digest differs')
+    parent_architecture = _verify_migration_checkpoint(parent, turn_context=False, iteration=iteration)
+    require(_rebind_rl_state(rl_state, parent)['state_sha256'] == receipt['parent_rl_state_sha256'],
+            'Migration parent RL state digest differs')
+    _verify_migration_trainer(state, receipt, trainer_receipt, dict(path=parent['path'], sha256=parent['file_sha256']))
+    require(_verify_migration_checkpoint(child, turn_context=True, iteration=iteration) == parent_architecture,
+            'Migration changed the checkpoint architecture')
+    return receipt
+
+
+def _migration_parent_rl_state(state, parent, iteration):
+    rl_state = state.get('rl_state')
+    objective = state['config'].get('race_objective', OBJECTIVE)
+    if rl_state is None:
+        from practice_room.advisor.jc_bimodal_schedule import resolve_bimodal_schedule_config
+
+        env = os.environ.copy()
+        if jc_opt_profiles.PRESET_ENV in env:
+            env.update(jc_opt_profiles.resolve_opt_profile(environ=env).env)
+        require(not resolve_popart_config(environ=env).enabled and resolve_bimodal_schedule_config(environ=env) is None,
+                'Legacy turn-context migration requires PopArt and schedules disabled')
+        return build_rl_state(round_id=state['rounds_completed'], objective_version=objective, popart_state=None,
+                              bimodal_schedule=None, aux_weight_schedule=None,
+                              source_parameter_sha256=parent['parameter_sha256'],
+                              source_checkpoint_file_sha256=parent['file_sha256'], source_adam_iteration=iteration)
+    return validate_rl_state(rl_state, require_committed=True, expected_round_id=state['rounds_completed'],
+                             expected_file_sha256=parent['file_sha256'],
+                             expected_parameter_sha256=parent['parameter_sha256'],
+                             expected_adam_iteration=iteration, expected_objective_version=objective)
+
+
+def publish_turn_context_migration(root, *, seed=0, checkpoint_base=None, verify_fn=None):
+    """Publish an explicit CPU-only migration while holding the normal branch writer lock."""
+    from practice_room.advisor import jc_ppo_deep as deep
+
+    root = local_path(root)
+    require(type(seed) is int and seed >= 0, 'Migration seed must be a nonnegative integer')
+    with writer_lock(root, record_owner=False):
+        state = read_json(root / 'state.json')
+        require(state.get('schema') == SCHEMA, 'Unknown work root schema')
+        require(state.get('pending') is None, 'Cannot migrate while a round is pending')
+        config = state['config']
+        require(not config.get('trial_root') or local_path(config['trial_root']) == root,
+                'State trial_root differs from the migration work root')
+        require(state.get('compact_transition') is None, 'Finish the compact checkpoint transition before migration')
+        verify_continuation(root, state)
+        round_report, _ = (verify_fn or verify_committed_artifacts)(state)
+        current = state['current']
+        path = local_path(current['path'])
+        info = inspect_room_npz(path)
+        require(not info['metadata'].get('turn_context', False), 'Current checkpoint already has turn context')
+        number = state['rounds_completed']
+        require(type(number) is int and number >= 0 and type(state['next_seed']) is int,
+                'Invalid committed round or next seed')
+        iteration = info['adam_iteration']
+        require(info['adam_present'] and type(iteration) is int and iteration >= 0 and
+                state.get('source_adam_iteration', iteration) == iteration,
+                'Migration requires the committed Adam iteration')
+        parent_pin = dict(path=current['path'], sha256=current['sha256'])
+        if round_report is not None:
+            trainer_receipt = relocate_artifact(round_report['trainer_success'], state.get('continuation'))
+        else:
+            require(verify_fn is not None or (number == 0 and state.get('baseline')),
+                    'Migration lacks a committed trainer receipt')
+            trainer_receipt = parent_pin
+        pin(path, current['sha256'])
+        model, adam = deep.load_model(path, with_adam=True)
+        parent = dict(path=str(path), file_sha256=current['sha256'], parameter_sha256=deep.parameter_sha(model))
+        parent_rl_state = _migration_parent_rl_state(state, parent, iteration)
+
+        configured_base = configured_checkpoint_root(config)
+        base = local_path(checkpoint_base or configured_base or root)
+        require(base.is_dir() and (not configured_base or base == local_path(configured_base)),
+                'Migration checkpoint directory must exist and match the configured root')
+        child_model, child_adam = deep.add_turn_context(model, adam, seed=seed)
+        del model, adam
+        timestamp = datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S%fZ')
+        directory = base / f'round-{number:06d}-migrate-turn-context-{timestamp}-{uuid.uuid4().hex[:12]}'
+        directory.mkdir(exist_ok=False)
+        checkpoint = directory / 'checkpoint.npz'
+        # save_model fsyncs the file and verifies both hashes before exposing its inode.
+        child = dict(path=str(checkpoint), parameter_sha256=deep.parameter_sha(child_model),
+                     file_sha256=deep.save_model(child_model, checkpoint, adam_state=child_adam))
+        del child_model, child_adam
+        acl(directory, checkpoint)
+        child_rl_state = _rebind_rl_state(parent_rl_state, child)
+        receipt = dict(schema=TURN_CONTEXT_MIGRATION_SCHEMA, migration=TURN_CONTEXT_MIGRATION, seed=seed,
+                       round=number, next_seed=state['next_seed'], source_adam_iteration=iteration,
+                       parent=parent, child=child, parent_rl_state_sha256=parent_rl_state['state_sha256'],
+                       child_rl_state_sha256=child_rl_state['state_sha256'], trainer_receipt=trainer_receipt)
+        receipt_path = directory / 'migration.json'
+        atomic_json_fsync(receipt_path, receipt)
+        _sync_checkpoint_dir(directory)
+        _sync_checkpoint_dir(base)
+        migrated = dict(state, current=dict(path=child['path'], sha256=child['file_sha256'], evaluation=None,
+                                            measurement_status='unmeasured'),
+                        rl_state=child_rl_state, migration=artifact(receipt_path))
+        verify_migration_binding(migrated, trainer_receipt=trainer_receipt if round_report is not None else None,
+                                 checkpoint_root=base)
+        save_state(root, migrated)
+        _sync_checkpoint_dir(root)
+        return migrated
+
+
 def commit_checkpoint_state(root, state, candidate):
     """Under the branch writer lock, durably publish the candidate before retiring old links."""
     current = state['current']
+    require(state.get('migration') is None, 'Normal checkpoint commits must clear the migration binding')
     require(all(current[k] == candidate[k] for k in ('path', 'sha256')), 'State current differs from candidate')
     if not configured_checkpoint_root(state['config']):
         # Both callers already verified the training output in the original work layout.
@@ -1258,6 +1473,7 @@ def commit_checkpoint_state(root, state, candidate):
     require(previous['rounds_completed'] < state['rounds_completed'], 'Stale checkpoint commit')
     roles = ('current', 'baseline') if uses_training_preferred(state['config']) else ('current', 'baseline', 'best', 'previous')
     protected = {local_path(state[role]['path']) for role in roles if state.get(role)}
+    migration = _read_migration_receipt(previous)
     save_state(root, state)
     # A failed directory sync leaves the old files available even if replace() already succeeded.
     _sync_checkpoint_dir(root)
@@ -1272,6 +1488,10 @@ def commit_checkpoint_state(root, state, candidate):
                 start.unlink(missing_ok=True)
         if shape and point not in protected:
             point.unlink(missing_ok=True)
+            if shape == 'migration':
+                local_path(point.parent / 'migration.json').unlink(missing_ok=True)
+                if not any(point.parent.iterdir()):
+                    point.parent.rmdir()
         if shape in {'attempt', 'resident'}:
             for directory in (point.parent / 'batch-0001', point.parent):
                 if directory.is_dir() and not any(directory.iterdir()):
@@ -1280,6 +1500,9 @@ def commit_checkpoint_state(root, state, candidate):
     try:
         retire(path, shape)
         retire(old, checkpoint_generation(old, base, previous['rounds_completed']))
+        if migration is not None:
+            parent = local_path(migration['parent']['path'])
+            retire(parent, checkpoint_generation(parent, base, previous['rounds_completed']))
     except (OSError, RuntimeError) as exc:
         print(f'Checkpoint committed. Cleanup deferred: {exc}', file=sys.stderr, flush=True)
 
@@ -1318,6 +1541,10 @@ def resume_training(root, state, *, workers=None, episodes=None, gpu_option_batc
     selected_checkpoint_root = checkpoint_root if checkpoint_root is not None else checkpoint_directory
     if selected_checkpoint_root is not None:
         require(state['pending'] is None, 'Changing checkpoint root requires a committed boundary')
+        if state.get('migration') is not None:
+            current_base = local_path(state['current']['path']).parent.parent
+            require(local_path(selected_checkpoint_root) == current_base,
+                    'Checkpoint root must contain the active migration generation')
         config = dict(config, checkpoint_root=str(checkpoint_base(selected_checkpoint_root, create=True)))
     elif saved_checkpoint_root is not None:
         config = dict(config, checkpoint_root=saved_checkpoint_root)
@@ -1393,6 +1620,7 @@ def verify_committed_artifacts(state):
     records += models
     records += [state['report'], config.get('skill_inputs_pin'), state['release'].get('evidence')]
     round_report = receipt = None
+    success = None
     if state['report']:
         verify_artifact(state['report'])
         round_report = read_json(state['report']['path'])
@@ -1403,7 +1631,10 @@ def verify_committed_artifacts(state):
         current = {key: state['current'][key] for key in ('path', 'sha256')}
         original = relocate_artifact(receipt['checkpoint'], continuation)
         migrated = False
-        if configured_checkpoint_root(config):
+        if state.get('migration') is not None:
+            verify_migration_binding(state, trainer_receipt=success, checkpoint_root=configured_checkpoint_root(config))
+            migrated = True
+        elif configured_checkpoint_root(config):
             base = checkpoint_base(configured_checkpoint_root(config))
             raw = Path(current['path'])
             require(raw.is_absolute() and '..' not in raw.parts, 'Unsafe committed checkpoint path')
@@ -1438,6 +1669,10 @@ def verify_committed_artifacts(state):
                     'Committed preferred report does not separate measured parent and unmeasured child')
         records += [relocate_artifact(receipt['report'], continuation),
                     relocate_artifact(receipt['freeze'], continuation)]
+    if success is None and state.get('migration') is not None:
+        require(state['rounds_completed'] == 0 and state.get('baseline'),
+                'Migration lacks a committed trainer receipt')
+        verify_migration_binding(state, checkpoint_root=configured_checkpoint_root(config))
     for path, digest in {(record['path'], record['sha256']) for record in records if record}:
         pin(path, digest)
     for path in {model['path'] for model in models}:
@@ -1581,9 +1816,13 @@ def train_phase(root, state):
         print(f'Round {pending["round"]}: collecting {config["episodes_per_batch"]} OPEN careers '
               f'with {config["workers"]} rollout workers{rollout_mode}{same_race}; log {attempt / "trainer.log"}',
               flush=True)
+        command = trainer_command(config, pending, output)
+        if (incoming := state.get('rl_state')) is not None:
+            rl_input = attempt / 'incoming-rl-state.json'
+            atomic_json_fsync(rl_input, incoming)
+            command.extend(['--rl-state', str(rl_input)])
         with stream_trainer_log(attempt / 'trainer.log', config['update_device']), timed(times, 'train'):
-            returncode = run_trainer_subprocess(trainer_command(config, pending, output),
-                                                cwd=REPO, env=environment, log_file=log)
+            returncode = run_trainer_subprocess(command, cwd=REPO, env=environment, log_file=log)
     require(returncode == 0, f'Trainer exit {returncode}; see {attempt / "trainer.log"}')
     verified, report, frozen = verify_training(config, pending, output)
     acl_tree(attempt)
@@ -2391,6 +2630,11 @@ def archive_boundary(root, state, *, dry_run=False):
     storage = importlib.import_module(STORAGE_MODULE)
     protected = [root, REPO, config['runtime'], state['release']['descriptor_path']]
     protected.extend(state[role]['path'] for role in ('baseline', 'best', 'current', 'previous') if state[role])
+    if (migration := _read_migration_receipt(state)) is not None:
+        receipt = Path(state['migration']['path'])
+        protected.extend((receipt, receipt.parent, migration['parent']['path']))
+        if migration.get('trainer_receipt') is not None:
+            protected.append(migration['trainer_receipt']['path'])
     for record in (config.get('reference_profile'), config.get('skill_inputs_pin'), state.get('report'),
                    state['release'].get('evidence')):
         if record:
@@ -2687,6 +2931,7 @@ def commit_resident_round(root, state, batch, number, seed, timing, disks, point
                  source_adam_iteration=iteration)
     if selections:
         state['resident_selections'] = {**state.get('resident_selections', {}), **selections}
+    state.pop('migration', None)
     commit_checkpoint_state(root, state, verified['checkpoint'])
     show_round(result, report)
     return state
@@ -2925,6 +3170,20 @@ def run_rounds(root, state, limit, admission=None):
                 return state
             resumed = pending.get('attempt') is not None
             trained, child_report, frozen = train_phase(root, state)
+            rl_binding = {}
+            if (incoming := state.get('rl_state')) is not None:
+                info = inspect_room_npz(trained['checkpoint']['path'])
+                iteration = info['adam_iteration']
+                require(info['adam_present'] and iteration > incoming['source_adam_iteration'] and
+                        frozen.get('rl_state', {}).get('incoming') == incoming and
+                        child_report.get('input_parameter_sha256') == incoming['source_parameter_sha256'],
+                        'Trainer did not continue the committed RL state and advance Adam')
+                sealed = validate_rl_state(
+                    child_report.get('rl_state'), require_committed=True, expected_round_id=pending['round'],
+                    expected_file_sha256=trained['checkpoint']['sha256'], expected_adam_iteration=iteration,
+                    expected_parameter_sha256=child_report['batches'][-1]['checkpoint_parameter_sha256'],
+                    expected_objective_version=incoming['objective_version'])
+                rl_binding = dict(rl_state=sealed, source_adam_iteration=iteration)
             times = [trained['timing']]
             if uses_training_preferred(config):
                 output, result, models, panel = score_from_training_preferred(
@@ -2985,6 +3244,7 @@ def run_rounds(root, state, limit, admission=None):
                      release=pending['release'], rounds_completed=pending['round'], next_seed=pending['seed_end'],
                      head_to_head=result['previous']['head_to_head'] if uses_training_preferred(config)
                      else result['current']['head_to_head'])
+        state.update(rl_binding)
         state.pop('compact_transition', None)
         if PERFORMANCE_TRANSITION in config or BEST_OF_THREE_TRANSITION in config:
             config = {key: value for key, value in config.items()
@@ -2992,6 +3252,7 @@ def run_rounds(root, state, limit, admission=None):
             state['config'] = config
         if 'owned_spills' in result:
             state['owned_spill_reports'] = [*state.get('owned_spill_reports', ()), report_record]
+        state.pop('migration', None)
         commit_checkpoint_state(root, state, trained['checkpoint'])
         emit_coordinator_timing(root, pending, 'round_total', time.perf_counter() - started)
         if not hold_for_skill and (config.get('owned_archive_owner') or config.get('storage_registry')):
@@ -3019,6 +3280,9 @@ def arguments(argv=None):
     mode.add_argument('--preflight', action='store_true',
                       help='read-only check of source pins, native release, provenance, Adam state, and device')
     mode.add_argument('--pause', action='store_true', help='pause after the current round commits')
+    mode.add_argument('--migrate-turn-context', action='store_true',
+                      help='add turn context to the committed checkpoint between rounds')
+    parser.add_argument('--migration-seed', type=int, help='RNG seed for turn-context migration (default 0)')
     mode.add_argument('--enable-owned-archive', action='store_true', help='enable owned spill archive at an idle boundary')
     parser.add_argument('--skip-device-check', action='store_true',
                         help='with --preflight, skip Torch/CUDA device allocation probe')
@@ -3080,6 +3344,10 @@ def arguments(argv=None):
     parser.add_argument('--release-admission', type=Path, help='independently reviewed release admission JSON at a boundary')
     parser.add_argument('--release-admission-sha256', help='explicit pin of the admission JSON')
     args = parser.parse_args(argv)
+    if args.migrate_turn_context and (args.init or args.resume or args.init_rl_state):
+        parser.error('--migrate-turn-context requires an existing committed state and runs on its own')
+    if args.migration_seed is not None and not args.migrate_turn_context:
+        parser.error('--migration-seed requires --migrate-turn-context')
     if args.resume and (args.init or args.status or args.preflight or args.pause or args.enable_owned_archive):
         parser.error('--resume may be used with --run, but requires an existing idle work root')
     if (args.skip_device_check or args.skip_native_exec) and not args.preflight:
@@ -3117,9 +3385,10 @@ def arguments(argv=None):
                     args.gpu_rollout, args.release_admission)):
                 parser.error(f'{flag} requires --resume with the existing training plan and release')
     args.run = args.run or args.resume
-    if not (args.init or args.run or args.status or args.preflight or args.pause or args.enable_owned_archive) or (
+    if not (args.init or args.run or args.status or args.preflight or args.pause or args.enable_owned_archive
+            or args.migrate_turn_context) or (
             args.init and (args.status or args.preflight or args.pause or args.enable_owned_archive)):
-        parser.error('use --init, --run, --init --run, --pause, --resume, --status, --preflight, or --enable-owned-archive')
+        parser.error('choose a mode such as --run, --status, or --migrate-turn-context (see --help)')
     if not (args.init or args.resume) and (args.workers is not None or args.episodes_per_batch is not None):
         parser.error('use --init or --resume to set --workers or --episodes-per-batch')
     if args.init:
@@ -3200,6 +3469,10 @@ def main(argv=None):
     require(not (args.enable_owned_archive or args.adopt_performance_profile or args.adopt_best_of_three_profile
                  or args.release_admission or args.storage_manifest), 'Production transitions are disabled in this trial')
     state_path = root / 'state.json'
+    if args.migrate_turn_context:
+        migrated = publish_turn_context_migration(root, seed=args.migration_seed or 0)
+        print(json_bytes(migrated['migration']).decode('utf-8'), end='', flush=True)
+        return 0
     if args.pause:
         request_pause(root)
         print(f'Pause requested at the next committed round boundary: {root / "PAUSE"}', flush=True)
@@ -3226,6 +3499,8 @@ def main(argv=None):
         if state['config'].get('trial_root') is not None:
             require(local_path(state['config']['trial_root']) == root,
                     'State trial_root differs from --root; import continuation for this root first')
+        if args.run and state.get('migration') is not None:
+            verify_committed_artifacts(state)
         if args.enable_owned_archive:
             state = enable_owned_archive(root, state)
             show_status(root, state)

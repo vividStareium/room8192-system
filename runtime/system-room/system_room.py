@@ -194,8 +194,9 @@ def install_system_only_checks(coordinator):
     def verify_current(state):
         coordinator.release_assets(state['release'])
         current = state['current']
-        checkpoint = Path(current['path']).resolve(strict=True)
         checkpoint_root = (SYSTEM / 'checkpoints').resolve(strict=True)
+        coordinator.verify_migration_binding(state, checkpoint_root=checkpoint_root)
+        checkpoint = Path(current['path']).resolve(strict=True)
         coordinator.require(checkpoint.is_relative_to(checkpoint_root),
                             'Current checkpoint is outside the system-disk checkpoint root')
         coordinator.verify_artifact(current)
@@ -330,12 +331,22 @@ def main():
     subparsers = parser.add_subparsers(dest='command', required=True)
     subparsers.add_parser('status')
     subparsers.add_parser('preflight')
+    migrate = subparsers.add_parser('migrate-turn-context')
+    migrate.add_argument('--seed', type=int, default=0)
     resume = subparsers.add_parser('resume')
     resume.add_argument('--init-rl-state', action='store_true', help='explicitly initialize legacy resident RL state')
     limit = resume.add_mutually_exclusive_group()
     limit.add_argument('--rounds', type=int)
     limit.add_argument('--continuous', action='store_true')
     args = parser.parse_args()
+
+    if args.command == 'migrate-turn-context':
+        coordinator = import_coordinator()
+        verify_current = install_system_only_checks(coordinator)
+        migrated = coordinator.publish_turn_context_migration(
+            ROOM, seed=args.seed, checkpoint_base=SYSTEM / 'checkpoints', verify_fn=verify_current)
+        print(json.dumps(migrated['migration'], indent=2))
+        return 0
 
     state = load_state()
     if args.command in ('preflight', 'resume'):

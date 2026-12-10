@@ -2145,6 +2145,9 @@ def _run(args, *, resident, score_resident_rollout, persistent_pool, _async_chec
                           expected_objective_version=race_objective)
         train.require(incoming_rl_state['source_checkpoint_file_sha256'] == input_sha,
                       'Incoming rl_state source_checkpoint_file_sha256 differs from the rollout input')
+        if resident is None and schedule is not None and incoming_rl_state['bimodal_schedule'] is not None:
+            schedule = jc_bimodal_schedule.BimodalAlphaSchedule.from_dict(incoming_rl_state['bimodal_schedule'])
+            rollout_config = replace(rollout_config, blend_alpha=schedule.alpha)
     update_popart_state = None
     if popart_config.enabled:
         stored_popart = incoming_rl_state['popart_state'] if incoming_rl_state is not None else None
@@ -2736,6 +2739,15 @@ def _run(args, *, resident, score_resident_rollout, persistent_pool, _async_chec
         emit_phase_timing('final_checkpoint_publication', run_timing['final_checkpoint_publication_seconds'])
         report.update(checkpoint_sha256=final_sha, checkpoint_readback_sha256=final_sha,
                       total_parameter_delta=total_delta)
+        if incoming_rl_state is not None:
+            report['rl_state'] = build_rl_state(
+                round_id=round_id, objective_version=race_objective,
+                popart_state=update_popart_state if popart_config.enabled else incoming_rl_state['popart_state'],
+                bimodal_schedule=schedule.to_dict() if schedule is not None else incoming_rl_state['bimodal_schedule'],
+                aux_weight_schedule=incoming_rl_state['aux_weight_schedule'],
+                source_parameter_sha256=last_batch['checkpoint_parameter_sha256'],
+                source_checkpoint_file_sha256=final_sha,
+                source_adam_iteration=last_batch['adam_persistence']['output_iteration'])
         report['status'] = 'completed'
     except BaseException as exc:
         if persistent_pool is not None:

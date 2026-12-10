@@ -1816,6 +1816,12 @@ def load_model(path, *, with_adam=False) -> DeepModel | tuple[DeepModel, Mapping
         return _read_stream(source, with_adam=with_adam)
 
 
+def checkpoint_parameter_sha(path):
+    """Validate and hash checkpoint parameters without allocating the model or Adam tensors."""
+    with Path(path).open("rb") as source:
+        return _read_stream(source, build=False)
+
+
 def _file_sha(path):
     with Path(path).open("rb") as source:
         return hashlib.file_digest(source, "sha256").hexdigest()
