@@ -9,12 +9,15 @@ The candidate marker is new_card and the participant marker is candidate_member.
 
 from collections.abc import Mapping
 from dataclasses import dataclass
-from itertools import chain
+from functools import partial
+from itertools import chain, groupby, starmap
 import json
 import math
 from numbers import Integral, Real
+from operator import is_
 import os
 from pathlib import Path
+import struct
 import tempfile
 from types import MappingProxyType
 
@@ -25,6 +28,9 @@ KINDS = ("deck", "turn", "event", "facility", "shop_mid", "shop_final")
 FEATURE_DIM = 284
 CARD_DIM = 92
 MAX_CARDS = 6
+_FEATURE_STRUCT = struct.Struct(f"={FEATURE_DIM}d")
+_CARD_STRUCT = struct.Struct(f"={CARD_DIM}d")
+_IS_FLOAT_TYPE = partial(is_, float)
 TOKEN_DIM = 32
 POOL_COUNT = 4
 SCHEMA = "island-jc-joint-v3"
@@ -149,18 +155,65 @@ def _check_options(options):
         raise ValueError("option IDs must be unique after str conversion")
 
 
-def _pack(model, options, *, compact_cards=False):
+def _all_floats(values):
+    # Group type identities so a custom metaclass cannot run __eq__ during validation.
+    types = groupby(map(type, values), _IS_FLOAT_TYPE)
+    return next(types)[0] and next(types, None) is None
+
+
+def _row_has_width(values, width):
+    return (type(values) is list or type(values) is tuple) and len(values) == width
+
+
+def _generated_card_list(cards):
+    return ((type(cards) is list or type(cards) is tuple) and len(cards) <= MAX_CARDS
+            and (not cards or (all(_row_has_width(row, CARD_DIM) for row in cards)
+                               and _all_floats(chain.from_iterable(cards)))))
+
+
+def _plain_option(option):
+    return type(option) is dict and all(type(key) is str for key in option)
+
+
+def _pack(model, options, *, compact_cards=False, generated=False):
+    generated = generated and (type(options) is list or type(options) is tuple)
     features = np.zeros((len(options), FEATURE_DIM))
     cards = np.zeros((len(options), MAX_CARDS, CARD_DIM))
     present = np.zeros((len(options), MAX_CARDS), dtype=bool)
     packed_lists = {}
     unique = {}
     card_indices = np.empty(len(options), dtype=np.intp) if compact_cards else None
+    unchecked_start = 0
+
+    def flush_features(upto):
+        nonlocal unchecked_start
+        if upto > unchecked_start:
+            if not np.isfinite(features[unchecked_start:upto]).all():
+                raise ValueError("option features must contain finite numbers")
+            unchecked_start = upto
+
     for row, option in enumerate(options):
-        feature = _array(option["features"], "option features")
-        if feature.ndim != 1 or feature.size > FEATURE_DIM:
-            raise ValueError(f"option features must be a vector of at most {FEATURE_DIM} values")
-        features[row, :feature.size] = feature
+        plain = generated and _plain_option(option)
+        # A custom key or getter can run user code, so validate prior rows first.
+        if generated and (not plain or "features" not in option):
+            flush_features(row)
+        raw_feat = option["features"]
+        # A fallback converter can append rows to the input list during iteration.
+        if (generated and row < features.shape[0] and _row_has_width(raw_feat, FEATURE_DIM)
+                and _all_floats(raw_feat)):
+            _FEATURE_STRUCT.pack_into(features, row * _FEATURE_STRUCT.size, *raw_feat)
+        else:
+            if generated:
+                flush_features(row)
+                unchecked_start = row + 1
+            feature = _array(raw_feat, "option features")
+            if feature.ndim != 1 or feature.size > FEATURE_DIM:
+                raise ValueError(f"option features must be a vector of at most {FEATURE_DIM} values")
+            features[row, :feature.size] = feature
+            if generated:
+                plain = _plain_option(option)
+        if generated and (not plain or "cards" not in option):
+            flush_features(row + 1)
         card_list = option["cards"]
         list_key = id(card_list) if type(card_list) is list else None
         if list_key in packed_lists:
@@ -171,23 +224,47 @@ def _pack(model, options, *, compact_cards=False):
                 cards[row] = cards[slot]
                 present[row] = present[slot]
             continue
-        tokens = _array(card_list, "card tokens")
-        if tokens.shape != (0,) and (tokens.ndim != 2 or tokens.shape[1] != CARD_DIM or len(tokens) > MAX_CARDS):
-            raise ValueError(f"expected up to {MAX_CARDS} card tokens of width {CARD_DIM}")
         # Canonical arithmetic order removes roundoff differences under card permutation.
-        ordered = sorted(tokens.tolist())
+        if generated and _generated_card_list(card_list):
+            ordered = ()
+            if card_list:
+                tokens = np.empty((len(card_list), CARD_DIM), dtype=np.float64)
+                memoryview(tokens).cast("B")[:] = b"".join(starmap(_CARD_STRUCT.pack, card_list))
+                if not np.isfinite(tokens).all():
+                    flush_features(row + 1)
+                    raise ValueError("card tokens must contain finite numbers")
+                ordered = tokens
+                if len(card_list) > 1:
+                    # Compare rows as lists and keep their input order for ties, including signed zeros.
+                    rows_cmp = [r if type(r) is list else list(r) for r in card_list]
+                    indices = list(range(len(card_list)))
+                    order = sorted(indices, key=rows_cmp.__getitem__)
+                    if order != indices:
+                        ordered = np.ascontiguousarray(tokens[order])
+            if compact_cards:
+                key = ordered.tobytes() if len(ordered) else b""
+        else:
+            if generated:
+                flush_features(row + 1)
+            tokens = _array(card_list, "card tokens")
+            if tokens.shape != (0,) and (tokens.ndim != 2 or tokens.shape[1] != CARD_DIM or len(tokens) > MAX_CARDS):
+                raise ValueError(f"expected up to {MAX_CARDS} card tokens of width {CARD_DIM}")
+            ordered = sorted(tokens.tolist())
+            if compact_cards:
+                key = np.asarray(ordered, dtype=np.float64).tobytes()
         if compact_cards:
-            key = np.asarray(ordered, dtype=np.float64).tobytes()
             slot = unique.setdefault(key, len(unique))
             card_indices[row] = slot
         else:
             slot = row
         if list_key is not None:
             packed_lists[list_key] = slot
-        if ordered and not present[slot, 0]:
-            cards[slot, :len(tokens)] = ordered
-            present[slot, :len(tokens)] = True
+        if len(ordered) and not present[slot, 0]:
+            cards[slot, :len(ordered)] = ordered
+            present[slot, :len(ordered)] = True
 
+    if generated:
+        flush_features(len(options))
     if compact_cards:
         if len(unique) == len(options):
             card_indices = None

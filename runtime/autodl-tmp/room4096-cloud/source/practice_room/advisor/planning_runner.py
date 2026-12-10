@@ -96,17 +96,8 @@ def _require_stable_stop(game, *, shop=False):
 
 @contextmanager
 def _transaction(game):
-    # Keep the original live RNG object on rollback as in Practice.step.
-    rng = game.rng
-    rng_state = rng.getstate()
-    state = deepcopy(vars(game), {id(rng): rng})
-    try:
+    with game._transaction_guard():
         yield
-    except Exception:
-        vars(game).clear()
-        vars(game).update(state)
-        rng.setstate(rng_state)
-        raise
 
 
 def baseline_plan(game):

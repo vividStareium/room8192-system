@@ -346,19 +346,25 @@ def _pack(items, global_row=None):
     return deep._pack_visible([{'visible_state': state}], deep.v3._phase('turn'), generated=True)
 
 
+def _pack_reference(monkeypatch, items):
+    with monkeypatch.context() as patch:
+        patch.setattr(deep, '_pack_generated_items', lambda rows: np.asarray(rows, dtype=np.float64))
+        return _pack(items)
+
+
 @pytest.mark.parametrize('items', [[], [[-0.0, +0.0, *([1.] * 22)]],
                                   ((-0.0, +0.0, *([1.] * 22)),),
                                   [[-0.0, 0, '1', *([1.] * 21)]]])
-def test_generated_pack_exact_owned_and_mutable(items):
+def test_generated_pack_exact_owned_and_mutable(monkeypatch, items):
     with cache.panel_projection_scope(enabled=False):
-        expected = _pack(items)
-    with cache.panel_projection_scope(enabled=True):
+        expected = _pack_reference(monkeypatch, items)
         first = _pack(items)
         second = _pack(items)
         _assert_packed(first, expected)
-        assert first[1].flags.owndata and first[1].flags.c_contiguous
-        assert not np.shares_memory(first[1], second[1])
-        first[1].fill(-10.)
+        for actual, other in zip(first, second, strict=True):
+            assert actual.flags.owndata and actual.flags.c_contiguous and actual.flags.writeable
+            assert not np.shares_memory(actual, other)
+            actual.fill(-10.)
         _assert_packed(_pack(items), expected)
 
 
@@ -366,22 +372,31 @@ def test_generated_pack_exact_owned_and_mutable(items):
     [[float('nan')] * 24], [[float('inf')] * 24], [[-float('inf')] * 24],
     [[0.] * 23], [[0.] * 24, [0.] * 23], [[2**4096] * 24],
 ])
-def test_generated_pack_exception_type_and_message(items):
-    errors = []
-    for enabled in (False, True):
-        with cache.panel_projection_scope(enabled=enabled), pytest.raises(ValueError) as exc:
+def test_generated_pack_exception_type_and_message(monkeypatch, items):
+    with cache.panel_projection_scope(enabled=False):
+        with pytest.raises(ValueError) as expected:
+            _pack_reference(monkeypatch, items)
+        with pytest.raises(ValueError) as actual:
             _pack(items)
-        errors.append((type(exc.value), exc.value.args))
-    assert errors[0] == errors[1]
+    assert (type(actual.value), actual.value.args) == (type(expected.value), expected.value.args)
 
 
-def test_generated_pack_mutated_source_and_custom_conversion():
+def test_generated_pack_mutated_source_and_custom_conversion(monkeypatch):
     row = [-0.0, *([0.] * 23)]
-    with cache.panel_projection_scope(enabled=True):
+    with cache.panel_projection_scope(enabled=False):
         first = _pack([row])
+        _assert_packed(first, _pack_reference(monkeypatch, [row]))
         row[0] = +0.0
         second = _pack([row])
+        _assert_packed(second, _pack_reference(monkeypatch, [row]))
         assert np.signbit(first[1][0, 0]) and not np.signbit(second[1][0, 0])
+
+    class ArrayRow:
+        calls = 0
+
+        def __array__(self, dtype=None, copy=None):
+            self.calls += 1
+            return np.asarray(row, dtype=dtype)
 
     class Number:
         calls = 0
@@ -390,11 +405,18 @@ def test_generated_pack_mutated_source_and_custom_conversion():
             self.calls += 1
             raise TypeError('conversion failed')
 
-    for enabled in (False, True):
-        number = Number()
-        with cache.panel_projection_scope(enabled=enabled), pytest.raises(TypeError, match='conversion failed'):
-            _pack([[number, *([0.] * 23)]])
-        assert number.calls == 1
+    with cache.panel_projection_scope(enabled=False):
+        reference_row, actual_row = ArrayRow(), ArrayRow()
+        _assert_packed(_pack([actual_row]), _pack_reference(monkeypatch, [reference_row]))
+        assert reference_row.calls == actual_row.calls == 1
+
+        reference_number, actual_number = Number(), Number()
+        with pytest.raises(TypeError) as expected:
+            _pack_reference(monkeypatch, [[reference_number, *([0.] * 23)]])
+        with pytest.raises(TypeError) as actual:
+            _pack([[actual_number, *([0.] * 23)]])
+        assert (type(actual.value), actual.value.args) == (type(expected.value), expected.value.args)
+        assert reference_number.calls == actual_number.calls == 1
 
 
 @pytest.fixture

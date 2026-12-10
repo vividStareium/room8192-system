@@ -25,7 +25,6 @@ import numpy as np
 
 from . import jc_joint_v3_model as v3
 from . import jc_ppo256 as ppo
-from .jc_decision_cache import _PANEL_PROJ_CACHE
 
 
 ARCHITECTURE = "deep1536"
@@ -369,10 +368,8 @@ def _pack_visible(options, phase, *, room256_item_table=None, keep_indices=False
             global_row = np.asarray([state["global"]], dtype=np.float64)
             if not n:
                 items = np.empty((0, _ITEM_DIM))
-            elif _PANEL_PROJ_CACHE.get() is not None:
-                items = _pack_generated_items(state["items"])
             else:
-                items = np.asarray(state["items"], dtype=np.float64)
+                items = _pack_generated_items(state["items"])
             if global_row.shape != (1, _GLOBAL_DIM) or items.shape != (n, _ITEM_DIM):
                 raise ValueError("invalid generated visible_state shape")
         elif room256_item_table is None:
@@ -422,7 +419,7 @@ class RoomInputEncoder:
 
     def _pack_options(self, options, kind, *, room256_item_table=None, compact=False, generated=False):
         phase = v3._phase(kind)
-        pack = v3._pack(self, options, compact_cards=compact)
+        pack = v3._pack(self, options, compact_cards=compact, generated=generated)
         if compact:
             pack, card_indices = pack
         if self.architecture not in CONTEXT_ARCHITECTURES:
