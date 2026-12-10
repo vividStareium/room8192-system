@@ -332,12 +332,12 @@ class CudaMemoryBudget:
     @staticmethod
     def estimate_row_working_set(*, trunk_rows, padded_option_rows, card_rows, card_tokens,
                                  visible_item_rows, hidden, token, item_width, depth, dtype_bytes=4,
-                                 turn_context=False, context_width=0):
+                                 turn_context=False, context_width=0, item_gate=False):
         activations = dtype_bytes * (
             (4 + 8 * depth) * trunk_rows * hidden
             + 12 * padded_option_rows * hidden
             + 12 * card_rows * card_tokens * token
-            + 6 * visible_item_rows * item_width
+            + (7 * item_width + 8 if item_gate else 6 * item_width) * visible_item_rows
         )
         if turn_context:
             if context_width <= 0:

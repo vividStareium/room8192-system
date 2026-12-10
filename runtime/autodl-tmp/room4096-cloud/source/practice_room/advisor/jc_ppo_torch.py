@@ -729,6 +729,15 @@ def _visible_contexts(torch, params, group, tensor, timing=None, *, fixed=None, 
         if has_critic:
             item_weight = torch.cat((item_weight, params["critic_item_w"]), dim=1)
         encoded = torch.tanh(gemm(items, item_weight))
+        gate_w = params.get(prefix + "_item_gate_w")
+        if gate_w is not None:
+            gate = 1.0 + torch.tanh(gemm(items, gate_w))
+            if has_critic:
+                obs_dim = params["obs_item_w"].shape[1]
+                critic_gate = 1.0 + torch.tanh(gemm(items, params["critic_item_gate_w"]))
+                encoded = torch.cat((encoded[:, :obs_dim] * gate, encoded[:, obs_dim:] * critic_gate), dim=1)
+            else:
+                encoded = encoded * gate
         if same_size:
             pooled = encoded.reshape(len(group), counts[0], -1).sum(dim=1) / math.sqrt(counts[0])
         elif pad_to:
@@ -1066,7 +1075,8 @@ def _option_budget(budget, params, steps, depth, option_batch, extra_bytes,
             peak = max(peak, budget.estimate_row_working_set(
                 trunk_rows=trunk_rows, padded_option_rows=padded_rows, card_rows=card_rows,
                 card_tokens=card_tokens, visible_item_rows=item_rows, hidden=hidden, token=token,
-                item_width=item_width, depth=depth, turn_context=turn_context, context_width=context_width))
+                item_width=item_width, depth=depth, turn_context=turn_context, context_width=context_width,
+                item_gate="obs_item_gate_w" in params))
         return peak
 
     return budget.admit_estimated_options(min(requested, sum(widths)), max(widths), estimate, extra_bytes)
@@ -1844,7 +1854,8 @@ def _adam(torch, params, steps, tensor, *, seed, rate, epochs, batch_size, setti
         iteration = adam_state["adam_iteration"].item()
         times = adam_state["adam_head_times"].copy()
         branch_times = adam_state["adam_branch_times"].tolist()
-        obs_times = dict(zip(deep._ROOM_ADAM_OBSERVATIONS, adam_state["adam_obs_times"].tolist()))
+        obs_names = deep._room_adam_observations("obs_item_gate_w" in params)
+        obs_times = dict(zip(obs_names, adam_state["adam_obs_times"].tolist()))
         upload = tensor if parameter_tensor is None else parameter_tensor
         first = {name: upload(adam_state[f"adam_first_{name}"]) for name in params}
         second = {name: upload(adam_state[f"adam_second_{name}"]) for name in params}
@@ -1905,7 +1916,7 @@ def _adam(torch, params, steps, tensor, *, seed, rate, epochs, batch_size, setti
             branches = core._context_branches(selection, params) if "ctx_self" in params else []
             for branch in branches:
                 branch_times[branch] += 1
-            observations = core._observation_params(selection) if "obs_up" in params else ()
+            observations = core._observation_params(selection, params) if "obs_up" in params else ()
             for name in observations:
                 obs_times[name] = obs_times.get(name, 0) + 1
             with torch.no_grad():
@@ -1945,7 +1956,7 @@ def _adam(torch, params, steps, tensor, *, seed, rate, epochs, batch_size, setti
     updated_heads = times > starting_head_times
     if not persist_adam:
         return updated_heads
-    clocks = deep._adam_clocks(iteration, times, branch_times, obs_times)
+    clocks = deep._adam_clocks(iteration, times, branch_times, obs_times, item_gate="obs_item_gate_w" in params)
     return updated_heads, first, second, clocks
 
 
@@ -2286,7 +2297,7 @@ def update(model, episodes, *, device, gamma=1.0, gae_lambda=0.95, clip=0.2,
         for name in core._inactive_readouts(output, steps, settings):
             output[name] = model.params[name]
     if "obs_up" in output and resolved.dtype == "float32":
-        observations = core._observation_params(steps)
+        observations = core._observation_params(steps, output)
         for name in output:
             if name.startswith("obs_") and name not in observations:
                 output[name] = model.params[name]

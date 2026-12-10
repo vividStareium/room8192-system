@@ -1088,9 +1088,7 @@ class _FixedSlabItemCache:
                 return self._slab.index_select(0, engine._to_i64(sources))
             packed_rows = (rows_to_project[0] if len(rows_to_project) == 1 else
                            np.concatenate(rows_to_project, dtype=engine.numpy_dtype))
-            missing_rows_t = engine._to_f(packed_rows)
-            projected = engine.torch.tanh(gemm(missing_rows_t, engine.vis_item_w))
-            del missing_rows_t
+            projected = engine._project_items(engine._to_f(packed_rows), gemm)
 
             present = np.flatnonzero(sources >= 0)
             missing = np.flatnonzero(sources < 0)
@@ -1169,6 +1167,9 @@ class BatchedTorchEngine:
         self.has_context = self.architecture in deep.CONTEXT_ARCHITECTURES
         self.has_visible = self.architecture in deep.VISIBLE_ARCHITECTURES
         self.split_policy = "critic_global_w" in model.params
+        self.has_item_gate = "obs_item_gate_w" in model.params
+        self._item_width = sum(model.params[name].shape[1] for name in ("obs_item_w", "critic_item_w")
+                               if name in model.params)
         self.blend_alpha = config.blend_alpha if getattr(model, "has_bimodal_critic", False) else 0.0
         self.popart_state = config.popart_state
         self.shared_phases = frozenset(deep._shared_phases(model.params)) if self.is_deep else frozenset()
@@ -1194,8 +1195,6 @@ class BatchedTorchEngine:
                 resident_bytes += w_bytes * sum(model.params[name].size for name in
                                                 ("obs_global_w", "critic_global_w", "obs_item_w", "critic_item_w"))
             self._width = max(self.hidden_size, int(model.params["token_w"].shape[1]) * v3.MAX_CARDS)
-            self._item_width = sum(model.params[name].shape[1] for name in
-                                   ("obs_item_w", "critic_item_w") if name in model.params)
             self._budget.require_capacity(resident_bytes)
             def estimate(options):
                 return _rollout_working_set(self, options, min(options, config.max_batch_decisions))
@@ -1249,6 +1248,20 @@ class BatchedTorchEngine:
 
     def _gemm(self, left, right):
         return (left.to(self.compute_dtype) @ right.to(self.compute_dtype)).to(self.state_dtype)
+
+    def _project_items(self, items, gemm):
+        """Fuse the gates into each item projection during inference."""
+        if not self.has_item_gate:
+            return self.torch.tanh(gemm(items, self.vis_item_w))
+        encoded = gemm(items, self.vis_item_w).tanh_()
+        obs_dim = self.params["obs_item_w"].shape[1]
+        gate = gemm(items, self.params["obs_item_gate_w"]).tanh_().add_(1.0)
+        encoded[:, :obs_dim].mul_(gate)
+        del gate
+        gate = gemm(items, self.params["critic_item_gate_w"]).tanh_().add_(1.0)
+        encoded[:, obs_dim:].mul_(gate)
+        del gate
+        return encoded
 
     def close(self) -> None:
         self.params.clear()
@@ -1353,7 +1366,8 @@ class BatchedTorchEngine:
             if sum(max(r.n_opts, r.m_cards) for r in requests) > self.max_batch_options:
                 raise _RolloutContractError("rollout batch exceeds the admitted option budget")
             item_rows = sum(len(r.visible_items) for r in requests if r.visible_items is not None)
-            item_bytes = item_rows * (deep._ITEM_DIM + 4 * self._item_width) * np.dtype(self.numpy_dtype).itemsize
+            item_elements = deep._ITEM_DIM + 4 * self._item_width + (4 if self.has_item_gate else 0)
+            item_bytes = item_rows * item_elements * np.dtype(self.numpy_dtype).itemsize
             rows = max(total_opts, total_cards)
             self._budget.admit_estimated_options(
                 rows, rows, lambda options: _rollout_working_set(self, options, batch_size), item_bytes)
@@ -1573,8 +1587,7 @@ class BatchedTorchEngine:
                     if use_item_cache:
                         enc_items = self.item_cache.project_batch(self, gemm, requests)
                     else:
-                        vis_items = self._to_f(vis_items_np)
-                        enc_items = torch.tanh(gemm(vis_items, self.vis_item_w))
+                        enc_items = self._project_items(self._to_f(vis_items_np), gemm)
                     if batch_size == 1:
                         context = context + enc_items.sum(dim=0, keepdim=True) * float(inv_sqrt_items_np[0])
                     else:

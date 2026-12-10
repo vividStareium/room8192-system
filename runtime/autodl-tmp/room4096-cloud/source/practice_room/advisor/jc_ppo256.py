@@ -55,12 +55,16 @@ def _context_branches(steps, params=None):
     return sorted({branches[s.phase] for s in steps if s.phase in branches})
 
 
-def _observation_params(steps):
+def _observation_params(steps, params=None):
     visible = [s for s in steps if s.phase != _DECK_PHASE]
     if not visible:
         return ()
     names = ("obs_global_w", "obs_query", "obs_up")
-    return names + ("obs_item_w",) if any(s.pack[8][0, 0] for s in visible) else names
+    if any(s.pack[8][0, 0] for s in visible):
+        names += ("obs_item_w",)
+        if params is not None and "obs_item_gate_w" in params:
+            names += ("obs_item_gate_w",)
+    return names
 
 
 def _model(params):
@@ -1102,11 +1106,16 @@ def _room_replay_items(params, steps):
         if step.item_table is not None:
             tables.setdefault(id(step.item_table), []).append(step)
     weight = params["obs_item_w"]
+    obs_dim = weight.shape[1]
     if "critic_item_w" in params:
         weight = np.concatenate((weight, params["critic_item_w"]), axis=1)
     contexts = {}
     for group in tables.values():
-        projected = np.tanh(group[0].item_table @ weight)
+        items = group[0].item_table
+        projected = np.tanh(items @ weight)
+        if "obs_item_gate_w" in params:
+            projected[:, :obs_dim] *= 1 + np.tanh(items @ params["obs_item_gate_w"])
+            projected[:, obs_dim:] *= 1 + np.tanh(items @ params["critic_item_gate_w"])
         for start in range(0, len(group), 16):
             block = group[start:start + 16]
             indices = [step.pack[7] for step in block]
@@ -1442,7 +1451,8 @@ def _adam(model, steps, rng, rate, epochs, batch_size, settings, stability, *,
         second = {name: adam_state[f"adam_second_{name}"].astype(np.float64) for name in model.params}
         head_times = adam_state["adam_head_times"].copy()
         branch_times = adam_state["adam_branch_times"].tolist()
-        obs_times = dict(zip(deep._ROOM_ADAM_OBSERVATIONS, adam_state["adam_obs_times"].tolist()))
+        obs_names = deep._room_adam_observations("obs_item_gate_w" in model.params)
+        obs_times = dict(zip(obs_names, adam_state["adam_obs_times"].tolist()))
         iteration = adam_state["adam_iteration"].item()
     if persist_adam and iteration + epochs * ((len(steps) + batch_size - 1) // batch_size) > np.iinfo(np.int64).max:
         raise ValueError("Room Adam clocks would overflow")
@@ -1478,7 +1488,7 @@ def _adam(model, steps, rng, rate, epochs, batch_size, settings, stability, *,
             branches = _context_branches(selection, params) if "ctx_self" in params else []
             for branch in branches:
                 branch_times[branch] += 1
-            observations = _observation_params(selection) if "obs_up" in params else ()
+            observations = _observation_params(selection, params) if "obs_up" in params else ()
             for name in observations:
                 obs_times[name] = obs_times.get(name, 0) + 1
             skipped = _inactive_readouts(params, selection, settings)
@@ -1509,7 +1519,7 @@ def _adam(model, steps, rng, rate, epochs, batch_size, settings, stability, *,
     if not persist_adam:
         return model
     from . import jc_ppo_deep as deep
-    state = deep._adam_clocks(iteration, head_times, branch_times, obs_times)
+    state = deep._adam_clocks(iteration, head_times, branch_times, obs_times, item_gate=model.item_gate)
     for moment, arrays in (("first", first), ("second", second)):
         state.update((f"adam_{moment}_{name}", array.astype("<f4")) for name, array in arrays.items())
     deep._validate_adam_state(state, **model._layout())
