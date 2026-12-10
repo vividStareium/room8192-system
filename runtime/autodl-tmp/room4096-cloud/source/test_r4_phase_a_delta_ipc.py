@@ -208,22 +208,54 @@ def test_pinned_batches_with_tiny_cache_and_full_resync(model, ipc_context, monk
             step = with_rows(pack, pack[7] + 0.01 * ep)
             req = ri._decode_infer_request(ri._encode_infer_request(1, ep, phase, step, ids), 0)
             expected[ep] = (step, legacy.infer_batch([req])[0][0])
-        project = cache.project
+        project_batch = cache.project_batch
+        free_gpu = cache._free_gpu
         pinned_batches = []
+        overflow_batches = []
+        projecting = False
 
-        def check_pins(engine, gemm, req):
-            protected = [(entry, None if entry.gpu_slots is None else entry.gpu_slots.copy())
-                         for entry in cache._episodes.values() if entry.pinned_count and entry is not req.item_cache_entry]
+        def check_free(entry):
+            if projecting:
+                assert not entry.pinned_count
+            free_gpu(entry)
+
+        def check_pins(engine, gemm, requests):
+            nonlocal projecting
+            active = {id(req.item_cache_entry) for req in requests}
+            with cache._lock:
+                protected = []
+                for entry in cache._episodes.values():
+                    if entry.pinned_count:
+                        slots = None if entry.gpu_slots is None else entry.gpu_slots.copy()
+                        rows = None if slots is None else cache._slab[slots[slots >= 0]].clone()
+                        protected.append((entry, slots, rows))
             pinned_batches.append(len(protected))
-            result = project(engine, gemm, req)
-            for entry, slots in protected:
-                assert entry.pinned_count
-                if slots is not None:
-                    np.testing.assert_array_equal(entry.gpu_slots, slots)
-            assert cache._free_count >= 0 and cache._cpu_used <= cache._cpu_limit
+            projecting = True
+            try:
+                result = project_batch(engine, gemm, requests)
+            finally:
+                projecting = False
+            with cache._lock:
+                for entry, slots, rows in protected:
+                    assert entry.pinned_count
+                    if slots is not None:
+                        present = slots >= 0
+                        np.testing.assert_array_equal(entry.gpu_slots[present], slots[present])
+                        torch.testing.assert_close(cache._slab[slots[present]], rows, atol=0, rtol=0)
+                        if id(entry) not in active:
+                            np.testing.assert_array_equal(entry.gpu_slots, slots)
+                assert 0 <= cache._free_count <= cache._capacity
+                assert cache._cpu_used <= cache._cpu_limit
+                occupied = [slot for entry in cache._episodes.values() if entry.gpu_slots is not None
+                            for slot in entry.gpu_slots if slot >= 0]
+                assert sorted([*occupied, *cache._free_slots[:cache._free_count]]) == list(range(cache._capacity))
+                overflow_batches.append(any(req.item_cache_entry is not None and
+                                            np.any(req.item_cache_entry.gpu_slots[req.item_delta.item_ids] < 0)
+                                            for req in requests if len(req.visible_items)))
             return result
 
-        monkeypatch.setattr(cache, "project", check_pins)
+        monkeypatch.setattr(cache, "_free_gpu", check_free)
+        monkeypatch.setattr(cache, "project_batch", check_pins)
 
         def episode(ep):
             rng = random.Random(ep)
@@ -242,7 +274,8 @@ def test_pinned_batches_with_tiny_cache_and_full_resync(model, ipc_context, monk
             list(threads.map(episode, range(4)))
         server.drain_round()
         metrics = server.telemetry()
-        assert max(pinned_batches) > 0
+        assert max(pinned_batches) > 1
+        assert any(overflow_batches)
         assert metrics["multi_episode_batches"] and metrics["item_cache_resyncs"] > 0
         assert metrics["item_cache_gpu_slots"] == metrics["item_cache_cpu_bytes"] == 0
         assert metrics["total_requests"] == 20

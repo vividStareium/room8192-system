@@ -945,48 +945,169 @@ class _FixedSlabItemCache:
             return None
 
     def project(self, engine, gemm, req):
-        """Gather in step order. Temporary overflow projections live only for this batch."""
-        torch = engine.torch
-        entry = req.item_cache_entry
-        ids = req.item_delta.item_ids
-        with self._lock:
-            if (entry is None or not self._capacity or self._precision != self._projection_precision(engine)):
-                self._misses += len(ids)
-                return torch.tanh(gemm(engine._to_f(req.visible_items), engine.vis_item_w))
-            if entry.gpu_slots is None:
-                entry.gpu_slots = np.full(len(entry.cpu_rows), -1, dtype=np.int64)
-            slots = entry.gpu_slots[ids]
-            missing = np.flatnonzero(slots < 0)
-            self._hits += len(ids) - len(missing)
-            self._misses += len(missing)
-            if not len(missing):
-                return self._slab.index_select(0, engine._to_i64(slots))
+        return self.project_batch(engine, gemm, [req])
 
-            unique, first, inverse = np.unique(ids[missing], return_index=True, return_inverse=True)
-            if len(unique) > self._free_count:
-                for victim in self._episodes.values():
-                    if not victim.pinned_count and victim.gpu_slots is not None:
-                        self._free_gpu(victim)
-                        self._evictions += 1
-                        if len(unique) <= self._free_count:
+    @staticmethod
+    def _copy_projection_rows(engine, out, positions, source, indices):
+        rows = source.index_select(0, engine._to_i64(indices))
+        out.index_copy_(0, engine._to_i64(positions), rows)
+
+    def project_batch(self, engine, gemm, requests):
+        """Plan admissions in request order, then project and gather in batch order."""
+        with self._lock:
+            total = sum(len(req.visible_items) for req in requests)
+            if not total:
+                return engine.vis_item_w.new_empty((0, engine.vis_item_w.shape[1]), dtype=engine.state_dtype)
+
+            # Nonnegative sources read the old slab. A complemented index reads
+            # the batch projection, including hits on slots admitted in this batch.
+            sources = np.empty(total, dtype=np.int64)
+            ready = self._capacity and self._precision == self._projection_precision(engine)
+            free_count = self._free_count
+            free_updates = None
+            peak = self._peak_occupied
+            planned = {}
+            evicted = []
+            writes = {}
+            projected_ids = {}
+            rows_to_project = []
+            offset = projected_count = 0
+            for req in requests:
+                items, delta, entry = req.visible_items, req.item_delta, req.item_cache_entry
+                count = len(items)
+                if not count:
+                    continue
+                step = sources[offset:offset + count]
+                offset += count
+                if delta is None or entry is None:
+                    # A v3 full-table fallback still counts as a delta cache miss.
+                    if delta is not None:
+                        self._misses += count
+                    step[:] = ~np.arange(projected_count, projected_count + count, dtype=np.int64)
+                    rows_to_project.append(items)
+                    projected_count += count
+                    continue
+
+                key = id(entry)
+                ids = delta.item_ids
+                if ready:
+                    _, slots, reads = planned.get(key, (entry, entry.gpu_slots, entry.gpu_slots))
+                    if slots is None:
+                        slots = np.full(len(entry.cpu_rows), -1, dtype=np.int64)
+                        reads = slots
+                        planned[key] = (entry, slots, reads)
+                    step[:] = reads[ids]
+                    missing = np.flatnonzero((step if reads is slots else slots[ids]) < 0)
+                else:
+                    missing = np.arange(count, dtype=np.int64)
+                self._hits += count - len(missing)
+                self._misses += len(missing)
+                if not len(missing):
+                    continue
+
+                unique, first, inverse = np.unique(ids[missing], return_index=True, return_inverse=True)
+                if ready and len(unique) > free_count:
+                    for victim in self._episodes.values():
+                        if victim.pinned_count:
+                            continue
+                        victim_key = id(victim)
+                        _, released, _ = planned.get(victim_key, (victim, victim.gpu_slots, None))
+                        if released is None:
+                            continue
+                        released = released[released >= 0]
+                        if len(released):
+                            # Edit only the affected prefix of the free stack.
+                            if free_updates is None:
+                                free_updates = self._free_slots[:free_count].tolist()
+                            end = free_count + len(released)
+                            free_updates[free_count:end] = released.tolist()
+                            free_count = end
+                            for slot in released:
+                                writes.pop(slot, None)
+                        planned[victim_key] = (victim, None, None)
+                        evicted.append(victim)
+                        if len(unique) <= free_count:
                             break
-            projected = torch.tanh(gemm(engine._to_f(req.visible_items[missing[first]]), engine.vis_item_w))
-            admitted = min(len(unique), self._free_count)
-            if admitted:
-                start = self._free_count - admitted
-                allocated = self._free_slots[start:self._free_count]
-                self._slab.index_copy_(0, engine._to_i64(allocated), projected[:admitted])
-                entry.gpu_slots[unique[:admitted]] = allocated
-                self._free_count = start
-                self._peak_occupied = max(self._peak_occupied, self._capacity - start)
-            if admitted == len(unique):
-                return self._slab.index_select(0, engine._to_i64(entry.gpu_slots[ids]))
-            if len(missing) == len(ids):
-                return projected.index_select(0, engine._to_i64(inverse))
-            present = np.flatnonzero(slots >= 0)
-            out = projected.new_empty((len(ids), projected.shape[1]))
-            out.index_copy_(0, engine._to_i64(present), self._slab.index_select(0, engine._to_i64(slots[present])))
-            out.index_copy_(0, engine._to_i64(missing), projected.index_select(0, engine._to_i64(inverse)))
+
+                seen = projected_ids.setdefault(key, {})
+                rows = np.empty(len(unique), dtype=np.int64)
+                new = []
+                for i, item_id in enumerate(unique):
+                    if item_id not in seen:
+                        seen[item_id] = projected_count
+                        projected_count += 1
+                        new.append(i)
+                    rows[i] = seen[item_id]
+                if new:
+                    rows_to_project.append(items[missing[first[new]]])
+                step[missing] = ~rows[inverse]
+
+                admitted = min(len(unique), free_count) if ready else 0
+                if admitted:
+                    _, slots, reads = planned.get(key, (entry, entry.gpu_slots, None))
+                    if slots is None:
+                        slots = np.full(len(entry.cpu_rows), -1, dtype=np.int64)
+                    elif reads is None:
+                        slots = slots.copy()
+                    if reads is None or reads is slots:
+                        reads = slots.copy()
+                    start = free_count - admitted
+                    free_slots = self._free_slots if free_updates is None else free_updates
+                    allocated = free_slots[start:free_count]
+                    slots[unique[:admitted]] = allocated
+                    reads[unique[:admitted]] = ~rows[:admitted]
+                    planned[key] = (entry, slots, reads)
+                    writes.update(zip(allocated, rows[:admitted], strict=True))
+                    free_count = start
+                    peak = max(peak, self._capacity - start)
+
+            if not rows_to_project:
+                return self._slab.index_select(0, engine._to_i64(sources))
+            packed_rows = (rows_to_project[0] if len(rows_to_project) == 1 else
+                           np.concatenate(rows_to_project, dtype=engine.numpy_dtype))
+            missing_rows_t = engine._to_f(packed_rows)
+            projected = engine.torch.tanh(gemm(missing_rows_t, engine.vis_item_w))
+            del missing_rows_t
+
+            present = np.flatnonzero(sources >= 0)
+            missing = np.flatnonzero(sources < 0)
+            out = None
+            if writes:
+                allocated = np.fromiter(writes, dtype=np.int64)
+                # Requests are normally pinned. Preserve earlier reads if a
+                # direct caller lets an unpinned hit be evicted later in this batch.
+                if evicted and np.isin(sources[present], allocated).any():
+                    out = projected.new_empty((total, projected.shape[1]))
+                    self._copy_projection_rows(engine, out, present, self._slab, sources[present])
+                write_rows = np.fromiter(writes.values(), dtype=np.int64)
+                slab_rows = projected.index_select(0, engine._to_i64(write_rows))
+                slab_index = engine._to_i64(allocated)
+                try:
+                    self._slab.index_copy_(0, slab_index, slab_rows)
+                except Exception:
+                    # A failed write can have overwritten old entries. Remove
+                    # those mappings so a retry recomputes them from CPU rows.
+                    for victim in evicted:
+                        if victim.gpu_slots is not None and np.isin(victim.gpu_slots, allocated).any():
+                            self._free_gpu(victim)
+                            self._evictions += 1
+                    raise
+                del slab_rows, slab_index
+
+            for entry, slots, _ in planned.values():
+                entry.gpu_slots = slots
+            if free_updates is not None:
+                self._free_slots[:len(free_updates)] = free_updates
+            self._free_count = free_count
+            self._peak_occupied = peak
+            self._evictions += len(evicted)
+
+            if not len(present):
+                return projected.index_select(0, engine._to_i64(~sources))
+            if out is None:
+                out = projected.new_empty((total, projected.shape[1]))
+                self._copy_projection_rows(engine, out, present, self._slab, sources[present])
+            self._copy_projection_rows(engine, out, missing, projected, ~sources[missing])
             return out
 
     def telemetry(self):
@@ -1245,11 +1366,15 @@ class BatchedTorchEngine:
             item_counts_np = np.array([len(r.visible_items) for r in requests], dtype=np.int64)
             total_items = int(item_counts_np.sum())
             if total_items:
-                nonempty_items = [r.visible_items for r in requests if len(r.visible_items)]
                 if use_item_cache:
-                    for items in nonempty_items:
-                        self._pack_finite([items], "visible_state items")
+                    for req in requests:
+                        if len(req.visible_items) and not (
+                            req.item_cache_entry is not None
+                            and np.can_cast(req.item_cache_entry.dtype, self.numpy_dtype, casting="safe")
+                        ):
+                            self._pack_finite([req.visible_items], "visible_state items")
                 else:
+                    nonempty_items = [r.visible_items for r in requests if len(r.visible_items)]
                     vis_items_np = self._pack_finite(nonempty_items, "visible_state items")
                 index_arrays["item_dec"] = np.repeat(np.arange(batch_size, dtype=np.int64), item_counts_np)
                 inv_sqrt_items_np = np.where(
@@ -1368,13 +1493,7 @@ class BatchedTorchEngine:
                 context = gemm(vis_g, self.vis_global_w)
                 if total_items:
                     if use_item_cache:
-                        parts = [
-                            self.item_cache.project(self, gemm, req) if req.item_delta is not None else
-                            torch.tanh(gemm(self._to_f(req.visible_items), self.vis_item_w))
-                            for req in requests if len(req.visible_items)
-                        ]
-                        enc_items = parts[0] if len(parts) == 1 else torch.cat(parts)
-                        del parts
+                        enc_items = self.item_cache.project_batch(self, gemm, requests)
                     else:
                         vis_items = self._to_f(vis_items_np)
                         enc_items = torch.tanh(gemm(vis_items, self.vis_item_w))
