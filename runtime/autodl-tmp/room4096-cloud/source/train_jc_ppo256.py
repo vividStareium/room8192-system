@@ -297,12 +297,11 @@ def record_cultivation_score(terminal, game):
         from types import SimpleNamespace
         from evaluate_event_advisor import terminal as career_terminal
 
-        snapshot = deepcopy(game)
-        breakdown = snapshot.score_breakdown()
+        breakdown = game.score_breakdown()
         # This is the same evaluator input, reusing the breakdown for item detail.
         career = career_terminal(SimpleNamespace(
-            score_breakdown=lambda: breakdown, failed=snapshot.failed,
-            all_goal_results_passed=snapshot.all_goal_results_passed, turn=snapshot.turn))
+            score_breakdown=lambda: breakdown, failed=game.failed,
+            all_goal_results_passed=game.all_goal_results_passed, turn=game.turn))
         known_total = career['known_total']
         if type(known_total) not in (int, float) or not math.isfinite(known_total):
             raise ValueError('Non-finite known cultivation score')
@@ -407,7 +406,7 @@ def estimate_forks(ep, model, space, seeds):
 
 
 def _play(seed, model, team_space, *, deck_mode, include_trace=True, include_game=False,
-          policy_seed, fork_seeds=(), checkpoint_sha=None, fixed_deck=None):
+          include_opening_game=False, policy_seed, fork_seeds=(), checkpoint_sha=None, fixed_deck=None):
     require(type(seed) is int and deck_mode in ('fixed', 'open'), 'Invalid opening or deck mode')
     stats = dict(v3.profile(), fork_evaluation=0.0)
     start = perf_counter()
@@ -430,7 +429,8 @@ def _play(seed, model, team_space, *, deck_mode, include_trace=True, include_gam
         game = measured(stats, 'engine_progression', v3.new_game, seed, deck)
         opening = dict(seed=seed, deck=deck, rng_sha256=rng_sha(game), stats=game.display_stats,
                        aptitudes=dict(game.aptitudes), hp=game.hp)
-        opening_game = runner.runner.fork_game(game) if include_game else None
+        if include_opening_game:
+            opening_game = runner.runner.fork_game(game)
         ep = measured(stats, 'engine_progression', runner.resume_episode, game, pool=True)
         career, counts, forks = run_career(ep, model, team_space, stats, rng,
                                           include_trace=include_trace, fork_seeds=fork_seeds)
@@ -455,7 +455,11 @@ def _play(seed, model, team_space, *, deck_mode, include_trace=True, include_gam
     if getattr(ep, '_shop_grpo_summary', None):
         row['shop_grpo_summary'] = ep._shop_grpo_summary
     if include_game:
-        row.update(game=game, opening_game=opening_game, timing=native)
+        row['game'] = game
+    if include_opening_game:
+        row['opening_game'] = opening_game
+    if include_game:
+        row['timing'] = native
     return row
 
 
@@ -465,7 +469,8 @@ def play_episode(seed, model, team_space, *, deck_mode='open', include_trace=Tru
     if policy_seed is None:
         policy_seed = policy_seed_for(seed)
     return _play(seed, model, team_space, deck_mode=deck_mode, include_trace=include_trace,
-                 include_game=include_game, policy_seed=policy_seed, fixed_deck=fixed_deck)
+                 include_game=include_game, include_opening_game=include_game,
+                 policy_seed=policy_seed, fixed_deck=fixed_deck)
 
 
 def strict_baseline(seed, output):

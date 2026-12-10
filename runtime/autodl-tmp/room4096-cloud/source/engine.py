@@ -4,6 +4,7 @@ sys.dont_write_bytecode = True  # 连被只读引用的项目模块也不生成 
 import copy
 import random
 import math
+from contextlib import contextmanager
 import evolution_facts
 from awakening_rules import PRACTICE_ASSUMED_LEVEL, unlocked_awakening_skills
 from evolution_rules import RULES, Eligibility, eligible
@@ -1335,21 +1336,42 @@ class Practice:
     def choose_event(self, index, *, selected_by='manual'):
         self._resolve_event(index, selected_by)
 
+    @contextmanager
+    def _transaction_guard(self):
+        """Snapshot step, event and clinic state. Only log has an append-only prefix."""
+        orig_keys = list(self.__dict__.keys())
+        rng = self.rng
+        rng_state = rng.getstate()
+        memo = {id(rng): rng}
+        log = self.__dict__.get('log')
+        if isinstance(log, list):
+            orig_log = log
+            saved_log_len = len(orig_log)
+            # Residual fields may also hold a reference to the original log.
+            memo[id(orig_log)] = orig_log
+            residual = {k: v for k, v in self.__dict__.items() if k != 'log'}
+        else:
+            orig_log = saved_log_len = None
+            residual = dict(self.__dict__)
+        residual_snapshot = copy.deepcopy(residual, memo)
+        try:
+            yield
+        except Exception:
+            if orig_log is not None:
+                del orig_log[saved_log_len:]
+            self.__dict__.clear()
+            for k in orig_keys:
+                self.__dict__[k] = orig_log if k == 'log' and orig_log is not None else residual_snapshot[k]
+            rng.setstate(rng_state)
+            raise
+
     def _resolve_event(self, index, selected_by, *, automatic=False):
         self._require_no_race_pending()
         self._require_card_instances()
         # 分类也会改写队首；将入口检查、结算及后续回合推进一起纳入事务。
-        rng = self.rng
-        state = copy.deepcopy(self.__dict__, {id(rng): rng})
-        rng_state = rng.getstate()
-        try:
+        with self._transaction_guard():
             self._reporter_check()
             return self._resolve_event_impl(index, selected_by, automatic=automatic)
-        except Exception:
-            self.__dict__.clear()
-            self.__dict__.update(state)
-            rng.setstate(rng_state)
-            raise
 
     def _resolve_event_impl(self, index, selected_by, *, automatic=False):
         if self.pending_events and self.pending_events[0].get('kind') == 'jp_acupuncture':
@@ -1972,9 +1994,7 @@ class Practice:
         self._require_no_race_pending()
         self._require_card_instances()
         rng = self.rng
-        state = copy.deepcopy(self.__dict__, {id(rng): rng})
-        rng_state = rng.getstate()
-        try:
+        with self._transaction_guard():
             self._reporter_check()
             preview = self.clinic_preview(target)
             result = training.clinic_result(preview, rng)
@@ -1988,29 +2008,13 @@ class Practice:
             self._last_ordinary_outing = False
             self._post_action(None, False, self.friend_event, False, False)
             return result
-        except Exception:
-            self.__dict__.clear()
-            self.__dict__.update(state)
-            rng.setstate(rng_state)
-            raise
 
     def step(self, action, *, race_rank=None, rank_source=None, race_id=None):
         self._require_no_race_pending()
         self._require_card_instances()
-        # 对象内事务：异常恢复全部可变状态和RNG；不提供跨进程持久化。
-        rng = self.rng
-        # Retain the original RNG and its field order; evolution revisions hash
-        # the serialized snapshot and must not change on a rejected action.
-        state = copy.deepcopy(self.__dict__, {id(rng): rng})
-        rng_state = rng.getstate()
-        try:
+        with self._transaction_guard():
             self._reporter_check()
             return self._step_impl(action, race_rank=race_rank, rank_source=rank_source, race_id=race_id)
-        except Exception:
-            self.__dict__.clear()
-            self.__dict__.update(state)
-            rng.setstate(rng_state)
-            raise
 
     def _step_impl(self, action, *, race_rank=None, rank_source=None, race_id=None):
         if type(action) is not int or action not in self.legal_actions():

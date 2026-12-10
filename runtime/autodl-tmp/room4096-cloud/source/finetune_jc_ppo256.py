@@ -775,7 +775,6 @@ def worker_init(snapshot, new_card, expected_spaces, checkpoint, checksum, train
 def _head_to_head(row, release, verification_epoch=None):
     # Include the game only long enough to retrieve the already calculated native input.
     row.pop('game', None)
-    row.pop('opening_game', None)
     timing_result = row.pop('timing', None)
     terminal = row['terminal']
     if terminal['status'] != 'ok':
