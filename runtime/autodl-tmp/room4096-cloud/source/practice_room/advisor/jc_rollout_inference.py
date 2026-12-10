@@ -780,6 +780,12 @@ def _rollout_working_set(engine, options, decisions):
                                           engine.context_width, state_bytes, compute_bytes)
     if getattr(engine, "has_critic_card_max", False):
         working += v3.CARD_DIM * state_bytes * max(2 * options, options + 2 * decisions)
+    if getattr(engine, "has_critic_features", False):
+        compute_bytes = 2 if engine.config.dtype in ("bfloat16", "float16") else state_bytes
+        feature_rows = decisions * engine.critic_feature_dim
+        critic_rows = decisions * engine.critic_dim
+        working += max(2 * feature_rows * state_bytes,
+                       feature_rows * (state_bytes + compute_bytes) + critic_rows * (2 * state_bytes + compute_bytes))
     return working
 
 
@@ -1171,6 +1177,9 @@ class BatchedTorchEngine:
         self.split_policy = "critic_global_w" in model.params
         self.has_item_gate = "obs_item_gate_w" in model.params
         self.has_critic_card_max = "critic_card_max_w" in model.params
+        self.has_critic_features = "critic_feature_mean_w" in model.params
+        self.critic_feature_dim = model.params["critic_feature_mean_w"].shape[0] if self.has_critic_features else 0
+        self.critic_dim = model.params["critic_global_w"].shape[1] if self.split_policy else 0
         self._item_width = sum(model.params[name].shape[1] for name in ("obs_item_w", "critic_item_w")
                                if name in model.params)
         self.blend_alpha = config.blend_alpha if getattr(model, "has_bimodal_critic", False) else 0.0
@@ -1229,7 +1238,6 @@ class BatchedTorchEngine:
             self.card_w = trunk_w[v3.FEATURE_DIM :].contiguous()
             self.candidate_up = self.params.get("candidate_up")
             self.obs_dim = int(self.params["obs_global_w"].shape[1]) if self.has_visible else 0
-            self.critic_dim = int(self.params["critic_global_w"].shape[1]) if self.split_policy else 0
             if self.has_visible and self.split_policy:
                 self.vis_global_w = self.torch.cat(
                     (self.params["obs_global_w"], self.params["critic_global_w"]), dim=1
@@ -1307,6 +1315,13 @@ class BatchedTorchEngine:
             totals = rows.new_zeros((count, rows.shape[1]))
             totals.index_add_(0, indices, rows)
         return totals / sizes[:, None]
+
+    def _decision_max(self, rows, decision_indices, count):
+        if self.config.deterministic:
+            return rows.amax(dim=0, keepdim=True)
+        out = rows.new_full((count, rows.shape[1]), float("-inf"))
+        return out.scatter_reduce_(0, decision_indices[:, None].expand_as(rows), rows,
+                                   reduce="amax", include_self=False)
 
     def _apply_context(self, opt_hidden, indices, ctx_batch, gemm):
         branch, count, full_batch, side_np, sizes_np = ctx_batch
@@ -1640,6 +1655,13 @@ class BatchedTorchEngine:
                     del card_max
                     critic_in = critic_in + gemm(card_max_mean, params["critic_card_max_w"])
                     del card_max_mean
+                if self.has_critic_features:
+                    feature_mean = self._decision_mean(features, opt_decision_idx_t, sizes_t, batch_size)
+                    critic_in = critic_in + gemm(feature_mean, params["critic_feature_mean_w"])
+                    del feature_mean
+                    feature_max = self._decision_max(features, opt_decision_idx_t, batch_size)
+                    critic_in = critic_in + gemm(feature_max, params["critic_feature_max_w"])
+                    del feature_max
                 critic_h = torch.tanh(critic_in)
                 if self.has_critic_residual:
                     critic_h = critic_h + torch.tanh(

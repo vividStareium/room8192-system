@@ -8,7 +8,7 @@ import os
 
 import numpy as np
 
-from .jc_joint_v3_model import CARD_DIM
+from .jc_joint_v3_model import CARD_DIM, FEATURE_DIM
 
 
 MIB = 1024 ** 2
@@ -334,7 +334,9 @@ class CudaMemoryBudget:
     @staticmethod
     def estimate_row_working_set(*, trunk_rows, padded_option_rows, card_rows, card_tokens,
                                  visible_item_rows, hidden, token, item_width, depth, dtype_bytes=4,
-                                 turn_context=False, context_width=0, item_gate=False, critic_card_max=False):
+                                 turn_context=False, context_width=0, item_gate=False, critic_card_max=False,
+                                 critic_features=False, decision_rows=0, critic_width=0, feature_width=FEATURE_DIM,
+                                 compute_bytes=None):
         activations = dtype_bytes * (
             (4 + 8 * depth) * trunk_rows * hidden
             + 12 * padded_option_rows * hidden
@@ -347,6 +349,13 @@ class CudaMemoryBudget:
             activations += dtype_bytes * padded_option_rows * (2 * hidden + 4 * context_width)
         if critic_card_max:
             activations += dtype_bytes * CARD_DIM * (card_rows + 4 * padded_option_rows + 2 * trunk_rows)
+        if critic_features:
+            state = dtype_bytes
+            compute = state if compute_bytes is None else compute_bytes
+            padded, decisions = padded_option_rows, decision_rows
+            activations += state * (
+                feature_width * (4 * padded + 6 * decisions) + 6 * decisions * critic_width) + 2 * padded
+            activations += (2 * state + compute) * 2 * feature_width * critic_width
         return activations + max(64 * MIB, int(0.15 * activations))
 
     def require_capacity(self, extra_bytes):

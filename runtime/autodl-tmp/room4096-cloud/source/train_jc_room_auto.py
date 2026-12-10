@@ -98,6 +98,7 @@ MIGRATIONS = {
     'turn_context': (TURN_CONTEXT_MIGRATION_SCHEMA, TURN_CONTEXT_MIGRATION),
     'item_gate': ('jc-item-gate-migration/v1', 'add_item_gate/v1'),
     'critic_card_max': ('jc-critic-card-max-migration/v1', 'add_critic_card_max/v1'),
+    'critic_features': ('jc-critic-features-migration/v1', 'add_critic_features/v1'),
 }
 LAUNCHER_LOAD_SHA = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
 RELEASE_ENV = ('UMA_JC_TRAINING_RELEASE_MANIFEST', 'UMA_JC_TRAINING_RELEASE_SHA256')

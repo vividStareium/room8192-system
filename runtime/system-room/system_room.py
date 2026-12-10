@@ -331,7 +331,7 @@ def main():
     subparsers = parser.add_subparsers(dest='command', required=True)
     subparsers.add_parser('status')
     subparsers.add_parser('preflight')
-    for target in ('turn_context', 'item_gate', 'critic_card_max'):
+    for target in ('turn_context', 'item_gate', 'critic_card_max', 'critic_features'):
         migrate = subparsers.add_parser('migrate-' + target.replace('_', '-'))
         migrate.set_defaults(migration=target, seed=None)
         if target == 'turn_context':

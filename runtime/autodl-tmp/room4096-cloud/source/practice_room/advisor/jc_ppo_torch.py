@@ -777,6 +777,14 @@ def _candidate_mean(torch, rows, mask, sizes):
     return torch.where(mask[:, :, None] != 0, rows, 0.0).sum(dim=1) / sizes[:, None]
 
 
+def _candidate_feature_summaries(torch, rows, mask, sizes):
+    mean = _candidate_mean(torch, rows, mask, sizes)
+    if mask is not None:
+        invalid = (mask == 0)[:, :, None]
+        rows = rows.masked_fill(invalid, float("-inf"))
+    return mean, rows.amax(dim=1)
+
+
 def _context_hidden(torch, params, hidden, side, branch, decisions, width, *, mask=None, sizes=None,
                     gemm=_matmul):
     if "ctx_self" in params:
@@ -874,6 +882,7 @@ def _chunk_predictions(torch, params, chunk, loss_groups, tensor, depth, timing,
     critic_residual = params.get("critic_residual_w")
     critic_bias = params.get("critic_residual_b")
     critic_card_max_w = params.get("critic_card_max_w")
+    critic_features = "critic_feature_mean_w" in params
     if compiler is not None and depth > 1:
         trunk = compiler.trunk
     if timing is not None:
@@ -960,6 +969,14 @@ def _chunk_predictions(torch, params, chunk, loss_groups, tensor, depth, timing,
                 maxima = _padded_candidates(torch, critic_card_max[offset:offset + rows], widths, width)
                 card_max_mean = _candidate_mean(torch, maxima.reshape(len(group), width, -1), mask, sizes)
                 critic_input = critic_input + gemm(card_max_mean, critic_card_max_w)
+            if critic_features:
+                feature_rows = _padded_candidates(torch, pack[0][offset:offset + rows], widths, width)
+                feature_mean, feature_max = _candidate_feature_summaries(
+                    torch, feature_rows.reshape(len(group), width, -1), mask, sizes)
+                del feature_rows
+                critic_input = critic_input + gemm(feature_mean, params["critic_feature_mean_w"])
+                critic_input = critic_input + gemm(feature_max, params["critic_feature_max_w"])
+                del feature_mean, feature_max
             if compiler is None:
                 value_state = _critic_mlp(critic_input, critic_residual, critic_bias, torch=torch, gemm=gemm)
             else:
@@ -1063,7 +1080,7 @@ def _gradient_attempt(torch, params, steps, tensor, settings, depth, option_batc
 
 
 def _option_budget(budget, params, steps, depth, option_batch, extra_bytes,
-                   batched_loss=False, padding_waste=0.35):
+                   batched_loss=False, padding_waste=0.35, amp_active=False):
     requested = option_batch or budget.default_options
     if not steps:
         return requested
@@ -1077,6 +1094,13 @@ def _option_budget(budget, params, steps, depth, option_batch, extra_bytes,
     turn_context = context is not None and len(context) == 3
     context_width = int(context.shape[1]) if context is not None else 0
     critic_card_max = "critic_card_max_w" in params
+    feature_mean_w = params.get("critic_feature_mean_w")
+    feature_budget = {}
+    if feature_mean_w is not None:
+        state_bytes = feature_mean_w.element_size()
+        feature_width, critic_width = feature_mean_w.shape
+        feature_budget = dict(critic_features=True, feature_width=feature_width, critic_width=critic_width,
+                              dtype_bytes=state_bytes, compute_bytes=2 if amp_active else state_bytes)
 
     def estimate(options):
         peak = 0
@@ -1091,7 +1115,8 @@ def _option_budget(budget, params, steps, depth, option_batch, extra_bytes,
                 trunk_rows=trunk_rows, padded_option_rows=padded_rows, card_rows=card_rows,
                 card_tokens=card_tokens, visible_item_rows=item_rows, hidden=hidden, token=token,
                 item_width=item_width, depth=depth, turn_context=turn_context, context_width=context_width,
-                item_gate="obs_item_gate_w" in params, critic_card_max=critic_card_max))
+                item_gate="obs_item_gate_w" in params, critic_card_max=critic_card_max,
+                decision_rows=sum(len(group) for _, _, group in chunk), **feature_budget))
         return peak
 
     return budget.admit_estimated_options(min(requested, sum(widths)), max(widths), estimate, extra_bytes)
@@ -1101,7 +1126,7 @@ def _gradients(torch, params, steps, tensor, settings, depth, option_batch, timi
                fixed=None, budget=None, extra_bytes=0, gemm=_matmul, trunk=_residual_trunk,
                gemm_scope=nullcontext, readout=nullcontext, batched_loss=None, padding_waste=0.35, ratio_report=None,
                scaler=None, loss_parts=None, kl=None, compiler=None, dual_report=None, dual_device_rows=None,
-               grad_norm=None):
+               grad_norm=None, amp_active=False):
     """Accumulate the entire logical minibatch before advancing any Adam clock."""
     sample = next(iter(params.values()))
     device = sample.device
@@ -1113,7 +1138,7 @@ def _gradients(torch, params, steps, tensor, settings, depth, option_batch, timi
     working_options = option_batch
     if budget is not None:
         working_options = _option_budget(
-            budget, params, steps, depth, option_batch, extra_bytes, batched_loss, padding_waste)
+            budget, params, steps, depth, option_batch, extra_bytes, batched_loss, padding_waste, amp_active)
     isolated = core._isolated_readouts(settings)
     full_precision = sample.dtype == torch.float64 and settings.get("aux_fp64")
     ratio_metrics = None
@@ -1332,6 +1357,13 @@ def _split_critic_features(torch, params, phase, width, group, tensor, fixed, ge
         card_max = _route_critic_cards(torch, torch.amax(cards, dim=1), index, route)
         card_max_mean = card_max.reshape(len(group), width, -1).mean(dim=1)
         critic_input = critic_input + gemm(card_max_mean, params["critic_card_max_w"])
+    if "critic_feature_mean_w" in params:
+        features = _packed_field(group, 0, tensor) if fixed is None else fixed.gather(0, ids)
+        feature_mean, feature_max = _candidate_feature_summaries(
+            torch, features.reshape(len(group), width, -1), None, None)
+        del features
+        critic_input = critic_input + gemm(feature_mean, params["critic_feature_mean_w"])
+        critic_input = critic_input + gemm(feature_max, params["critic_feature_max_w"])
     return _critic_mlp(critic_input, params.get("critic_residual_w"), params.get("critic_residual_b"),
                        torch=torch, gemm=gemm)
 
@@ -1494,13 +1526,13 @@ def _aux_loss(torch, params, group, actor_state, value_state, tensor, settings,
 
 
 def _collected_aux_loss(torch, params, steps, tensor, settings, depth, option_batch, fixed, budget,
-                        gemm, readout, padding_waste):
+                        gemm, readout, padding_waste, amp_active=False):
     # Collected behavior carries policy/value outputs, but no auxiliary predictions.
     supervised = [step for step in steps if step.aux_supervise]
     step_count, critic_count = len(steps), core._critic_count(steps)
     directml = next(iter(params.values())).device.type == "privateuseone"
     if budget is not None:
-        option_batch = _option_budget(budget, params, supervised, depth, option_batch, 0, True, padding_waste)
+        option_batch = _option_budget(budget, params, supervised, depth, option_batch, 0, True, padding_waste, amp_active)
     with torch.no_grad():
         loss = tensor(0.0)
         for chunk, groups in _microbatches(supervised, option_batch, True, padding_waste, directml):
@@ -1729,7 +1761,8 @@ def _gpu_audit(torch, params, steps, tensor, depth, option_batch, fixed, budget,
     maxima = dict(log_probs=0.0, value=0.0, logits=0.0)
     nonfinite = 0
     with torch.no_grad():
-        options = _option_budget(budget, params, steps, depth, option_batch, 0, True, padding_waste)
+        options = _option_budget(budget, params, steps, depth, option_batch, 0, True, padding_waste,
+                                 amp.mode in ("bf16", "fp16"))
         for chunk, groups in _microbatches(steps, options, True, padding_waste, False):
             outputs = []
             for phase, width, group, states, ids, mask, sizes, value_state, widths in _chunk_predictions(
@@ -1916,7 +1949,7 @@ def _adam(torch, params, steps, tensor, *, seed, rate, epochs, batch_size, setti
                 budget=budget, extra_bytes=weight_bytes * (1 + amp_active), gemm=gemm, trunk=trunk,
                 gemm_scope=gemm_scope, readout=readout, padding_waste=padding_waste,
                 scaler=scaler, ratio_report=ratio_report, kl=kl,
-                compiler=compiler, dual_device_rows=dual_device_rows, grad_norm=grad_norm)
+                compiler=compiler, dual_device_rows=dual_device_rows, grad_norm=grad_norm, amp_active=amp_active)
             ratio_report = None
             # KL describes the policy before this Adam step. Skip the step
             # and its clocks once earlier steps have moved it too far.
@@ -2262,7 +2295,7 @@ def update(model, episodes, *, device, gamma=1.0, gae_lambda=0.95, clip=0.2,
                 if reused_steps and supervised_steps:
                     before["aux_loss"] = _collected_aux_loss(
                         torch, params, steps, tensor, optimizer_settings, model.depth, option_batch,
-                        fixed, budget, gemm, readout, padding_waste)
+                        fixed, budget, gemm, readout, padding_waste, amp_active)
                     before["loss"] += before["aux_loss"]
                 scaler = _FP16LossScaler() if amp.mode == "fp16" else None
                 adam_result = _adam(
