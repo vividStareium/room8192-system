@@ -1348,7 +1348,10 @@ def _collect(jobs, checkpoint, frozen, workers, output, *, concurrency, persiste
     if persistent_pool is not None:
         train.require(active_rollout is not None and architecture in train.ROOM_ARCHITECTURES,
                       'Persistent workers require batched Room rollout')
-    if active_rollout is not None or (checkpoint_parameter_sha256 is None and resident_parameter_sha is None):
+    if active_rollout is not None or (
+            training_round_id is not None
+            and checkpoint_parameter_sha256 is None
+            and resident_parameter_sha is None):
         if rollout_model is None:
             rollout_model = load_checkpoint(checkpoint, architecture)
         # Unbound collection can use an input encoder without model parameters.
