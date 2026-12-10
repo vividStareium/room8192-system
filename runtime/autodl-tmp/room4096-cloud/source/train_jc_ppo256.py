@@ -367,7 +367,8 @@ def run_career(ep, model, space, stats, rng, *, include_trace=True, fork_seeds=(
                     ep._shop_grpo_summary = {key: grpo_res[key] for key in (
                         'rloo', 'exact_zero_spread', 'eval_dedup_enabled', 'eval_total_branches',
                         'eval_unique_builds', 'eval_cache_hits', 'shared_prefix_len',
-                        'shared_prefix_steps', 'total_shop_steps', 'shared_prefix_ratio')}
+                        'shared_prefix_steps', 'shared_prefix_masked_steps',
+                        'total_shop_steps', 'shared_prefix_ratio')}
                     ep._shop_grpo_summary['dropped'] = (
                         grpo_config.drop_zero_spread and grpo_res['exact_zero_spread'])
             if room:

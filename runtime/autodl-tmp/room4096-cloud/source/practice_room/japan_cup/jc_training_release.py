@@ -10,6 +10,7 @@ import os
 from pathlib import Path
 from . import jc_candidate_bridge as bridge
 from . import jc_release_assets as assets_module
+from . import timing
 
 PATH_ENV = 'UMA_JC_TRAINING_RELEASE_MANIFEST'
 SHA_ENV = 'UMA_JC_TRAINING_RELEASE_SHA256'
@@ -28,6 +29,7 @@ class _BoundRelease:
     manifest: dict
     catalog: bridge.skills.SkillCatalog
     stamps: tuple
+    table_selection: tuple[str, str] | None = None
 
     def check_files(self, descriptor, pin):
         if str(Path(descriptor)) != self.receipt['descriptor_path'] or pin != self.assets.descriptor_sha256:
@@ -74,7 +76,7 @@ def _binding(descriptor, pin, tables=None):
                 no_rival=True)
     if tables is not None:
         receipt['jp_scaling_tables'] = dict(catalog.metadata['jp_scaling_tables'])
-    binding = _BoundRelease(receipt, selected, manifest, catalog, tuple(stamps.items()))
+    binding = _BoundRelease(receipt, selected, manifest, catalog, tuple(stamps.items()), tables)
     binding.check_files(descriptor, pin)
     return binding
 
@@ -91,9 +93,13 @@ def prepare(environ=None):
 
 def worker_binding(expected, environ=None, *, supplied=None):
     selection = _selection(os.environ if environ is None else environ)
-    tables = bridge.jp_tables.selection(environ)
+    try:
+        tables = bridge.jp_tables.selection(environ)
+    except (OSError, ValueError, RuntimeError) as exc:
+        raise BindingError('invalid worker JP table selection') from exc
     binding = None if selection is None else supplied if supplied is not None else _binding(*selection, tables)
-    if binding is not None and (binding.receipt.get('jp_scaling_tables') or {}).get('artifact_sha256') != (tables and tables[1]):
+    if binding is not None and (binding.table_selection != tables
+            or (binding.receipt.get('jp_scaling_tables') or {}).get('artifact_sha256') != (tables and tables[1])):
         raise BindingError('worker JP table selection differs from its binding')
     if (None if binding is None else binding.receipt) != expected:
         raise BindingError('worker training release differs from launch freeze')
@@ -105,6 +111,46 @@ def worker_binding(expected, environ=None, *, supplied=None):
 def validate_expected(expected, environ=None):
     binding = worker_binding(expected, environ)
     return None if binding is None else dict(binding.receipt)
+
+
+def active_worker_release_context():
+    """Verify the installed release before a Shop GRPO evaluation or cache hit."""
+    binding = _worker_release
+    if binding is None:
+        if _selection(os.environ) is not None:
+            raise BindingError('explicit training release must be installed before evaluating shop branches')
+        return None
+    return worker_binding(binding.receipt, supplied=binding)
+
+
+def shop_panel_cache_key(game, binding, panel_blocks):
+    product = timing._export(game)
+    coverage, request = bridge._finished_request(game, product, binding.catalog)
+    identity = (timing._json(binding.receipt), binding.table_selection)
+    return (identity, panel_blocks, timing._json(request), timing._json(timing._preset()),
+            timing._json(product), timing._json(coverage), int(game.skill_pt))
+
+
+def _terminal(game, binding):
+    selection = _selection(os.environ)
+    if selection is None:
+        raise BindingError('terminal training release is missing')
+    descriptor, pin = selection
+    if game.failed:
+        binding.check_files(descriptor, pin)
+    terminal, result = bridge.terminal(game, descriptor_path=descriptor, descriptor_sha256=pin,
+                                       _bound_release=binding)
+    if result is not None:
+        found = result['skill_coverage']['catalog'].get('native_catalog_sha256')
+        if found != binding.receipt['native_catalog_sha256']:
+            raise BindingError('per-episode native catalog differs from frozen catalog')
+    return terminal, result
+
+
+def evaluate_shop_panel(game, binding):
+    """Evaluate the pinned 36-heat panel with the worker's terminal receipt checks."""
+    terminal, result = _terminal(game, binding)
+    return terminal if result is None else result
 
 
 def shop_catalog():
@@ -128,20 +174,7 @@ class _FinetuneV3:
     def __getattr__(self, name):
         return getattr(self._previous, name)
     def terminal(self, game):
-        selected = self._binding.receipt
-        selection = _selection(os.environ)
-        if selection is None:
-            raise BindingError('terminal training release is missing')
-        descriptor, pin = selection
-        if game.failed:
-            self._binding.check_files(descriptor, pin)
-        terminal, result = bridge.terminal(game, descriptor_path=descriptor, descriptor_sha256=pin,
-                                           _bound_release=self._binding)
-        if result is not None:
-            found = result['skill_coverage']['catalog'].get('native_catalog_sha256')
-            if found != selected['native_catalog_sha256']:
-                raise BindingError('per-episode native catalog differs from frozen catalog')
-        return terminal, result
+        return _terminal(game, self._binding)
 
 def install_worker(train, expected, *, supplied=None):
     """Install the reward proxy and share its verified catalog with shop features."""

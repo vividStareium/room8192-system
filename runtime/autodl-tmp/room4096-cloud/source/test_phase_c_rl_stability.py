@@ -32,7 +32,7 @@ def test_whitening_uses_actor_rows_and_preserves_targets(mixed_steps):
     assert steps[1].advantage == 1e10
     np.testing.assert_array_equal(np.array([step.target for step in steps]).view(np.uint64), targets)
     assert summary == dict(raw_mean=2.0, raw_std=np.std((-3, 2, 7)), normalized=True,
-                           actor_count=3, clipped_count=0)
+                           actor_count=3, prefix_masked_count=0, unmasked_actor_count=3, clipped_count=0)
 
     outliers = [replace(actor, advantage=0)] * 99 + [replace(actor, advantage=100)]
     assert core._normalize_advantages(outliers, True, 8.0)["clipped_count"] == 1

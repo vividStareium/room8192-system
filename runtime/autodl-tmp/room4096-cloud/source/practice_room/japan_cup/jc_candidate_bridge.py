@@ -338,6 +338,17 @@ def _receipt(assets, manifest, request, catalog, raw):
     except (ValueError, KeyError, TypeError, OverflowError, RecursionError) as exc:
         raise BridgeError('invalid 36-race v2 receipt') from exc
 
+def _finished_request(game, product, catalog):
+    coverage = _coverage(game, catalog)
+    request = timing._request(product, coverage)
+    if catalog.tw_rows:
+        from practice_room.races.native_career import pioneer_scenario_data
+        entries = pioneer_scenario_data(game)
+        if entries:
+            request['scenario_data_array'] = entries
+    return coverage, request
+
+
 def evaluate_finished(game, *, descriptor_path, descriptor_sha256, _bound_release=None):
     """Explicitly pinned no-rival candidate path; no modification to old timing.
 
@@ -360,13 +371,7 @@ def evaluate_finished(game, *, descriptor_path, descriptor_sha256, _bound_releas
         info = _invoke(assets)
         _asset_check(descriptor_path, descriptor_sha256, assets)
         catalog = _catalog(assets, manifest, info)
-    coverage = _coverage(game, catalog)
-    request = timing._request(product, coverage)
-    if catalog.tw_rows:
-        from practice_room.races.native_career import pioneer_scenario_data
-        entries = pioneer_scenario_data(game)
-        if entries:
-            request['scenario_data_array'] = entries
+    coverage, request = _finished_request(game, product, catalog)
     if _bound_release is None:
         _asset_check(descriptor_path, descriptor_sha256, assets)
     raw = _invoke(assets, request)

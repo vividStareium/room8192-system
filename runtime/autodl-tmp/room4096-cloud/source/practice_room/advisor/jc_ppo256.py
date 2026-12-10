@@ -319,6 +319,7 @@ class _Step:
     critic_weight: float = 1.0
     failed: bool = False
     truncated: bool = False
+    grpo_prefix_masked: bool = False
 
     @property
     def real_failure(self):
@@ -487,7 +488,7 @@ def _prepare(model, episodes, gamma, gae_lambda, *, pbrs_config=None, rollout_bl
                       else [v3._number(step["value"], "old value") for step in trace])
         terminal_only = np.zeros(len(trace))
         terminal_only[-1] = 0.0 if technical_truncated else reward
-        if grpo_only and (collected or any(record["kind"] != "shop_final" for record in trace)):
+        if grpo_only and collected:
             raise ValueError("actor-only GRPO requires archived shop_final decisions")
         bootstrap = 0.0
         if truncated:
@@ -530,6 +531,11 @@ def _prepare(model, episodes, gamma, gae_lambda, *, pbrs_config=None, rollout_bl
         for index, (record, old_value, base, target) in enumerate(
                 zip(trace, old_values, advantages, targets)):
             advantage = float(base)
+            prefix_masked = record.grpo_prefix_masked if collected else record.get("grpo_prefix_masked")
+            if prefix_masked is not None and type(prefix_masked) is not bool:
+                raise ValueError("grpo_prefix_masked must be a bool")
+            if prefix_masked and (not grpo_only or record["kind"] != "shop_final"):
+                raise ValueError("grpo_prefix_masked requires a GRPO shop_final step")
             if collected:
                 pbrs["shop_final_steps"] += record.phase == _SHOP_FINAL_PHASE
                 if gamma == 1.0 and record.phase == _DECK_PHASE and len(record.prior) > 1:
@@ -544,9 +550,11 @@ def _prepare(model, episodes, gamma, gae_lambda, *, pbrs_config=None, rollout_bl
             multi = len(record["options"]) > 1
             pbrs["shop_final_steps"] += not grpo_only and record["kind"] == "shop_final"
             if grpo_only:
+                if record["kind"] != "shop_final":
+                    raise ValueError("actor-only GRPO requires archived shop_final decisions")
                 # A missing or nonfinite branch score supplies no actor credit.
                 score = record.get("grpo_advantage")
-                advantage = (float(score) if isinstance(score, Real) and not isinstance(score, bool)
+                advantage = (float(score) if not prefix_masked and isinstance(score, Real) and not isinstance(score, bool)
                              and math.isfinite(score) else 0.0)
             elif "fork_baseline" in record:
                 fork = v3._number(record["fork_baseline"], "fork_baseline")
@@ -568,7 +576,8 @@ def _prepare(model, episodes, gamma, gae_lambda, *, pbrs_config=None, rollout_bl
                                       room256_item_table=room256_item_table, failed=failed, truncated=truncated)
             if grpo_only:
                 step_obj = replace(step_obj, critic_weight=0.0,
-                                   collected=episode.get("grpo_collected_behavior") is True)
+                                   collected=episode.get("grpo_collected_behavior") is True,
+                                   grpo_prefix_masked=prefix_masked is True)
             elif ep_aux is not None:
                 step_obj = replace(step_obj, aux_target=ep_aux)
             steps.append(step_obj)
@@ -726,7 +735,8 @@ def _stability_options(*, normalize_advantages, advantage_clip, max_grad_norm,
 
 
 def _normalize_advantages(steps, normalize, clip):
-    indices = [i for i, step in enumerate(steps) if len(step.prior) > 1]
+    actor_indices = [i for i, step in enumerate(steps) if len(step.prior) > 1]
+    indices = [i for i in actor_indices if not steps[i].grpo_prefix_masked]
     raw = np.asarray([steps[i].advantage for i in indices], dtype=np.float64)
     count = len(raw)
     mean, std = (float(raw.mean()), float(raw.std())) if count else (0.0, 0.0)
@@ -739,7 +749,9 @@ def _normalize_advantages(steps, normalize, clip):
             np.clip(scaled, -clip, clip, out=scaled)
         for i, advantage in zip(indices, scaled):
             steps[i] = replace(steps[i], advantage=float(advantage))
-    return dict(raw_mean=mean, raw_std=std, normalized=applied, actor_count=count, clipped_count=clipped)
+    return dict(raw_mean=mean, raw_std=std, normalized=applied, actor_count=len(actor_indices),
+                prefix_masked_count=len(actor_indices) - count, unmasked_actor_count=count,
+                clipped_count=clipped)
 
 
 def _critic_count(steps):

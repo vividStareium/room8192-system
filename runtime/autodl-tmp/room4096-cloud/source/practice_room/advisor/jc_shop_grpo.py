@@ -30,7 +30,7 @@ import subprocess
 from typing import Any
 
 from practice_room.advisor import jc_coach_runner as runner
-from practice_room.japan_cup import timing
+from practice_room.japan_cup import jc_training_release, timing
 
 DEFAULT_REWARD_CENTER = 116.0
 MIN_PANEL_BLOCKS = 1
@@ -72,19 +72,26 @@ def _run_native_multi_panel(request_bytes: bytes, exe_path: str, exe_mtime_ns: i
     return proc.stdout.decode("utf-8")
 
 
+def _evaluation_release(panel_blocks):
+    binding = jc_training_release.active_worker_release_context()
+    if binding is not None and panel_blocks != 2:
+        raise jc_training_release.BindingError("Pinned Shop GRPO requires panel_blocks=2")
+    return binding
+
+
 def evaluate_multi_panel(game: Any, *, panel_blocks: int = 2, _asset_identity=None) -> dict[str, Any]:
     """Evaluate a finished horse across `18 * panel_blocks` balanced-gate Japan Cup races.
 
-    When `panel_blocks == 2` (36 races), delegates directly to `timing.evaluate_finished(game)`
-    so receipts are 100% identical to the canonical 36-race panel.
-    When `panel_blocks != 2` (e.g. 4 = 72 races, 6 = 108 races), passes `panel_blocks`
-    to `japan_cup.exe` and validates balanced 18-gate blocks across all runs.
+    Pinned workers require the verified 36-race candidate panel. Legacy callers
+    can also select other panel sizes, with each block checked for balanced gates.
     """
+    binding = _evaluation_release(panel_blocks)
     if type(panel_blocks) is not int or not (MIN_PANEL_BLOCKS <= panel_blocks <= MAX_PANEL_BLOCKS):
         raise ValueError(f"panel_blocks must be an int in {MIN_PANEL_BLOCKS}..{MAX_PANEL_BLOCKS}, got {panel_blocks!r}")
 
     if panel_blocks == 2:
-        res = timing.evaluate_finished(game)
+        res = (timing.evaluate_finished(game) if binding is None
+               else jc_training_release.evaluate_shop_panel(game, binding))
         if res.get("status") != "ok":
             raise RuntimeError(f"Japan Cup evaluation failed: {res.get('reason') or res.get('error_code')}")
         raw_vals = [float(s["raw_seconds"]) for s in res["samples"]]
@@ -161,8 +168,11 @@ _NATIVE_FINISHED_EVALUATOR = timing.evaluate_finished
 
 
 def _native_eval_key(game: Any, *, panel_blocks: int) -> tuple | None:
+    binding = _evaluation_release(panel_blocks)
     if not timing.is_finished_product(game):
         return None
+    if binding is not None:
+        return jc_training_release.shop_panel_cache_key(game, binding, panel_blocks)
     try:
         assets = timing._assets()
     except (OSError, timing.TimingError):
@@ -290,12 +300,13 @@ def sample_shop_grpo(
         raise ValueError("RLOO v1 prohibits intra-group std normalization")
 
     evaluator = evaluate_multi_panel
-    native = (evaluator is _NATIVE_EVALUATOR
-              and (panel_blocks != 2 or timing.evaluate_finished is _NATIVE_FINISHED_EVALUATOR))
+    native = evaluator is _NATIVE_EVALUATOR
     key_for = None
     if eval_dedup and getattr_static(evaluator, "_stochastic", False) is not True:
         if native:
-            key_for = _native_eval_key
+            if (panel_blocks != 2 or timing.evaluate_finished is _NATIVE_FINISHED_EVALUATOR
+                    or _evaluation_release(panel_blocks) is not None):
+                key_for = _native_eval_key
         elif getattr_static(evaluator, "_deterministic_dedup_key", None) is not None:
             key_for = getattr(evaluator, "_deterministic_dedup_key")
             if not callable(key_for):
@@ -356,17 +367,21 @@ def sample_shop_grpo(
 
     rewards = [b["reward"] for b in branches]
     grpo = compute_grpo_advantages(rewards, normalize=normalize, eps=eps, rloo=rloo)
+    prefix = _shared_prefix_metrics(branches)
+    prefix_len = prefix["shared_prefix_len"]
 
     for b, adv, cen in zip(branches, grpo["advantages"], grpo["centered"], strict=True):
         b["grpo_advantage"] = adv
         b["grpo_centered"] = cen
-        for step in b["trace"]:
-            if step.get("kind") == "shop_final":
-                step["grpo_advantage"] = adv
-                step["grpo_centered"] = cen
-                step["grpo_group_mean_reward"] = grpo["mean_reward"]
-                step["grpo_group_std_reward"] = grpo["std_reward"]
-                step["fork_baseline"] = b["reward"] - adv if rloo else grpo["mean_reward"]
+        shop_steps = (step for step in b["trace"] if step.get("kind") == "shop_final")
+        for shop_idx, step in enumerate(shop_steps):
+            masked = shop_idx < prefix_len
+            step["grpo_prefix_masked"] = masked
+            step["grpo_advantage"] = 0.0 if masked else adv
+            step["grpo_centered"] = cen
+            step["grpo_group_mean_reward"] = grpo["mean_reward"]
+            step["grpo_group_std_reward"] = grpo["std_reward"]
+            step["fork_baseline"] = b["reward"] - adv if rloo else grpo["mean_reward"]
 
     seconds = [b["mean_raw_seconds"] for b in branches]
     best_idx = min(range(len(branches)), key=lambda i: branches[i]["mean_raw_seconds"])
@@ -391,7 +406,8 @@ def sample_shop_grpo(
         "eval_total_branches": len(branches),
         "eval_unique_builds": len(branches) - cache_hits,
         "eval_cache_hits": cache_hits,
-        **_shared_prefix_metrics(branches),
+        "shared_prefix_masked_steps": prefix["shared_prefix_steps"],
+        **prefix,
         "branches": branches,
     }
 
@@ -401,8 +417,8 @@ def build_shop_grpo_ppo_episodes(
 ) -> list[dict[str, Any]]:
     """Convert a `sample_shop_grpo` result into PPO-compatible shop-only episode dicts.
 
-    Each branch contributes its group-relative advantage to the final-shop
-    actor and has zero critic weight in either PPO updater.
+    Each branch contributes its group-relative advantage after the shared shop
+    prefix and has zero critic weight in either PPO updater.
     """
     if drop_zero_spread is None:
         drop_zero_spread = grpo_result.get("drop_zero_spread")
@@ -417,7 +433,7 @@ def build_shop_grpo_ppo_episodes(
             continue
         advantage = float(branch["grpo_advantage"])
         for step in shop_trace:
-            step["grpo_advantage"] = advantage
+            step["grpo_advantage"] = 0.0 if step.get("grpo_prefix_masked") is True else advantage
         episodes.append(
             {
                 "deck_mode": "fixed",
